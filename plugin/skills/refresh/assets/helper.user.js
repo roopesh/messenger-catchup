@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      4.5
+// @version      4.6
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '4.5';
+  window.__mcHelper = '4.6';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '4.5');
+  root.setAttribute('data-mc-helper', '4.6');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -66,6 +66,78 @@
   const AT = /^At (.*?\d{1,2}:\d{2}(?:\s?[AaPp][Mm])?), /;
   const N = s => (s || '').replace(/\s+/g, ' ').trim();
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  /* B67: Messenger's who-reacted dialog ("Message reactions"), shared by the scan and react (B79): found by its own
+     label or heading (Facebook keeps a hidden Notifications dialog in the page), read row by row, closed with Escape. */
+  const EMO = /\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier}|‍\p{Extended_Pictographic})*/u;
+  const EMOG = new RegExp(EMO.source, 'gu');
+  const dlgName = d => {
+    const lab = (d.getAttribute('aria-label') || '').trim();
+    if (lab) return lab;
+    const by = d.getAttribute('aria-labelledby');
+    const le = by && document.getElementById(by);
+    if (le) return (le.textContent || '').trim();
+    const h = d.querySelector('h1,h2,h3,h4,[role="heading"]');
+    return h ? (h.textContent || '').trim() : '';
+  };
+  const rxDialog = () =>
+    Array.from(document.querySelectorAll('[role="dialog"]')).find(
+      d => dlgName(d) === 'Message reactions' && d.getBoundingClientRect().height > 0,
+    ) || null;
+  const rxEsc = async () => {
+    for (let t = 0; t < 2; t++) {
+      const d = rxDialog();
+      if (!d) return true;
+      const at = document.activeElement && d.contains(document.activeElement) ? document.activeElement : d;
+      const k = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+      at.dispatchEvent(new KeyboardEvent('keydown', k));
+      at.dispatchEvent(new KeyboardEvent('keyup', k));
+      for (let w = 0; w < 10; w++) {
+        await sleep(150);
+        if (!rxDialog()) return true;
+      }
+    }
+    return false;
+  };
+  const rowEmoji = n => {
+    const t = (n.innerText || n.textContent || '').match(EMO);
+    if (t) return t[0];
+    for (const x of n.querySelectorAll('img[alt],[aria-label]')) {
+      const v = (x.getAttribute('alt') || x.getAttribute('aria-label') || '').trim();
+      const mm = v.match(EMO);
+      if (mm && mm[0] === v) return v;
+    }
+    return '';
+  };
+  const rowName = n =>
+    (n.innerText || n.textContent || '')
+      .split('\n')
+      .map(s => s.replace(EMOG, '').trim())
+      /* B80: the tab row's labels ("All 3", "More") are never a name, even when a copy of the row isn't in its tablist */
+      .filter(
+        s =>
+          s &&
+          !/^click to remove$/i.test(s) &&
+          !/^\d+$/.test(s) &&
+          s !== 'Message reactions' &&
+          !/^(all \d+|more)$/i.test(s),
+      )[0] || '';
+  /* the rows: the smallest elements holding a name and an emoji (never the tab row); "Click to remove" is looked
+     for in the widest block around a row that holds no other row */
+  const rxRows = d => {
+    const ok = n => !n.closest('[role="tablist"],[role="tab"]') && n !== d && !!rowEmoji(n) && !!rowName(n);
+    const all = Array.from(d.querySelectorAll('*')).filter(ok);
+    const rows = all.filter(n => !all.some(o => o !== n && n.contains(o)));
+    const out = [];
+    for (const n of rows) {
+      let w = n;
+      while (w.parentElement && w.parentElement !== d && rows.filter(r => w.parentElement.contains(r)).length === 1)
+        w = w.parentElement;
+      const you = /(^|\n)\s*click to remove\s*($|\n)/i.test(w.innerText || w.textContent || '');
+      const row = [you ? 'You' : rowName(n).slice(0, 80), rowEmoji(n)];
+      if (!out.some(x => x[0] === row[0] && x[1] === row[1])) out.push(row);
+    }
+    return out.slice(0, 60);
+  };
   /* The sender in a label: the name Messenger prints (a nickname or the first name), or "You". */
   const nameOf = label => {
     const a = String(label || '').replace(AT, '');
@@ -939,8 +1011,6 @@
         R.phase = 'reactions';
         const RXW_MAX = OPT && OPT.rxw != null ? Math.max(0, +OPT.rxw || 0) : 30;
         const RXW_MS = +((OPT && OPT.rxwMs) || 45000);
-        const EMO = /\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier}|‍\p{Extended_Pictographic})*/u;
-        const EMOG = new RegExp(EMO.source, 'gu');
         const ME = ((OPT && OPT.me) || [])
           .filter(n => typeof n === 'string' && n.trim().length >= 2)
           .map(
@@ -957,70 +1027,6 @@
           if (/^.* replied to you$/i.test((m.text || '').split('\n')[0] || '')) return true;
           if (/\?+["')\]]*(\s|$)/.test(lab)) return true;
           return ME.some(re => re.test(lab));
-        };
-        const dlgName = d => {
-          const lab = (d.getAttribute('aria-label') || '').trim();
-          if (lab) return lab;
-          const by = d.getAttribute('aria-labelledby');
-          const le = by && document.getElementById(by);
-          if (le) return (le.textContent || '').trim();
-          const h = d.querySelector('h1,h2,h3,h4,[role="heading"]');
-          return h ? (h.textContent || '').trim() : '';
-        };
-        const rxDialog = () =>
-          Array.from(document.querySelectorAll('[role="dialog"]')).find(
-            d => dlgName(d) === 'Message reactions' && d.getBoundingClientRect().height > 0,
-          ) || null;
-        const rxEsc = async () => {
-          for (let t = 0; t < 2; t++) {
-            const d = rxDialog();
-            if (!d) return true;
-            const at = document.activeElement && d.contains(document.activeElement) ? document.activeElement : d;
-            const k = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
-            at.dispatchEvent(new KeyboardEvent('keydown', k));
-            at.dispatchEvent(new KeyboardEvent('keyup', k));
-            for (let w = 0; w < 10; w++) {
-              await sleep(150);
-              if (!rxDialog()) return true;
-            }
-          }
-          return false;
-        };
-        const rowEmoji = n => {
-          const t = (n.innerText || n.textContent || '').match(EMO);
-          if (t) return t[0];
-          for (const x of n.querySelectorAll('img[alt],[aria-label]')) {
-            const v = (x.getAttribute('alt') || x.getAttribute('aria-label') || '').trim();
-            const mm = v.match(EMO);
-            if (mm && mm[0] === v) return v;
-          }
-          return '';
-        };
-        const rowName = n =>
-          (n.innerText || n.textContent || '')
-            .split('\n')
-            .map(s => s.replace(EMOG, '').trim())
-            .filter(s => s && !/^click to remove$/i.test(s) && !/^\d+$/.test(s) && s !== 'Message reactions')[0] || '';
-        /* the rows: the smallest elements holding a name and an emoji (never the tab row); "Click to remove" is looked
-           for in the widest block around a row that holds no other row */
-        const rxRows = d => {
-          const ok = n => !n.closest('[role="tablist"],[role="tab"]') && n !== d && !!rowEmoji(n) && !!rowName(n);
-          const all = Array.from(d.querySelectorAll('*')).filter(ok);
-          const rows = all.filter(n => !all.some(o => o !== n && n.contains(o)));
-          const out = [];
-          for (const n of rows) {
-            let w = n;
-            while (
-              w.parentElement &&
-              w.parentElement !== d &&
-              rows.filter(r => w.parentElement.contains(r)).length === 1
-            )
-              w = w.parentElement;
-            const you = /(^|\n)\s*click to remove\s*($|\n)/i.test(w.innerText || w.textContent || '');
-            const row = [you ? 'You' : rowName(n).slice(0, 80), rowEmoji(n)];
-            if (!out.some(x => x[0] === row[0] && x[1] === row[1])) out.push(row);
-          }
-          return out.slice(0, 60);
         };
         const want = R.win.filter(rxWorth);
         const RW = (R.rxw = { want: want.length, read: 0, noopen: 0, empty: 0, cap: false, stuck: false });
@@ -2474,7 +2480,9 @@
      search, an English word for the emoji, into its search box). If your own reaction is already that emoji it clicks
      nothing, since picking it again would remove it. Then it waits up to 6 s for the message's reactions label to show it.
      Returns {done:true, mid, at, via, replaced, already} or {done:false, err, detail}. err "unconfirmed": it clicked the
-     emoji, but the message didn't show it, so it may be there. Every other err means nothing was clicked.
+     emoji, but neither the message's reactions nor its who-reacted list showed it, so it may be there. err "not-added"
+     (B79): it clicked, and the who-reacted list, holding every reaction, has no such reaction of yours: nothing was
+     added. Every other err means nothing was clicked.
      remove:true (F38) takes your reaction away instead: if the menu's checked reaction is that emoji it clicks it again
      (how Messenger removes one) and waits for the message's reactions to drop it; if your reaction isn't that emoji it
      clicks nothing ({done:true, already:true}); an emoji that isn't in the menu can't be removed here (err not-in-menu).
@@ -2666,13 +2674,59 @@
       }
       target = im.closest('[role="button"]') || im.closest('[role="gridcell"]');
     }
-    target.click();
+    if (via === 'menu') target.click();
+    else {
+      /* B79: the picker's emoji ignore a bare .click() (Nov 28: no reaction picked there ever landed), so it gets the
+         pointer and mouse events a real click sends, at the emoji's middle */
+      const r = target.getBoundingClientRect();
+      const at = {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: r.left + r.width / 2,
+        clientY: r.top + r.height / 2,
+        ...VIEW,
+      };
+      target.dispatchEvent(new PointerEvent('pointerdown', at));
+      target.dispatchEvent(new MouseEvent('mousedown', at));
+      target.dispatchEvent(new PointerEvent('pointerup', at));
+      target.dispatchEvent(new MouseEvent('mouseup', at));
+      target.dispatchEvent(new MouseEvent('click', at));
+    }
     for (let k = 0; k < 24; k++) {
       await sleep(250);
       const l = label();
       if (shows(l) && (!shows(l0) || count(l) > count(l0) || (mine && l !== l0)))
         return { done: true, mid: a.mid, at: new Date().toISOString(), via, replaced: mine, ms: Date.now() - t0 };
     }
+    /* B79: the count didn't show it, so ask the message's who-reacted list, where your row says "Click to remove". Only
+       a list holding every reaction can say it isn't there; otherwise it stays unconfirmed. */
+    const l1 = label();
+    const e1 = msg();
+    const pill = e1 && ownOf(e1).querySelector('[aria-label*="see who reacted"]');
+    let rows = [];
+    if (pill && !(rxDialog() && !(await rxEsc()))) {
+      pill.click();
+      let d = null;
+      for (let k = 0; k < 20 && !d; k++) {
+        await sleep(150);
+        d = rxDialog();
+      }
+      for (let k = 0; d && k < 10 && !rows.length; k++) {
+        await sleep(200);
+        rows = rxRows(rxDialog() || d);
+      }
+      if (d) await rxEsc();
+    }
+    const you = rows.find(r => r[0] === 'You');
+    if (you && bare(you[1]) === want)
+      return { done: true, mid: a.mid, at: new Date().toISOString(), via, replaced: mine, ms: Date.now() - t0 };
+    if ((!pill && !l1) || (rows.length && rows.length >= count(l1)))
+      return out({
+        err: 'not-added',
+        via,
+        detail: 'clicked ' + a.emoji + " but it is not among the message's reactions: nothing was added",
+      });
     return out({
       err: 'unconfirmed',
       via,
@@ -3402,7 +3456,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '4.5' }),
+    ping: () => ({ v: '4.6' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

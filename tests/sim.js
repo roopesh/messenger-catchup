@@ -2369,7 +2369,7 @@ sim('F36: post with photos', { s: 20 }, async b => {
   );
   await ctx.close();
 });
-sim('F37: react', { s: 20 }, async b => {
+sim('F37: react', { s: 45 }, async b => {
   const { ctx, p } = await freshF(b);
   const mid = 'mid.$mock110';
   const lab = () =>
@@ -2451,6 +2451,42 @@ sim('F37: react', { s: 20 }, async b => {
     r && r.done === true && r.already === true && !r.removed && !s.mine && !s.open,
     'F38: removing a reaction that is not yours (any more) clicks nothing (' + JSON.stringify([r, s]) + ')',
   );
+  /* B79: the picker's emoji ignore a bare .click(); the count is checked, then who reacted */
+  const at = m =>
+    p.evaluate(m => {
+      const e = document.querySelector('[data-message-id="' + CSS.escape(m) + '"] .rx');
+      return { label: e ? e.getAttribute('aria-label') : '', mine: window.mockMyRx[m] || null };
+    }, m);
+  await mode(p, { rx: '112:❤️', pickptr: '1' });
+  r = await bridge(p, 'react', { mid: 'mid.$mock112', emoji: '❤️', search: 'heart', approved: true });
+  s = await at('mid.$mock112');
+  ok(
+    r && r.done === true && r.via === 'search' && s.mine === '❤️' && /^2 reactions with ❤️;/.test(s.label),
+    'B79: an emoji found by search in the picker gets a real click (pointer and mouse events), and it lands (' +
+      JSON.stringify([r, s]) +
+      ')',
+  );
+  await mode(p, { rx: '112:❤️', picknone: '1' });
+  r = await bridge(p, 'react', { mid: 'mid.$mock112', emoji: '😍', approved: true });
+  s = await at('mid.$mock112');
+  ok(
+    r && r.done === false && r.err === 'not-added' && !s.mine && /^1 reaction with ❤️;/.test(s.label),
+    'B79: a click that did nothing: the who-reacted list holds every reaction and none is yours, so not-added (' +
+      JSON.stringify([r, s]) +
+      ')',
+  );
+  r = await bridge(p, 'react', { mid: 'mid.$mock114', emoji: '😍', approved: true });
+  s = await at('mid.$mock114');
+  ok(
+    r && r.err === 'not-added' && !s.mine && !s.label,
+    'B79: a message with no reactions at all after the click: not-added (' + JSON.stringify([r, s]) + ')',
+  );
+  await mode(p, { rx: '112:❤️', picknone: '1', rxnodlg: '1' });
+  r = await bridge(p, 'react', { mid: 'mid.$mock112', emoji: '😍', approved: true });
+  ok(
+    r && r.err === 'unconfirmed',
+    'B79: the who-reacted list does not open: it stays unconfirmed (' + JSON.stringify(r) + ')',
+  );
   await ctx.close();
 });
 /* B67: who reacted. In the window #100-#119: #105 replies to you (Ben Brooks 👍, you 👍🏽), #111 asks a question (Cy
@@ -2461,6 +2497,7 @@ const RXW_MODE = {
   myrx: '105:👍🏽,111:👍',
   ask: JSON.stringify({ 111: 'Is the trailhead lot open?', 117: 'Sam can bring the map' }),
   rxdecoy: '1',
+  rxmore: '1',
 };
 const rxState = p =>
   p.evaluate(() => ({
