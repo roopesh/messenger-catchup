@@ -2067,6 +2067,31 @@ sim('B77: groupPost puts the open post in the run buffer', { s: 25 }, async b =>
   );
   await ctx.close();
 });
+/* B82 (#142): a post opened by its own address shows the group in its profile_name marker, the author's link beside it,
+   and "<name>'s Post" as the dialog's title */
+sim('B82: groupPost reads the author of a post opened by its address', { s: 15 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await gOpen(p, 'posts/2000000000000004/', '', { g_posts: '10', g_dlg_group: '1' });
+  let r = await bridge(p, 'groupPost', {});
+  const m4 = await p.evaluate(() => window.mockPosts[4]);
+  let po = (r && r.post) || {};
+  ok(
+    po.who === m4.who && po.uid === m4.uid && po.text === m4.text,
+    "B82: the author is the post's own /user/ link outside the comments, not the group in profile_name (" +
+      JSON.stringify(r && r.post) +
+      ')',
+  );
+  await gOpen(p, 'posts/2000000000000004/', '', { g_posts: '10', g_dlg_group: '1', g_dlg_nouser: '1' });
+  r = await bridge(p, 'groupPost', {});
+  po = (r && r.post) || {};
+  ok(
+    po.who === m4.who && po.uid === null && po.text === m4.text,
+    'B82: with no author link, the dialog\'s title "<name>\'s Post" gives the author, whatever its case (' +
+      JSON.stringify(r && r.post) +
+      ')',
+  );
+  await ctx.close();
+});
 /* G3a (F25, #131): groupComment posts an approved comment on a group's post, or a reply to a comment, on the mock's
    Lexical comment boxes. Post 4 (10 posts) has comments c0-c5 (4000000000000400-405); c0 has two replies, Cy Chen's
    (5000000000004000) and Dee Diaz's (5000000000004001), behind "View 2 replies"; c1 is Cy Chen's. */

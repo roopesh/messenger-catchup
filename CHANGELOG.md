@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.66.3] - 2026-11-28
+**A group post opened by its address gets its author, so posts known only from their comments get filled** (B82, #142). PATCH. Helper 4.7, page 8.6.
+
+### Fixed
+- **Posts known only from their comments stayed unfilled** (#142): v1.65.2's `groupPost` read (B77) never found an author on the owner's group. The owner's group still had 4 such posts after runs with helpers 4.3–4.5, and the group's imports said 0 posts. Read on a live post page (nothing clicked):
+  - a post opened by its address puts the **group's** name and link in `profile_name`;
+  - the author's `/groups/<g>/user/<uid>/` link sits outside it;
+  - the dialog's title reads "<name>'s **Post**", which the fallback's lowercase match missed.
+  - **Helper 4.7:** with no author in `profile_name`, `groupPost` takes the first named `/user/` link outside the comments and outside the post's text (a person tagged there is never the author), and matches the title whatever its case. **Page 8.6** carries the new helper.
+  - **Refresh:** `references/groups.md` and `references/helper.md` note it. The live check is the next group refresh with helper 4.7 filling the 4 posts (L1).
+- **Backlog:** B81 (#137) is the owner's call. Claude in Chrome says never to pick a browser yourself, so an unattended run can't choose between two Chromes. Options are on the board.
+
+### Tests
+- sim (B82): the mock's group post page (`mock_g_dlg_group`) puts the group in `profile_name`, the author's link beside it, a tagged person in the text, and "'s Post" in the title. `groupPost` reads the author and uid; with the author's link gone (`mock_g_dlg_nouser`), it reads the author from the title, not the tagged person. Both fail with helper 4.6.
+
 ## [1.66.2] - 2026-11-28
 **A reaction from the emoji picker lands, or fails cleanly; who reacted no longer lists "More"** (B79 #138, B80 #139). PATCH. Helper 4.6, page 8.5.
 
