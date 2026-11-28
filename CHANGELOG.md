@@ -2,6 +2,14 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.67.0] - 2026-11-28
+**Every refresh scans with the arguments `catchup.py scan-args` prints, so owed photos and GIFs are backfilled again** (#144). MINOR (SKILL.md step 3 changed). No page or helper change.
+
+### Fixed
+- **Scheduled refreshes skipped the photo backfill** (#144): with `meta/chat.photosOwed` set, a run should scan from the backfill's start with a skip list (`references/photos.md` › Backfill), a parenthetical in SKILL.md step 3 it worked out by hand. On the owner's page four hourly runs in a row scanned only the new messages: two GIFs that v1.66.1 (B78) left owed stayed at one try, and earlier owed photos aged past 300 messages and were given up (`gave-up`).
+  - **`catchup.py scan-args WORK SCAN`** (replaces `recheck`): from `meta/chat` it prints, on one line, every argument `full` takes from the database: `stops` and `base` (the newest stored ids and `lastI`, or the backfill's: the ids of `#S−3..#S−1` from WORK and `S−1`, `S = max(fromI, lastI − 300, 3)`), `skip` (the slots the page holds from `S` on, read from the `photos/b<start>` blocks it names until they're in SCAN), and `rxBack`, `rxIds`, `rxSum` as `recheck` gave them. A second line says `BACKFILL from #S` or that the owed photos can't be reached.
+  - **SKILL.md step 3** scans with those args, "never your own"; `references/photos.md` › Backfill and `references/reactions.md` › Late reactions say the same.
+
 ## [1.66.3] - 2026-11-28
 **A group post opened by its address gets its author, so posts known only from their comments get filled** (B82, #142). PATCH. Helper 4.7, page 8.6.
 

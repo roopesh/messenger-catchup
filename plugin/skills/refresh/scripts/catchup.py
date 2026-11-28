@@ -26,12 +26,16 @@
                                      WORK's threading (and summary), keeping the previous WORK in WORK/prev. It also
                                      takes "closeOpen" with its "answered" (B69: a reaction found later answered an open
                                      question, with nothing new to build).
-  catchup.py recheck WORK --last=LASTI [--caught=CAUGHTUPI] [--from=LASTFROMI] [--sum=RXSUM]
-                                     B69: prints the JSON a refresh adds to the helper's `full` args: rxBack (stored
-                                     messages to read reactions on again: from lastI back to the catch-up marker, else to
-                                     where the last refresh's messages start, else none), rxIds (Messenger ids of the
-                                     open questions and Needs you messages of the last 3 days, newest first, at most 20,
-                                     never the user's own) and rxSum (meta/chat.rxSum, passed through).
+  catchup.py scan-args WORK RUNDIR    Step 3: prints, on its first line, the JSON of every argument the helper's `full`
+                                     takes from the database (#144); RUNDIR holds meta/chat. stops and base: the newest
+                                     stored ids and lastI, or with meta/chat.photosOwed set and reachable the backfill's
+                                     (from S = max(fromI, lastI - 300, 3): the ids of #S-3..#S-1 and S-1), with skip, the
+                                     photo slots the page holds from S on (it names the photos blocks to get into RUNDIR
+                                     first, and says BACKFILL on a second line). rxBack (B69: stored messages to read
+                                     reactions on again: from lastI back to the catch-up marker, else to where the last
+                                     refresh's messages start, else none), rxIds (Messenger ids of the open questions
+                                     and Needs you messages of the last 3 days, newest first, at most 20, never the
+                                     user's own) and rxSum (meta/chat.rxSum, passed through).
   catchup.py restore-summary WORK RUNDIR BACKUPDIR [DECISIONS] [--dry-run] [--backup=NAME]
                                      Put back what sessions before v1.17 dropped from the summary, from the copy they saved
                                      in the page's `backups` collection (BACKUPDIR = out_dir with backups/*.json; its parts,
@@ -1849,7 +1853,7 @@ RX_IDS = 20  # ... at most this many, newest first
 
 
 def recheck(work, last, caught, frm, rxsum):
-    """`catchup.py recheck`: the arguments a refresh adds to the helper's `full` (B69). rxBack: how many stored
+    """The reactions arguments scan-args adds to the helper's `full` (B69). rxBack: how many stored
     messages to read again, from #last back to the catch-up marker (caught = meta/chat.caughtUpI), or without one to
     where the last refresh's messages start (frm = meta/chat.lastFromI), else none. rxIds: the Messenger ids of the
     open questions and Needs you messages (mentions) from the last RX_DAYS days, newest first, at most RX_IDS, none of
@@ -1876,7 +1880,83 @@ def recheck(work, last, caught, frm, rxsum):
     out = {"rxBack": max(0, back), "rxIds": [by[i]["m"] for i in pick]}
     if rxsum:
         out["rxSum"] = rxsum
+    return out
+
+
+BACKFILL_BEHIND = 300  # the page gives up owed photos further behind the newest than this (references/photos.md)
+
+
+def scan_args(work, run):
+    """`catchup.py scan-args`: every argument step 3's `full` takes from the database (#144). RUNDIR holds meta/chat
+    (and, when photos are owed, the photos blocks this names). Normal: stops = the newest stored ids, base = lastI.
+    meta/chat.photosOwed set and reachable (S = max(fromI, lastI - BACKFILL_BEHIND, 3) <= toI): the backfill, from S,
+    stops = the ids of #S-3..#S-1 from WORK, and skip = the slots the page holds stored or gave up from S on. Plus
+    recheck's reactions arguments. A scheduled run that worked these out by hand skipped the backfill."""
+    meta = _load(_in(run, "meta/chat.json"))
+    last = meta["lastI"]
+    out = {}
+    owed = meta.get("photosOwed") or {}
+    s = max(owed.get("fromI", 0), last - BACKFILL_BEHIND, 3) if owed.get("n") else None
+    if s is not None and s <= owed.get("toI", -1):
+        by = {m["i"]: m for m in _load(work + "/all.json")}
+        miss = [i for i in range(s - 3, s) if not (by.get(i) or {}).get("m")]
+        assert not miss, "WORK doesn't hold #%d-#%d with their ids: bootstrap WORK first" % (s - 3, s - 1)
+        need = ["b%d" % b for b in range(s // 500 * 500, last + 1, 500)]  # the blocks covering #S to lastI
+        pdir = _in(run, "photos")
+        gone = [b for b in need if not os.path.exists(os.path.join(pdir, b + ".json"))]
+        assert not gone, "photos are owed (#%d-#%d): get %s into %s with out_dir, then run scan-args again" % (
+            owed["fromI"],
+            owed["toI"],
+            ", ".join(coll("photos") + "/" + b for b in gone),
+            run,
+        )
+        skip = {}
+        for b in need:
+            blk = _load(os.path.join(pdir, b + ".json"))
+            for i, slots in (blk.get("byK") or {}).items():
+                if int(i) < s:
+                    continue
+                aids = (blk.get("aids") or {}).get(i) or {}
+                held = [
+                    aids.get(k) or int(k) for k, v in sorted(slots.items(), key=lambda kv: int(kv[0])) if v is not None
+                ]
+                if held:
+                    skip[i] = held
+        idx = os.path.join(pdir, "index.json")
+        if os.path.exists(idx):  # pages from before photos/b<start>: no ids, slots by number
+            old = _load(idx)
+            for i, slots in (old.get("byK") or {}).items():
+                if int(i) >= s and i not in skip:
+                    held = [int(k) for k, v in slots.items() if v is not None]
+                    if held:
+                        skip[i] = sorted(held)
+            for i, slots in (old.get("byI") or {}).items():
+                if int(i) >= s and i not in skip:
+                    held = [k for k, v in enumerate(slots) if v is not None]
+                    if held:
+                        skip[i] = held
+        out = {"stops": [by[i]["m"] for i in range(s - 1, s - 4, -1)], "base": s - 1}
+        if skip:
+            out["skip"] = skip
+        note = "BACKFILL from #%d: %d photo(s) owed, #%d-#%d (references/photos.md › Backfill)" % (
+            s,
+            owed["n"],
+            owed["fromI"],
+            owed["toI"],
+        )
+    else:
+        assert meta.get("anchorMids"), "meta/chat has no anchorMids: a first capture is setup's, not a refresh's"
+        out = {"stops": list(reversed(meta["anchorMids"])), "base": last}
+        note = None
+        if s is not None:
+            note = "owed photos on #%d-#%d can't be reached: the page gives them up at this import" % (
+                owed["fromI"],
+                owed["toI"],
+            )
+    out.update(recheck(work, last, meta.get("caughtUpI"), meta.get("lastFromI"), meta.get("rxSum")))
     print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+    if note:
+        print(note)
 
 
 def _snapshot(work):  # the WORK a build started from, so `restore` can undo it
@@ -3671,13 +3751,10 @@ if __name__ == "__main__":
         allchats_cmd(a[0], a[1], opt("--done"), opt("--new"), opt("--failed"), opt("--later"), sa[0] if sa else None)
     elif cmd == "versions":
         versions_cmd(sys.argv[2] if len(sys.argv) > 2 else None)
-    elif cmd == "recheck":
-        a = [x for x in sys.argv[2:] if not x.startswith("--")]
-        opt = lambda f: ([x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith(f + "=")] or [None])[0]
-        num = lambda v: int(v) if v not in (None, "", "-", "null", "None") else None
-        if len(a) != 1 or num(opt("--last")) is None:
+    elif cmd == "scan-args":
+        if len(sys.argv) != 4:
             sys.exit(__doc__)
-        recheck(a[0].rstrip("/"), num(opt("--last")), num(opt("--caught")), num(opt("--from")), opt("--sum"))
+        scan_args(sys.argv[2].rstrip("/"), sys.argv[3].rstrip("/"))
     elif cmd == "restore-summary":
         a = [x for x in sys.argv[2:] if not x.startswith("--")]
         bk = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--backup=")]
