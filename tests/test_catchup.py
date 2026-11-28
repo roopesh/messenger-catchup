@@ -1095,10 +1095,7 @@ class TestLateReactions(unittest.TestCase):
                 self.relink(spec)
 
     def recheck(self, *flags):
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            catchup.recheck(self.e.work, *flags)
-        return json.loads(buf.getvalue())
+        return catchup.recheck(self.e.work, *flags)
 
     def test_recheck_arguments(self):
         # open question #8 (Ana) and the mention #1 (Ben), newest first; back to the marker, else the last refresh
@@ -1118,6 +1115,85 @@ class TestLateReactions(unittest.TestCase):
         al[1]["d"] = "2026-11-02"  # four days before the newest
         w(os.path.join(self.e.work, "all.json"), al)
         self.assertEqual(self.recheck(10, None, None, None)["rxIds"], ["mid.8"])
+
+
+class TestScanArgs(unittest.TestCase):
+    """#144: scan-args prints every argument step 3's `full` takes, the photo backfill's included, so a run can't skip
+    it by working them out by hand."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.e = Env(self.t.name)
+        self.e.seed()
+        self.e.build(self.e.run(SCENARIO), SPEC)  # #0-#10 stored, #8 an open question, #1 a mention
+        self.run_dir = os.path.join(self.t.name, "scan")
+        self.meta = {"lastI": 10, "anchorMids": ["mid.8", "mid.9", "mid.10"], "lastFromI": 7, "rxSum": "3:abc"}
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def scan(self, blocks=None):
+        shutil.rmtree(self.run_dir, ignore_errors=True)
+        w(os.path.join(self.run_dir, "meta", "chat.json"), self.meta)
+        for name, doc in (blocks or {}).items():
+            w(os.path.join(self.run_dir, "photos", name + ".json"), doc)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            catchup.scan_args(self.e.work, self.run_dir)
+        lines = buf.getvalue().splitlines()
+        return json.loads(lines[0]), lines[1:]
+
+    def test_no_photos_owed_scans_from_the_newest(self):
+        args, rest = self.scan()
+        self.assertEqual(
+            args,
+            {
+                "stops": ["mid.10", "mid.9", "mid.8"],
+                "base": 10,
+                "rxBack": 4,
+                "rxIds": ["mid.8", "mid.1"],
+                "rxSum": "3:abc",
+            },
+        )
+        self.assertEqual(rest, [])
+
+    def test_owed_photos_start_the_backfill_with_a_skip_list(self):
+        self.meta["photosOwed"] = {"n": 2, "fromI": 6, "toI": 9, "at": "x"}
+        with self.assertRaisesRegex(AssertionError, "get photos/b0 into"):
+            self.scan()
+        blk = {
+            "start": 0,
+            "byK": {
+                "5": {"0": "/_blob/a"},
+                "6": {"0": None, "1": "/_blob/b"},
+                "7": {"0": {"e": "too_large"}},
+                "9": {"0": None},
+            },
+            "aids": {"6": {"1": "111"}},
+        }
+        args, rest = self.scan({"b0": blk})
+        self.assertEqual((args["stops"], args["base"]), (["mid.5", "mid.4", "mid.3"], 5))
+        self.assertEqual(
+            args["skip"], {"6": ["111"], "7": [0]}, "held slots from #6 on, by id, else by number; owed left out"
+        )
+        self.assertEqual((args["rxBack"], args["rxSum"]), (4, "3:abc"), "the reactions recheck is unchanged")
+        self.assertEqual(rest, ["BACKFILL from #6: 2 photo(s) owed, #6-#9 (references/photos.md › Backfill)"])
+
+    def test_the_backfill_starts_no_further_back_than_the_page_keeps_owing(self):
+        self.meta["photosOwed"] = {"n": 1, "fromI": 0, "toI": 2, "at": "x"}
+        args, rest = self.scan()
+        self.assertEqual(args["base"], 10, "#0-#2 can't be reached: a normal scan")
+        self.assertIn("can't be reached", rest[0])
+        self.meta["photosOwed"] = {"n": 1, "fromI": 1, "toI": 6, "at": "x"}
+        args, rest = self.scan({"b0": {"start": 0, "byK": {}}})
+        self.assertEqual((args["base"], args["stops"]), (2, ["mid.2", "mid.1", "mid.0"]), "from #3 at the earliest")
+        self.assertNotIn("skip", args)
+        behind, catchup.BACKFILL_BEHIND = catchup.BACKFILL_BEHIND, 5
+        try:
+            args, _ = self.scan({"b0": {"start": 0, "byK": {}}})
+        finally:
+            catchup.BACKFILL_BEHIND = behind
+        self.assertEqual(args["base"], 4, "S = lastI - 5 = 5")
 
 
 class Refused(Exception):

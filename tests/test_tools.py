@@ -401,11 +401,11 @@ class TestSkillReferences(unittest.TestCase):
                 "check-day-summaries",
                 "day-summaries",
                 "days",
-                "recheck",
                 "relink",
                 "restore",
                 "restore-summary",
                 "run-plan",
+                "scan-args",
                 "versions",
             ],
         )
@@ -618,7 +618,7 @@ class TestPhotos(unittest.TestCase):
         step3 = re.search(r"^3\. .*$", self.skill, re.M).group(0)
         step4 = re.search(r"^4\. Import by paste:.*?(?=^5\. )", self.skill, re.M | re.S).group(0)
         step5 = re.search(r"^5\. .*$", self.skill, re.M).group(0)
-        self.assertIn("`meta/chat.photosOwed` set: `references/photos.md` › Backfill", step3)
+        self.assertIn("`BACKFILL`: `references/photos.md` › Backfill", step3)
         self.assertIn("`references/photos.md` › Waiting", step4)
         self.assertIn("never close the page tab", step4)
         self.assertIn("`references/photos.md` › Looking", step5)
@@ -660,7 +660,11 @@ class TestPhotos(unittest.TestCase):
         backfill = self.section("Backfill")
         window = self.tune("owedWindow")
         self.assertIn("`S = max(fromI, meta.lastI − %d, 3)`" % window, backfill)
-        self.assertIn("`BASE = S−1`", backfill)
+        self.assertIn("`base` is `S−1`", backfill)
+        py = in_skill("scripts", "catchup.py")
+        self.assertIn(
+            "BACKFILL_BEHIND = %d " % window, py, "#144: scan-args starts the backfill where the page gives up"
+        )
         self.assertIn("more than %d messages behind the newest" % window, self.doc)
         # photos owed on #0-#2 can't be backfilled: the page gives them up, and the procedure says so
         self.assertIn('`e:"no-backfill"`', backfill)
@@ -805,9 +809,9 @@ class TestPhotos(unittest.TestCase):
         """R16: photos.md › Backfill builds `skip` for `full`; the helper carries it across the reload to the capture,
         and skips by attachment id (a string) or slot (a number); the page documents aids in the blocks."""
         backfill = self.section("Backfill")
-        self.assertIn("pass `skip` to `full`", backfill)
+        self.assertIn("**Skip list** (helper 2.1+): its `skip`", backfill)
         self.assertIn("`aids[i][k]`", backfill)
-        self.assertIn("Leave out owed (`null`) slots", backfill)
+        self.assertIn("owed (`null`) slots are left out", backfill)
         self.assertIn("An older helper ignores it", backfill)
         self.assertIn("follow Waiting even if the summary shows `photos 0`", backfill)
         helper = in_skill("assets", "helper.user.js")
@@ -2261,8 +2265,9 @@ class TestReactions(unittest.TestCase):
         open_rule = re.search(r"^- `open`:.*$", skill, re.M).group(0)
         self.assertIn("A reaction can answer, or settle a mention: `references/reactions.md`.", open_rule)
         self.assertIn('"see who reacted" (closed with Escape; never a click inside it)', skill)
-        self.assertIn("`full` with a fresh `run` id, `me` (`ownerName`, `ownerAliases`)", skill)
-        self.assertIn("`catchup.py recheck`'s output (`references/reactions.md` › Late reactions)", skill)
+        self.assertIn("`full` with them, a fresh `run` id and `me` (`ownerName`, `ownerAliases`)", skill)
+        self.assertIn("Scan with the args `python3 catchup.py scan-args WORK SCAN` prints first, never your own", skill)
+        self.assertIn("`catchup.py scan-args WORK SCAN` (SKILL.md step 3", self.md)
         self.assertIn("`references/reactions.md`", section(in_skill("references", "writing-the-build.md"), "Reactions"))
 
     def test_the_helper_reads_only_the_reactions_dialog_and_closes_it_with_escape(self):
