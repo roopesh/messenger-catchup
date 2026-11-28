@@ -165,16 +165,35 @@
         return a;
       }
       /* a card's content; open: the post at the top of its dialog (no comment previews; mock_g_dlg_noname: without the
-         profile_name marker) */
+         profile_name marker). mock_g_dlg_group (B82, as a post opened by its address on Nov 28): the dialog's
+         profile_name holds the group's name and link, the author's link sits outside it, and the title says "'s Post";
+         with mock_g_dlg_nouser the author's link is missing too */
       function cardContent(p, open) {
         const f = document.createDocumentFragment();
         const pn = el("div", { "data-ad-rendering-role": "profile_name" });
         const h2 = el("h2");
-        h2.append(el("a", { href: "/groups/" + G + "/user/" + p.uid + "/" }, p.who));
+        const byGroup = open && MODE("g_dlg_group");
+        h2.append(
+          byGroup
+            ? el("a", { href: "/groups/" + G + "/?__tn__=-UC" }, "Gear Swap")
+            : el("a", { href: "/groups/" + G + "/user/" + p.uid + "/" }, p.who),
+        );
         pn.append(h2);
         if (!(open && MODE("g_dlg_noname"))) f.append(pn);
+        if (byGroup && !MODE("g_dlg_nouser")) {
+          const by = el("span");
+          by.append(el("a", { href: "/groups/" + G + "/user/" + p.uid + "/?__tn__=-UC" }, p.who));
+          f.append(by);
+        }
         f.append(timeLink(p));
-        f.append(el("div", { "data-ad-rendering-role": "story_message" }, p.text));
+        /* mock_g_dlg_group's text tags someone, as a post can: a /user/ link inside story_message is never the author */
+        const sm = el("div", { "data-ad-rendering-role": "story_message" }, p.text);
+        if (byGroup) {
+          const tag = el("a", { href: "/groups/" + G + "/user/999/" }, "Cy Chen");
+          tag.style.display = "none";
+          sm.append(tag);
+        }
+        f.append(sm);
         p.photos.forEach(fb => {
           const a = el("a", { href: "/photo/?fbid=" + fb + "&set=pcb." + p.pid });
           a.append(el("img", { src: "/mock/fbcdn/p100.jpg?g=" + fb, alt: "" }));
@@ -257,7 +276,10 @@
       if (P[2]) {
         const p = POSTS.find(x => x.pid === P[2]);
         const outer = el("div", { role: "dialog" });
-        const inner = el("div", { role: "dialog", "aria-labelledby": label(p ? p.who + "'s post" : "Post") });
+        const inner = el("div", {
+          role: "dialog",
+          "aria-labelledby": label(p ? p.who + (MODE("g_dlg_group") ? "'s Post" : "'s post") : "Post"),
+        });
         inner.className = "inner";
         outer.append(inner);
         document.body.append(outer);

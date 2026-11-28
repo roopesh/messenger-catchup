@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      4.6
+// @version      4.7
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '4.6';
+  window.__mcHelper = '4.7';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '4.6');
+  root.setAttribute('data-mc-helper', '4.7');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -3007,9 +3007,20 @@
     }
     const cl = Array.from(d.querySelectorAll('[aria-label^="Comment on"]')).find(notCmt);
     const pf = postFields(d, t.age, (cl && cl.getAttribute('aria-label')) || '', notCmt);
+    /* B82 (#142): a post opened by its address puts the group in profile_name, with the author's /user/ link outside it;
+       its title reads "<name>'s Post" */
+    const au =
+      !pf.who &&
+      Array.from(d.querySelectorAll('a[href*="/user/"]')).find(
+        x => notCmt(x) && !x.closest('[data-ad-rendering-role="story_message"]') && N(x.textContent),
+      );
+    if (au) {
+      pf.who = N(au.textContent);
+      pf.uid = ((au.getAttribute('href') || '').match(/\/user\/(\d+)/) || [])[1] || null;
+    }
     if (!pf.who) {
       const tl = document.getElementById(d.getAttribute('aria-labelledby'));
-      pf.who = ((tl ? N(tl.textContent) : '').match(/^(.+)['’]s post$/) || [])[1] || '';
+      pf.who = ((tl ? N(tl.textContent) : '').match(/^(.+)['’]s post$/i) || [])[1] || '';
     }
     if (pf.count == null) delete pf.count;
     const post = pid && pf.who ? Object.assign({ pid }, pf) : null;
@@ -3456,7 +3467,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '4.6' }),
+    ping: () => ({ v: '4.7' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which
