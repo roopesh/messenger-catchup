@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.66.2] - 2026-11-28
+**A reaction from the emoji picker lands, or fails cleanly; who reacted no longer lists "More"** (B79 #138, B80 #139). PATCH. Helper 4.6, page 8.5.
+
+### Fixed
+- **A reaction picked from "Show more emojis" never landed** (B79, #138): the owner's quick reactions are 💙 😂 😢 😲 🤬 👍, so ❤️ comes from the picker, and both ❤️ sent so far came back "not confirmed"; Messenger's who-reacted list showed neither. Every reaction from the quick menu landed.
+  - **Helper 4.6:** an emoji in the picker gets the pointer and mouse events a real click sends, at its middle (the picker ignores a bare `.click()`; the quick menu doesn't, and keeps it).
+  - When the message's count doesn't show the new reaction within 6 s, `react` opens its who-reacted list: your row ("Click to remove") with that emoji is `done`; a list holding every reaction with no such row of yours, or a message left with no reactions, is the new `err:"not-added"` (nothing was added); a list that can't be read stays `unconfirmed`.
+  - **Refresh and replies:** `references/outbox.md` › Reactions settles `not-added` as `failed` with its detail; `references/helper.md` notes what older helpers can't do. The live check is the owner's next reaction outside the quick menu (L1).
+- **Who reacted listed "More" as a person** (B80, #139): a stored message with one 👍 carried `xw` `[["More","👍"], [<name>,"👍"]]`. A copy of the who-reacted dialog's tab row sat outside its tablist. **Helper 4.6:** a row's name is never a tab label (`More`, `All N`). The reactions recheck replaces a stored bad `xw` when it reads that message again.
+- **Page 8.5** brings the new helper's embedded copy.
+
+### Tests
+- sim (F37): with `mock_pickptr` (picker emoji ignore a bare `.click()`) a ❤️ found by search lands; with `mock_picknone` (a click does nothing) `react` returns `not-added` from the who-reacted list, and from a message with no reactions; with the list not opening as well, it stays `unconfirmed`. Against v1.66.1's helper the first three fail as on the owner's page.
+- sim (B67): the mock's who-reacted dialog (`mock_rxmore`) has a tab-row copy with "More" outside the tablist; the capture's `xw` stays exact (v1.66.1's helper lists "More" there).
+
 ## [1.66.1] - 2026-11-27
 **A GIF that doesn't download is owed and retried, with its reason, instead of dropped silently** (#134). PATCH. Helper 4.5, page 8.4.
 

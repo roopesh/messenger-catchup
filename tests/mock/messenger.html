@@ -259,7 +259,8 @@
          click on it removes your reaction, as in Messenger. Escape closes it. mock_rxwho='{"105":"Ben Brooks"}': who
          gave the others' reaction (default Cy Chen); mock_rxstuck: Escape doesn't close it; mock_rxnodlg: the click
          opens nothing; mock_rxdecoy: a hidden "Notifications" dialog with names and emoji sits in the page first, as on
-         Facebook. window.__rxOpened counts dialogs opened, window.__rxInside clicks inside one. */
+         Facebook; mock_rxmore: a copy of the tab row with its "More" tab sits outside the tablist (B80).
+         window.__rxOpened counts dialogs opened, window.__rxInside clicks inside one. */
       window.__rxOpened = 0;
       window.__rxInside = 0;
       const rxWho = JSON.parse(MODE("rxwho") || "{}");
@@ -308,6 +309,18 @@
           btn("Close", () => dg.remove()),
           tabs,
         );
+        /* mock_rxmore (B80): a copy of the tab row outside the tablist, its "More" tab beside an emoji */
+        if (MODE("rxmore")) {
+          const copy = document.createElement("div");
+          const all = document.createElement("span");
+          all.textContent = "All " + people.length;
+          const more = document.createElement("div");
+          const t = document.createElement("span");
+          t.textContent = "More";
+          more.append(t, emojiImg(people.length ? people[0][1] : "👍"));
+          copy.append(all, more);
+          dg.append(copy);
+        }
         people.forEach(([name, e, mine]) => {
           const row = document.createElement("div");
           const av = document.createElement("img");
@@ -400,10 +413,14 @@
               list.forEach(e => {
                 const c = document.createElement("div");
                 c.setAttribute("role", "gridcell");
+                /* mock_pickptr: an emoji here ignores a bare .click(), as on Nov 28 (B79): only a click that
+                   follows a pointerdown on it counts; mock_picknone: it does nothing at all */
                 const b = btn("", () => {
+                  if (MODE("picknone") || (MODE("pickptr") && !b.down)) return;
                   dg.remove();
                   setMyRx(d, e);
                 });
+                b.addEventListener("pointerdown", () => (b.down = true));
                 b.removeAttribute("aria-label");
                 b.append(emojiImg(e));
                 c.append(b);

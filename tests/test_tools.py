@@ -2268,10 +2268,19 @@ class TestReactions(unittest.TestCase):
     def test_the_helper_reads_only_the_reactions_dialog_and_closes_it_with_escape(self):
         src = in_skill("assets", "helper.user.js")
         body = src[src.index("R.phase = 'reactions';") : src.index("R.tReactions")]
-        self.assertIn("dlgName(d) === 'Message reactions'", body)
-        self.assertIn("key: 'Escape'", body)
+        # the dialog's helpers, shared with react (B79), find it by name, close it with Escape and click nothing
+        shared = src[
+            src.index('who-reacted dialog ("Message reactions"), shared') : src.index("/* The sender in a label")
+        ]
+        self.assertIn("dlgName(d) === 'Message reactions'", shared)
+        self.assertIn("key: 'Escape'", shared)
+        self.assertNotIn(".click()", shared)
         self.assertEqual(body.count(".click()"), 1, "the only click is the one that opens the list")
         self.assertIn("pill.click()", body)
+        # react's check of who reacted (B79) also clicks only the message's reactions, never inside the list
+        check = src[src.index("B79: the count didn't show it") : src.index("err: 'not-added'")]
+        self.assertEqual(check.count(".click()"), 1)
+        self.assertIn("pill.click()", check)
         self.assertIn("if (m.xw && m.xw.length) o.xw = m.xw;", src)
         helper = in_skill("references", "helper.md")
         self.assertIn("- `me`, `rxw`, `rxwMs` (4.0; for `full` and `scan`)", helper)
