@@ -32,6 +32,8 @@ REPLIES_SHARED = [
     os.path.join("references", "helper.md"),
     os.path.join("references", "outbox.md"),
     os.path.join("references", "posting-with-helper.md"),
+    os.path.join("references", "issues.md"),
+    os.path.join("scripts", "issuecheck.py"),
 ]
 COPIES = {SETUP: SHARED, REPLIES: REPLIES_SHARED}
 

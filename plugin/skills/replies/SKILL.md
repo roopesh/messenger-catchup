@@ -12,6 +12,7 @@ Files, relative to this skill's folder `${CLAUDE_SKILL_DIR}` (in chat: the folde
 - `references/posting-with-helper.md`: posting with the helper's `post`.
 - `references/helper.md`: which Chrome, injecting the helper, its versions.
 - `references/database.md`: every database document and field.
+- `references/issues.md`: an error you can't resolve (filing it on the plugin's GitHub, redacted, with `scripts/issuecheck.py`).
 - `assets/helper.user.js`: the helper, injected when it isn't installed.
 
 ## Hard rules

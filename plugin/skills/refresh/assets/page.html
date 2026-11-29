@@ -3297,7 +3297,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "8.9";
+  const PAGE_VERSION = "9.0";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -19486,6 +19486,36 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         "Every chat, unless its own screen says otherwise. Otherwise Claude asks you before posting each reply.",
       ),
       setNoteEl("page"),
+    );
+    /* F45 (#140): meta/chat.issues, whether a run files an error it can't fix on the plugin's GitHub (references/issues.md) */
+    const is = el("select");
+    [
+      ["", "Ask me the first time"],
+      ["auto", "File them automatically"],
+      ["never", "Never (give me a link)"],
+    ].forEach(([v, t]) => {
+      const o = el("option", null, t);
+      o.value = v;
+      is.append(o);
+    });
+    is.value = ["auto", "never"].includes((S.page || {}).issues) ? S.page.issues : "";
+    is.id = "set-issues";
+    is.onchange = async () => {
+      try {
+        await S.rawDb.doc("meta/chat").update({ issues: is.value || null });
+        setNote("issues", "Saved.");
+      } catch (e) {
+        setNote("issues", "Couldn't save that. Try again.", true);
+      }
+    };
+    out.push(
+      kv(
+        "set-issues",
+        "Report errors Claude can't fix",
+        is,
+        "On the plugin's public GitHub, with your chats' names, people and ids taken out (a check refuses to file otherwise). Claude says in its report what it filed.",
+      ),
+      setNoteEl("issues"),
     );
     if (multi()) {
       const es = everySelect("set-every", pageEvery(), false);

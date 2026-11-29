@@ -1,7 +1,7 @@
 """Repo-level checks: helper copies in sync, the sync tool itself, the plugin and its ZIP, and SKILL.md's file references.
 Run: python3 -m unittest discover -s tests"""
 
-import collections, contextlib, html, importlib.util, io, json, os, re, shutil, subprocess, tempfile, unittest, urllib.parse, zipfile
+import collections, contextlib, html, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, unittest, urllib.parse, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location("sync_helper", os.path.join(ROOT, "tools", "sync.py"))
@@ -39,6 +39,7 @@ REFERENCES = [
     "first-run.md",
     "groups.md",
     "helper.md",
+    "issues.md",
     "open-message.md",
     "outbox.md",
     "people.md",
@@ -52,7 +53,7 @@ REFERENCES = [
     "updating-the-page.md",
     "writing-the-build.md",
 ]
-SHIPPED = ["SKILL.md", "assets/page.html", "assets/helper.user.js", "scripts/catchup.py"] + [
+SHIPPED = ["SKILL.md", "assets/page.html", "assets/helper.user.js", "scripts/catchup.py", "scripts/issuecheck.py"] + [
     "references/" + f for f in REFERENCES
 ]
 # keys of a JS object literal, shorthand ones included ({text, state: "x"})
@@ -65,6 +66,8 @@ REPLIES_SHIPPED = [
     "references/helper.md",
     "references/outbox.md",
     "references/posting-with-helper.md",
+    "references/issues.md",
+    "scripts/issuecheck.py",
 ]
 REPLY_CHECK_SHIPPED = ["SKILL.md"]
 
@@ -2870,6 +2873,113 @@ class TestZip(unittest.TestCase):
                 + [REPLY_CHECK + "/" + f for f in REPLY_CHECK_SHIPPED]
             ),
         )
+
+
+class TestIssueCheck(unittest.TestCase):
+    """F45 (#140): a run files an error it can't resolve on the plugin's public repo only after issuecheck.py finds no
+    chat's or person's name, key or id in the draft (five ad-hoc issues had named the owner's chats)."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            "issuecheck", os.path.join(ROOT, SKILL, "scripts", "issuecheck.py")
+        )
+        self.ic = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ic)
+        self.meta = {
+            "data": {
+                "threadName": "Trail Crew Chat",
+                "shortName": "Trail",
+                "ownerName": "Dee Example",
+                "ownerAliases": ["Deedee"],
+                "thread": "123456789012345",
+                "chats": {
+                    "trail": {"name": "Trail Crew Chat", "tag": "Trail", "home": True},
+                    "cam": {"name": "Camera Club", "tag": "Cam", "thread": "987654321098765"},
+                    "gear": {"kind": "group", "name": "Gear Swap", "tag": "Gear", "group": "gearswap.pdx"},
+                },
+            }
+        }
+        self.people = [{"people": {"Ana Alvarez": {"shown": ["Ana A."]}, "Benjamin Cho": {"shown": ["Benji"]}}}]
+        self.clean = (
+            "# Backfill scan stops at a false top of the chat\n\n**What happened:** plugin 1.69.1, helper 4.9, an added"
+            " chat: the scan returned top:true after 3 nudges, loaded 65.\n\n**Expected:** it finds its stops.\n"
+        )
+
+    def hits(self, text):
+        r = self.ic.check(self.clean + text, self.meta, self.people)
+        return [] if r["ok"] else [h["is"] for h in r["hits"]]
+
+    def test_a_clean_draft_passes_with_title_body_and_link(self):
+        r = self.ic.check(self.clean, self.meta, self.people)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["title"], "Backfill scan stops at a false top of the chat")
+        self.assertTrue(r["body"].startswith("**What happened:**"))
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(r["link"]).query)
+        self.assertTrue(r["link"].startswith("https://github.com/roopesh/messenger-catchup/issues/new?"))
+        self.assertEqual((q["title"][0], q["body"][0]), (r["title"], r["body"]))
+
+    def test_names_keys_ids_and_addresses_are_refused(self):
+        cases = {
+            "In Camera Club the scan failed.": "a chat's name",
+            "the cam chat": "a chat key",
+            "Gear Swap's posts": "a chat's name",
+            "group gearswap.pdx": "a chat's group",
+            "Deedee asked for it": "an owner alias",
+            "dee example said": "the page's ownerName",
+            "Benji reacted": "a person's name",
+            "ana alvarez posted": "a person's name",
+            "stop mid.$gAAJabc_12-x": "a message id",
+            "see facebook.com/messages/t/987654321098765": "an address with an id",
+            "at facebook.com/groups/somegroup": "a chat or group address",
+            "asset 18300912345 failed": "a long number (an id)",
+        }
+        for text, what in cases.items():
+            self.assertIn(what, self.hits(text), text)
+        # word boundaries: a name inside another word, or a short tag, isn't a hit
+        self.assertEqual(self.hits("camera timings, trailing data, the Cy tag"), [])
+
+    def test_ids_as_numbers_and_a_missing_title_are_refused(self):
+        self.meta["data"]["chats"]["cam"]["thread"] = 987654321098765
+        self.assertIn("a chat's thread", self.hits("thread 987654321098765"))
+        r = self.ic.check("no title here", self.meta)
+        self.assertFalse(r["ok"])
+        self.assertIn("no title: put it on the first line as '# …'", [h["is"] for h in r["hits"]])
+
+    def test_a_long_body_is_cut_to_fit_the_link(self):
+        body = "**What happened:** " + "the scan stopped again. " * 600
+        r = self.ic.check("# A long one\n" + body, self.meta)
+        self.assertTrue(r["ok"])
+        self.assertLessEqual(len(r["link"]), self.ic.LINK_MAX)
+        self.assertIn("cut short", urllib.parse.parse_qs(urllib.parse.urlparse(r["link"]).query)["body"][0])
+        self.assertEqual(r["body"], body.strip(), "the body to file stays whole")
+
+    def test_the_cli(self):
+        with tempfile.TemporaryDirectory() as t:
+            for n, v in (("d.md", self.clean + "Camera Club\n"), ("m.json", self.meta), ("p.json", self.people[0])):
+                with open(os.path.join(t, n), "w", encoding="utf-8") as f:
+                    f.write(v if isinstance(v, str) else json.dumps(v))
+            cmd = [sys.executable, os.path.join(ROOT, SKILL, "scripts", "issuecheck.py")]
+            cmd += [os.path.join(t, n) for n in ("d.md", "m.json", "p.json")]
+            out = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual((out["ok"], out["hits"][0]["text"]), (False, "Camera Club"))
+
+    def test_the_references_say_when_and_how(self):
+        issues = in_skill("references", "issues.md")
+        for s in (
+            "`python3 scripts/issuecheck.py DRAFT.md META.json [PEOPLE.json …]`",
+            "never file while it refuses",
+            "`meta/chat.issues`",
+            "A scheduled run: don't file; the report gives the prefilled link",
+            "content=+1",
+            "gh issue create --repo roopesh/messenger-catchup",
+        ):
+            self.assertIn(s, issues)
+        self.assertIn("`references/issues.md`", in_skill("references", "troubleshooting.md"))
+        self.assertIn("`references/issues.md`", read(REPLIES, "SKILL.md"))
+        self.assertIn(
+            "`issues` (Settings › For all chats › Report errors Claude can't fix", in_skill("references", "database.md")
+        )
+        self.assertEqual(self.ic.REPO, "roopesh/messenger-catchup")
 
 
 class TestPlugin(unittest.TestCase):

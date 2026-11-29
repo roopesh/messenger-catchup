@@ -2,6 +2,26 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.70.0] - 2026-11-28
+**A run reports an error it can't fix as a redacted GitHub issue** (F45, #140; the owner's decision, Nov 28: option A; file automatically, a 👍 on a repeat, other users asked first). MINOR (new reference and script, a SKILL.md pointer, a page setting). Page 9.0; helper unchanged (4.9).
+
+### Added
+- **`references/issues.md`** (refresh; copied to replies): when to file (an error the procedure doesn't cover or says to stop on, after its retries, that isn't the user's to fix) and when not; the draft (What happened / Expected / Workaround, versions, the step, the result with ids and text taken out); consent; duplicates; filing. `references/troubleshooting.md` and the replies skill point to it.
+- **`scripts/issuecheck.py DRAFT.md META.json [PEOPLE.json …]`:** refuses a draft that holds any chat's or group's name, short name, tag, key, thread or group id, the owner's name or an alias, a person's name or shown name from `people/index`, a message id, a Facebook or Messenger address, or a long number (`ok:false` with `hits`). A clean draft gets its `title`, `body` and a prefilled "new issue" link cut to fit (6,000 characters; GitHub refuses longer ones with 414).
+- **Duplicates:** a matching open issue gets a 👍 reaction (`gh api …/reactions -f content=+1`) and is named in the report; no comment, no second issue.
+- **Consent, Settings › For all chats › Report errors Claude can't fix:** Ask me the first time (the default), File them automatically, Never (give me a link). It writes `meta/chat.issues` (`"auto"`, `"never"`, or null). Not asked yet: a run the user started asks once and saves the answer; a scheduled run gives the link and asks in its report.
+- README, STATUS, DECISIONS and `references/database.md` describe it.
+- **SKILL.md:** "An error the steps don't cover" now names `references/issues.md` for one that stays unresolved; two comments in the bridge snippet are shorter, to stay under the 20 KB cap.
+
+### Tests
+- `test_tools` `TestIssueCheck`: a clean draft passes with its title, body and link; names, keys, an alias, the owner's name, people's names, a message id, addresses and long numbers are refused, case-insensitively and by whole words (not "camera" for a key `cam`); a numeric thread id; a draft without a `#` title; a long body cut to fit the link while the body to file stays whole; the CLI; the references' wording. The shipped-file lists include the new files. My first run of these found that a draft without a `#` line had its first line taken as the title; it's refused now.
+- Page `multiChat3`: the setting's options, label, hint and default; each choice writes `meta/chat.issues` and shows on reopening; a one-chat page has it too.
+- **On claude.ai** (the scratch bench, page 9.0): For all chats shows Report errors Claude can't fix with its hint; picking File them automatically said Saved. and stored `issues: "auto"` (reset after).
+- **On real data** (the owner's `meta/chat` and `people/index`, read-only, local copies deleted after): #148's original wording, which named two of the owner's chats and a key, was refused with 5 hits; its redacted text passed, with a 1,257-character link.
+
+### Backlog
+- F45 removed.
+
 ## [1.69.1] - 2026-11-28
 **A scan no longer takes Messenger's pause for the top of the chat before reaching its stops** (B84, #148). PATCH. Helper 4.9, page 8.9 (it carries the helper).
 
