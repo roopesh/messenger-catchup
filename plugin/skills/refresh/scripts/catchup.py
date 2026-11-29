@@ -26,10 +26,13 @@
                                      WORK's threading (and summary), keeping the previous WORK in WORK/prev. It also
                                      takes "closeOpen" with its "answered" (B69: a reaction found later answered an open
                                      question, with nothing new to build).
-  catchup.py scan-args WORK RUNDIR    Step 3: prints, on its first line, the JSON of every argument the helper's `full`
-                                     takes from the database (#144); RUNDIR holds meta/chat. stops and base: the newest
-                                     stored ids and lastI, or with meta/chat.photosOwed set and reachable the backfill's
-                                     (from S = max(fromI, lastI - 300, 3): the ids of #S-3..#S-1 and S-1), with skip, the
+  catchup.py scan-args WORK RUNDIR HELPER
+                                     Step 3: prints, on its first line, the JSON of every argument the helper's `full`
+                                     takes from the database (#144); RUNDIR holds meta/chat, HELPER is the helper's version
+                                     (data-mc-helper; "none" when injected). stops and base: the newest stored ids and
+                                     lastI, or with meta/chat.photosOwed set and reachable and helper 4.8 or later (#146)
+                                     the backfill's (from S = max(fromI, lastI - 300, 3): the ids of #S-3..#S-1 and S-1),
+                                     with old (lastI - S + 1, the stored messages the window starts with) and skip, the
                                      photo slots the page holds from S on (it names the photos blocks to get into RUNDIR
                                      first, and says BACKFILL on a second line). rxBack (B69: stored messages to read
                                      reactions on again: from lastI back to the catch-up marker, else to where the last
@@ -1884,20 +1887,29 @@ def recheck(work, last, caught, frm, rxsum):
 
 
 BACKFILL_BEHIND = 300  # the page gives up owed photos further behind the newest than this (references/photos.md)
+# an older helper's scan has no `old` or click caps: a backfill window ran for half an hour (#146)
+BACKFILL_HELPER = "4.8"
 
 
-def scan_args(work, run):
+def _older(v, than):  # version strings, number by number ("4.10" isn't used: minor parts stay one digit)
+    return tuple(int(x) for x in v.split(".")) < tuple(int(x) for x in than.split("."))
+
+
+def scan_args(work, run, helper):
     """`catchup.py scan-args`: every argument step 3's `full` takes from the database (#144). RUNDIR holds meta/chat
     (and, when photos are owed, the photos blocks this names). Normal: stops = the newest stored ids, base = lastI.
     meta/chat.photosOwed set and reachable (S = max(fromI, lastI - BACKFILL_BEHIND, 3) <= toI): the backfill, from S,
     stops = the ids of #S-3..#S-1 from WORK, and skip = the slots the page holds stored or gave up from S on. Plus
-    recheck's reactions arguments. A scheduled run that worked these out by hand skipped the backfill."""
+    recheck's reactions arguments. A scheduled run that worked these out by hand skipped the backfill. HELPER: the
+    helper's version, "none" when injected (the bundled one); one older than BACKFILL_HELPER scans as usual."""
     meta = _load(_in(run, "meta/chat.json"))
     last = meta["lastI"]
     out = {}
     owed = meta.get("photosOwed") or {}
     s = max(owed.get("fromI", 0), last - BACKFILL_BEHIND, 3) if owed.get("n") else None
-    if s is not None and s <= owed.get("toI", -1):
+    reach = s is not None and s <= owed.get("toI", -1)
+    late = reach and helper != "none" and _older(helper, BACKFILL_HELPER)
+    if reach and not late:
         by = {m["i"]: m for m in _load(work + "/all.json")}
         miss = [i for i in range(s - 3, s) if not (by.get(i) or {}).get("m")]
         assert not miss, "WORK doesn't hold #%d-#%d with their ids: bootstrap WORK first" % (s - 3, s - 1)
@@ -1935,7 +1947,7 @@ def scan_args(work, run):
                     held = [k for k, v in enumerate(slots) if v is not None]
                     if held:
                         skip[i] = held
-        out = {"stops": [by[i]["m"] for i in range(s - 1, s - 4, -1)], "base": s - 1}
+        out = {"stops": [by[i]["m"] for i in range(s - 1, s - 4, -1)], "base": s - 1, "old": last - s + 1}
         if skip:
             out["skip"] = skip
         note = "BACKFILL from #%d: %d photo(s) owed, #%d-#%d (references/photos.md › Backfill)" % (
@@ -1948,7 +1960,15 @@ def scan_args(work, run):
         assert meta.get("anchorMids"), "meta/chat has no anchorMids: a first capture is setup's, not a refresh's"
         out = {"stops": list(reversed(meta["anchorMids"])), "base": last}
         note = None
-        if s is not None:
+        if late:
+            note = "BACKFILL waits for helper %s (this Chrome has %s): owed photos on #%d-#%d stay owed" % (
+                BACKFILL_HELPER,
+                helper,
+                owed["fromI"],
+                owed["toI"],
+            )
+            note += " (references/helper.md › Versions)"
+        elif s is not None:
             note = "owed photos on #%d-#%d can't be reached: the page gives them up at this import" % (
                 owed["fromI"],
                 owed["toI"],
@@ -3752,9 +3772,9 @@ if __name__ == "__main__":
     elif cmd == "versions":
         versions_cmd(sys.argv[2] if len(sys.argv) > 2 else None)
     elif cmd == "scan-args":
-        if len(sys.argv) != 4:
+        if len(sys.argv) != 5:
             sys.exit(__doc__)
-        scan_args(sys.argv[2].rstrip("/"), sys.argv[3].rstrip("/"))
+        scan_args(sys.argv[2].rstrip("/"), sys.argv[3].rstrip("/"), sys.argv[4])
     elif cmd == "restore-summary":
         a = [x for x in sys.argv[2:] if not x.startswith("--")]
         bk = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--backup=")]

@@ -2,6 +2,15 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.68.0] - 2026-11-28
+**A photo backfill's scan no longer runs for half an hour; it waits for helper 4.8** (#146). MINOR (SKILL.md step 3 changed). Helper 4.8, page 8.7 (it carries the helper).
+
+### Fixed
+- **The first backfill on v1.67.0 never finished** (#146): on the owner's main chat, `scan-args` started the scan 264 messages back. Helper 4.5's `full` ran for 28 minutes without a result, then 12 more on a retry. That window held 29 replies to photos, and the scan clicks each one for its parent with no limit; one that doesn't find it costs up to 46 s (20 of those 29 failed even in normal runs). The run fell back to a normal scan, so the owed photos kept aging.
+  - **Helper 4.8:** the scan takes `old`, the number of stored messages a backfill's window starts with. It clicks no photo reply, reads no who reacted and warns about none of those messages, since the page's import only checks them. They also count toward `rxBack`, so the late-reactions reread is the same as in a normal scan. Photo-reply clicks stop at 20 clicks or 90 s (`repMax`, `repMs`; the scan's `clicks` says `{want, n, cap}`). The rest keep no parent, and the build links each to the replied-to person's latest photo (`rg`), as when a click finds nothing.
+  - **`catchup.py scan-args WORK SCAN HELPER`:** it takes the helper's version (`data-mc-helper`, or `none` when injected) and adds `old` to a backfill. With a helper older than 4.8 it scans as usual and prints `BACKFILL waits for helper 4.8 …`. The photos stay owed, and the report asks for the helper update.
+  - SKILL.md step 3, `references/photos.md` › Backfill, `references/helper.md` › Versions and Scan results, and `references/reactions.md` say the same.
+
 ## [1.67.0] - 2026-11-28
 **Every refresh scans with the arguments `catchup.py scan-args` prints, so owed photos and GIFs are backfilled again** (#144). MINOR (SKILL.md step 3 changed). No page or helper change.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      4.7
+// @version      4.8
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '4.7';
+  window.__mcHelper = '4.8';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '4.7');
+  root.setAttribute('data-mc-helper', '4.8');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -589,8 +589,10 @@
   }
   /* scan: scroll back from the newest message until a STOP id (or, for a first run, FIRST.count messages or the first
      message older than FIRST.days days, or the top of the chat, confirmed after a nudge: B53), then settle reply parents. OPT: {base (numbers the
-     warnings), stallMs (default 30 s), topMs (a test option: the top-of-chat wait, default 12 s)}. Stops with err "stalled" when nothing new loads for stallMs, so
-     Claude retries instead of waiting on a hung scan. */
+     warnings), stallMs (default 30 s), topMs (a test option: the top-of-chat wait, default 12 s), old (4.8, #146: a backfill's window starts with
+     this many messages the page already stores, which the import only checks: no reply clicks, who reacted or warnings for them; they count
+     toward rxBack), repMax, repMs (4.8: at most 20 photo-reply clicks and 90 s; the rest keep no parent)}. Stops with err "stalled" when
+     nothing new loads for stallMs, so Claude retries instead of waiting on a hung scan. */
   async function mcScan(STOPS, FIRST, OPT) {
     STOPS = STOPS || [];
     OPT = OPT || {};
@@ -755,6 +757,8 @@
         const RX_STALL = Math.min(STALL, 15000);
         const RXASK = FIRST ? 0 : Math.max(0, Math.floor(+OPT.rxBack || 0));
         const RXB = Math.min(RXASK, RX_MAX);
+        /* #146: a backfill's stored messages, the window's first OLD (clamped to the window once it's known) */
+        let OLD = FIRST ? 0 : Math.max(0, Math.floor(+OPT.old || 0));
         let rxT0 = 0,
           rxEnd = '';
         for (let r = 0; r < 1500; r++) {
@@ -762,7 +766,7 @@
           if (h) {
             if (!rxT0) rxT0 = Date.now();
             if (RXB && !rxEnd) {
-              if (h === '__top__' || R.order.indexOf(h) + 1 >= RXB) rxEnd = 'done';
+              if (h === '__top__' || R.order.indexOf(h) + 1 + OLD >= RXB) rxEnd = 'done';
               else if (Date.now() - rxT0 > RX_MS) rxEnd = 'time';
               else if (Date.now() - grownAt > RX_STALL) rxEnd = 'stalled';
             }
@@ -832,8 +836,12 @@
         }
         R.anchor = anchor;
         R.win = anchor === '__top__' ? R.order.slice() : R.order.slice(R.order.indexOf(anchor) + 1);
-        /* the stored messages read again (B69), oldest first; the newest when it stopped short */
-        const ai = anchor === '__top__' ? -1 : R.order.indexOf(anchor);
+        OLD = Math.min(OLD, R.win.length);
+        /* the window's new messages: the rest (#146) */
+        const NEW = R.win.slice(OLD);
+        /* the stored messages read again (B69), oldest first; the newest when it stopped short. In a backfill the
+           newest stored ones are the window's first OLD */
+        const ai = (anchor === '__top__' ? -1 : R.order.indexOf(anchor)) + OLD;
         const rxGot = Math.min(RXB, ai + 1);
         const rxRange = rxGot > 0 ? R.order.slice(ai + 1 - rxGot, ai + 1) : [];
         R.rx = {
@@ -868,7 +876,7 @@
           a = b;
         }
         R.phase = 'replies';
-        const reps = R.win.filter(id => R.info[id].reply);
+        const reps = NEW.filter(id => R.info[id].reply);
         R.replyCount = reps.length;
         /* 1) quote match: a reply's quote must match exactly one earlier loaded message from the replied-to person (12+ chars) */
         const posOf = id => R.order.indexOf(id);
@@ -936,6 +944,11 @@
         /* A click on "Go to replied message" leaves the view at the parent, possibly far up the chat. Jump back to the
            bottom before the next reply (replies are in the recent window), instead of stepping down from up there. */
         let away = false;
+        /* 4.8 (#146): a click that doesn't find its parent costs up to 46 s, so the clicks stop at REP_MAX or REP_MS */
+        const REP_MAX = OPT.repMax != null ? Math.max(0, +OPT.repMax || 0) : 20;
+        const REP_MS = +OPT.repMs || 90000;
+        const RC = (R.clicks = { want: 0, n: 0, cap: false });
+        const rc0 = Date.now();
         /* Who the reply is to, from its "X replied to Y" line: the focused parent must be theirs. A parent that loads late
            can take focus while the next reply is being clicked; this keeps that from becoming a wrong link. null = the
            line can't be read (then nothing is linked); {any:true} = "a participant" (anyone; Messenger doesn't say). */
@@ -956,6 +969,12 @@
             continue;
           }
           if (!isPhotoReply(id)) continue;
+          RC.want++;
+          if (RC.cap || RC.n >= REP_MAX || Date.now() - rc0 > REP_MS) {
+            RC.cap = true;
+            continue;
+          }
+          RC.n++;
           if (away) {
             for (let b = 0; b < 3; b++) {
               s = sc();
@@ -1028,7 +1047,7 @@
           if (/\?+["')\]]*(\s|$)/.test(lab)) return true;
           return ME.some(re => re.test(lab));
         };
-        const want = R.win.filter(rxWorth);
+        const want = NEW.filter(rxWorth);
         const RW = (R.rxw = { want: want.length, read: 0, noopen: 0, empty: 0, cap: false, stuck: false });
         R.xw = {};
         /* one message's list: opened from its reactions, read, closed with Escape. 'none' when it has no reactions
@@ -1184,11 +1203,11 @@
         }
         R.tRechecks = Date.now() - R.t0;
         /* Warnings: what the reader may have read wrong, for the refresh report (R3). */
-        const ref = k => (OPT.base != null ? '#' + (+OPT.base + 1 + k) : 'new message ' + (k + 1));
+        const ref = k => (OPT.base != null ? '#' + (+OPT.base + 1 + OLD + k) : 'new message ' + (k + 1));
         const W = [];
         const lang = document.documentElement.lang || '';
         if (lang && !/^en\b/i.test(lang)) W.push(LANG(lang));
-        const wins = R.win.map(id => R.info[id]);
+        const wins = NEW.map(id => R.info[id]);
         const whens = wins.map(m => (m.label.match(AT) || [])[1] || '');
         const timed = whens.filter(Boolean);
         if (timed.length && timed.filter(w => !/[AaPp][Mm]$/.test(w)).length > timed.length / 2) W.push(CLOCK24);
@@ -1215,8 +1234,9 @@
               "): those photos are missing from the capture. Messenger's photo markup may have changed",
           );
         const seq = [];
-        if (anchor !== '__top__' && R.info[anchor]) {
-          const aw = (R.info[anchor].label.match(AT) || [])[1];
+        const lastOld = OLD ? R.win[OLD - 1] : anchor;
+        if (lastOld !== '__top__' && R.info[lastOld]) {
+          const aw = (R.info[lastOld].label.match(AT) || [])[1];
           if (aw) seq.push({ when: aw, ref: FIRST ? 'the message before them' : 'the last stored message' });
         }
         whens.forEach((w, k) => seq.push({ when: w, ref: ref(k) }));
@@ -1282,6 +1302,7 @@
       gap: R.gap || 0,
       perr: Object.values(R.parents || {}).filter(p => p.err).length,
       photoReplies: R.photoReplies || 0,
+      clicks: R.clicks || null,
       top: !!R.atTop,
       nudges: R.nudges || 0,
       stalled: !!R.stalled,
@@ -2376,11 +2397,15 @@
   const threadId = () => (location.pathname.match(/\/t\/(\d+)/) || [])[1] || null;
   /* Full refresh pipeline: scan, reload, verify after the reload, then capture. State rides in sessionStorage across the reload. */
   /* the scan's options from a command's args: me (the user's names) and rxw, rxwMs (B67: who reacted) since 4.0;
-     rxBack, rxIds, rxSum and the caps rxMax, rxMs, rxIdMax, rxIdMs (B69: reactions read again on stored messages) since 4.1 */
+     rxBack, rxIds, rxSum and the caps rxMax, rxMs, rxIdMax, rxIdMs (B69: reactions read again on stored messages) since 4.1;
+     old, repMax, repMs (#146: a backfill's stored messages, the photo-reply clicks' caps) since 4.8 */
   const scanOpt = a => ({
     base: a.base,
     stallMs: a.stallMs,
     topMs: a.topMs,
+    old: a.old,
+    repMax: a.repMax,
+    repMs: a.repMs,
     me: Array.isArray(a.me) ? a.me : [],
     rxw: a.rxw,
     rxwMs: a.rxwMs,
@@ -3467,7 +3492,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '4.7' }),
+    ping: () => ({ v: '4.8' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

@@ -1132,14 +1132,14 @@ class TestScanArgs(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def scan(self, blocks=None):
+    def scan(self, blocks=None, helper="4.8"):
         shutil.rmtree(self.run_dir, ignore_errors=True)
         w(os.path.join(self.run_dir, "meta", "chat.json"), self.meta)
         for name, doc in (blocks or {}).items():
             w(os.path.join(self.run_dir, "photos", name + ".json"), doc)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            catchup.scan_args(self.e.work, self.run_dir)
+            catchup.scan_args(self.e.work, self.run_dir, helper)
         lines = buf.getvalue().splitlines()
         return json.loads(lines[0]), lines[1:]
 
@@ -1173,11 +1173,28 @@ class TestScanArgs(unittest.TestCase):
         }
         args, rest = self.scan({"b0": blk})
         self.assertEqual((args["stops"], args["base"]), (["mid.5", "mid.4", "mid.3"], 5))
+        self.assertEqual(args["old"], 5, "#146: the window starts with #6-#10, stored")
         self.assertEqual(
             args["skip"], {"6": ["111"], "7": [0]}, "held slots from #6 on, by id, else by number; owed left out"
         )
         self.assertEqual((args["rxBack"], args["rxSum"]), (4, "3:abc"), "the reactions recheck is unchanged")
         self.assertEqual(rest, ["BACKFILL from #6: 2 photo(s) owed, #6-#9 (references/photos.md › Backfill)"])
+        self.assertEqual(self.scan({"b0": blk}, helper="none")[0]["base"], 5, "an injected helper is the bundled one")
+
+    def test_an_older_helper_scans_as_usual_and_says_the_backfill_waits(self):
+        # #146: helper 4.5's scan clicked every photo reply in a 265-message backfill window and ran for half an hour
+        self.meta["photosOwed"] = {"n": 2, "fromI": 6, "toI": 9, "at": "x"}
+        args, rest = self.scan(helper="4.7")
+        self.assertEqual((args["base"], args["stops"]), (10, ["mid.10", "mid.9", "mid.8"]))
+        self.assertNotIn("old", args)
+        self.assertNotIn("skip", args)
+        self.assertEqual(
+            rest,
+            [
+                "BACKFILL waits for helper 4.8 (this Chrome has 4.7): owed photos on #6-#9 stay owed"
+                " (references/helper.md › Versions)"
+            ],
+        )
 
     def test_the_backfill_starts_no_further_back_than_the_page_keeps_owing(self):
         self.meta["photosOwed"] = {"n": 1, "fromI": 0, "toI": 2, "at": "x"}
