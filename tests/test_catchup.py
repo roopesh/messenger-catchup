@@ -1222,16 +1222,41 @@ class TestScanArgs(unittest.TestCase):
         args, rest = self.scan()
         self.assertEqual(args["base"], 10, "#0-#2 can't be reached: a normal scan")
         self.assertIn("can't be reached", rest[0])
-        self.meta["photosOwed"] = {"n": 1, "fromI": 1, "toI": 6, "at": "x"}
-        args, rest = self.scan({"b0": {"start": 0, "byK": {}}})
+        self.meta["photosOwed"] = {"n": 3, "fromI": 1, "toI": 6, "at": "x"}
+        owing = {"b0": {"start": 0, "byK": {"1": {"0": None}, "3": {"0": None}, "5": {"0": None}}}}
+        args, rest = self.scan(owing)
         self.assertEqual((args["base"], args["stops"]), (2, ["mid.2", "mid.1", "mid.0"]), "from #3 at the earliest")
         self.assertNotIn("skip", args)
         behind, catchup.BACKFILL_BEHIND = catchup.BACKFILL_BEHIND, 5
         try:
-            args, _ = self.scan({"b0": {"start": 0, "byK": {}}})
+            args, _ = self.scan(owing)
         finally:
             catchup.BACKFILL_BEHIND = behind
         self.assertEqual(args["base"], 4, "S = lastI - 5 = 5")
+
+    def test_165_given_up_photos_start_no_backfill(self):
+        """#165: photosOwed still counted photos the page had given up, so every run scanned 170-300 messages back
+        only to skip them. The backfill starts at the oldest slot the blocks still owe, and none owed is the normal
+        scan."""
+        self.meta["photosOwed"] = {"n": 1, "fromI": 5, "toI": 5, "at": "x"}
+        gone = {"b0": {"start": 0, "byK": {"5": {"0": {"e": "no-fetch"}}, "7": {"0": "/_blob/a"}}}}
+        args, rest = self.scan(gone)
+        self.assertEqual((args["base"], args["stops"]), (10, ["mid.10", "mid.9", "mid.8"]))
+        self.assertNotIn("old", args)
+        self.assertNotIn("skip", args)
+        self.assertEqual(
+            rest,
+            [
+                "no BACKFILL: photosOwed says #5-#5, but the photo blocks owe nothing from #5 on (given up or stored,"
+                " #165); the page corrects photosOwed at this import"
+            ],
+        )
+        self.meta["photosOwed"] = {"n": 3, "fromI": 4, "toI": 8, "at": "x"}
+        mixed = {"b0": {"start": 0, "byK": {"4": {"0": {"e": "gave-up"}}, "6": {"0": {"e": "x"}}, "8": {"0": None}}}}
+        args, rest = self.scan(mixed)
+        self.assertEqual((args["base"], args["old"]), (7, 3), "from #8, the one still owed, not #4")
+        self.assertNotIn("skip", args, "#4 and #6 are behind the window, so nothing to skip")
+        self.assertEqual(rest, ["BACKFILL from #8: 1 photo(s) owed, #8-#8 (references/photos.md › Backfill)"])
 
 
 class Refused(Exception):

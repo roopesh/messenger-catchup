@@ -7279,6 +7279,46 @@ async function photos2() {
       ')',
   );
   await p.close();
+  // P17f (#165): photosOwed still counts a photo the page gave up. A backfill from the one still owed (as scan-args
+  // now starts it) is no skipped backfill, and photosOwed is corrected; one that starts after it still is.
+  p = await openR2();
+  await paste(p, JSON.stringify(cap(range(0, 220))));
+  await p.evaluate(() => {
+    __rt.write('photos/b0', { start: 0, byK: { 10: { 0: { e: 'no-fetch' } }, 200: { 0: null } }, gifs: [] });
+    __rt.batch([
+      {
+        op: 'update',
+        p: 'meta/chat',
+        v: { photosOwed: { n: 2, fromI: 10, toI: 200, at: 'x' } },
+        if_version: __rt.version('meta/chat'),
+      },
+    ]);
+  });
+  r = await paste(p, JSON.stringify(cap(range(200, 230))));
+  const ow17f = (await get(p, 'meta/chat')).photosOwed;
+  ok(
+    r &&
+      r.state === 'done' &&
+      !r.backfillSkipped &&
+      !('owedBefore' in r) &&
+      (await get(p, 'meta/chat')).backfillSkipped == null &&
+      ow17f &&
+      ow17f.n === 1 &&
+      ow17f.fromI === 200 &&
+      !/Backfill skipped/.test(r.msg),
+    'P17f: a backfill from the photo still owed, with a given-up one still in photosOwed, is no skipped backfill (' +
+      JSON.stringify(ow17f) +
+      ' | ' +
+      (r && r.msg) +
+      ')',
+  );
+  r = await paste(p, JSON.stringify(cap(range(231, 240))));
+  const sk17f = (await get(p, 'meta/chat')).backfillSkipped;
+  ok(
+    r && r.state === 'done' && sk17f && sk17f.fromI === 200 && sk17f.n === 1,
+    'P17f: a capture that starts after the photo still owed is a skipped backfill (' + JSON.stringify(sk17f) + ')',
+  );
+  await p.close();
   // P18: backfill with the real helper's captures (sim: a first run with a photo on #30, then a scan from before it)
   if (!fs.existsSync(BACKFILL)) ok(false, 'P18: ' + path.relative(ROOT, BACKFILL) + ' missing: run tests/sim.js first');
   else {

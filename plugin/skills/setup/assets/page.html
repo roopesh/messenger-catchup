@@ -3311,7 +3311,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "9.5";
+  const PAGE_VERSION = "9.6";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -12270,6 +12270,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       if (!blocks[id].byK) blocks[id].byK = {};
     }
     const M = mergePhotos(Object.assign({ index: idx }, blocks));
+    /* #165: the slots owed before this import, for backfillDue (photosOwed can still count given-up photos) */
+    const owedBefore = owedOf(M);
     const val = ph => (M.byK[ph.i] || {})[ph.k];
     const hashed = [];
     for (const ph of P.photos) hashed.push(Object.assign({}, ph, { h: (await sha256hex(ph.b64)).slice(0, 12) }));
@@ -12288,6 +12290,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       idx,
       blocks,
       exists,
+      owedBefore,
       todo,
       photos,
       fails: all.filter(x => x.fail),
@@ -12327,6 +12330,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const T = IMPORT_TUNE;
     const L = await planPhotos(P);
     const { idx, blocks, todo } = L;
+    if (!P.lab) R.owedBefore = L.owedBefore;
     let M = null;
     const remerge = () => (M = mergePhotos(Object.assign({ index: idx }, blocks)));
     remerge();
@@ -12610,20 +12614,23 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     "no-backfill": "too early in the chat to fetch again",
     "no-fetch": "Messenger didn't give it in " + IMPORT_TUNE.fetchTries + " refreshes",
   };
-  /* #153: photos owed and reachable are due a backfill, which catchup.py scan-args starts at
-     S = max(fromI, lastI - owedWindow, 3) (the refresh skill's references/photos.md › Backfill). A capture that starts
+  /* #153: photos owed and reachable are due a backfill, which catchup.py scan-args starts at S, the oldest slot the
+     blocks owed (owed, before this import) at or after max(fromI, lastI - owedWindow, 3): #165, photosOwed can still
+     count photos given up (the refresh skill's references/photos.md › Backfill). A capture that starts
      after S, or holds no messages, left it undone: a scheduled run that built its own scan skipped it twice while the
      owed photos aged out. Recorded in meta/chat.backfillSkipped (the chat's) for the page's notice, and cleared by the
      next import that doesn't skip one. */
-  function backfillDue(ow, oldLastI, firstI) {
+  function backfillDue(ow, oldLastI, firstI, owed) {
     if (!ow || !ow.n || !Number.isInteger(oldLastI)) return null;
-    const from = Math.max(ow.fromI, oldLastI - IMPORT_TUNE.owedWindow, 3);
-    return from <= ow.toI && (firstI == null || firstI > from) ? from : null;
+    const lo = Math.max(ow.fromI, oldLastI - IMPORT_TUNE.owedWindow, 3);
+    const from = owed ? (owed.find(o => o.i >= lo) || {}).i : lo;
+    return from != null && from <= ow.toI && (firstI == null || firstI > from) ? from : null;
   }
   async function noteBackfill(R, P, was) {
-    const from = backfillDue(was, P.oldLastI, P.firstI);
+    const from = backfillDue(was, P.oldLastI, P.firstI, R.owedBefore);
     const now = R.owedNow;
     delete R.owedNow;
+    delete R.owedBefore;
     const ow = now !== undefined ? now : P.meta.photosOwed;
     const key = x => (x && x.n ? [x.n, x.fromI, x.toI].join() : "");
     const fix = now !== undefined && key(now) !== key(P.meta.photosOwed);
@@ -14439,6 +14446,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         if (end) R.msg += photoNote(R, P, end);
         if (!end || end.stop !== "lease") await noteBackfill(R, P, was);
         delete R.owedNow;
+        delete R.owedBefore;
         const n = usageNote(R.usage);
         if (n && !(end && end.stop === "quota")) R.msg += " " + n;
       }
