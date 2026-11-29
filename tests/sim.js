@@ -730,6 +730,51 @@ sim('D: far-up photo-reply parents', { s: 30 }, async b => {
   await dp.evaluate(() => localStorage.removeItem('mock_parent_delay'));
   await ctxD.close();
 });
+/* #146: a photo backfill's window starts with messages the page already stores (old): the scan clicks no photo reply
+   among them, and the clicks it does make stop at repMax (or repMs), so a long window can't run for half an hour */
+sim('#146: backfill scan skips stored messages, caps photo-reply clicks', { s: 40 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await p.goto(URL);
+  await p.evaluate(() => {
+    localStorage.setItem('mock_total', '140');
+    localStorage.removeItem('mock_skip');
+  });
+  const STOPS = ['mid.$mock127', 'mid.$mock126', 'mid.$mock125'];
+  const scan = async args => {
+    await p.goto(URL);
+    await p.waitForTimeout(800);
+    const r = await bridge(p, 'scan', Object.assign({ stops: STOPS, base: 127 }, args));
+    const saved = await p.evaluate(() => JSON.parse(sessionStorage.getItem('__mcsave') || 'null'));
+    return [r, id => (saved && saved.parents['mid.$mock' + id]) || null];
+  };
+  // #128-#132 stored (old 5): the photo reply #130 among them isn't clicked; #136 is
+  let [r, par] = await scan({ old: 5 });
+  ok(
+    r &&
+      !r.err &&
+      r.win === 12 &&
+      r.photoReplies === 1 &&
+      JSON.stringify(r.clicks) === '{"want":1,"n":1,"cap":false}' &&
+      !par(130) &&
+      (par(136) || {}).p === 'mid.$mock23',
+    '#146: old 5: no click for the stored photo reply #130, #136 still found (' +
+      JSON.stringify([r && r.win, r && r.clicks, par(130), par(136)]) +
+      ')',
+  );
+  // no old: both are photo replies, but repMax 1 clicks only the newest (#136); #130 keeps no parent
+  [r, par] = await scan({ repMax: 1 });
+  ok(
+    r &&
+      !r.err &&
+      JSON.stringify(r.clicks) === '{"want":2,"n":1,"cap":true}' &&
+      (par(136) || {}).p === 'mid.$mock23' &&
+      !par(130),
+    '#146: repMax 1: one click, then cap; the rest keep no parent (' +
+      JSON.stringify([r && r.clicks, par(130), par(136)]) +
+      ')',
+  );
+  await ctx.close();
+});
 // ---------- C: the page's jump bookmarklet, run as a browser runs a javascript: URL (no helper) ----------
 sim('C: jump bookmarklet', async b => {
   const PAGE = fs.readFileSync(D + 'plugin/skills/refresh/assets/page.html', 'utf8');
@@ -2693,6 +2738,29 @@ sim('B69: a late reaction on a stored message', { s: 30 }, async b => {
       cap.count === 20,
     'B69: rxBack 30 reads #70-#99 again (the anchor counts), oldest first, none with reactions yet, beside the 20 new (' +
       JSON.stringify(r && [r.err, r.win, r.rx]) +
+      ')',
+  );
+  // #146: the same refresh as a photo backfill from #90 (base 89, #90-#99 stored: old 10) reads the same #70-#99 again,
+  // from the window, and gets the same digest
+  await mode(p, {});
+  const rb = await bridge(p, 'scan', {
+    stops: ['mid.$mock89', 'mid.$mock88', 'mid.$mock87'],
+    base: 89,
+    old: 10,
+    rxBack: 30,
+  });
+  await bridge(p, 'capture', { base: 89 });
+  const capB = await capOf();
+  ok(
+    rb &&
+      !rb.err &&
+      rb.win === 30 &&
+      rb.rx.read === 30 &&
+      rb.rx.sum === sum0 &&
+      JSON.stringify(rxIds(capB)) === JSON.stringify(range(70, 99)) &&
+      capB.count === 30,
+    '#146: a backfill with old 10 reads #70-#99 again from its window, same digest (' +
+      JSON.stringify(rb && [rb.err, rb.win, rb.rx]) +
       ')',
   );
   // later the owner gives #90 a 👍 and Ben reacts to #95: the next run's recheck carries both

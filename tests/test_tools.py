@@ -665,6 +665,10 @@ class TestPhotos(unittest.TestCase):
         self.assertIn(
             "BACKFILL_BEHIND = %d " % window, py, "#144: scan-args starts the backfill where the page gives up"
         )
+        # #146: a backfill needs the helper that takes `old` (and caps its photo-reply clicks); an older one waits
+        need = re.search(r'BACKFILL_HELPER = "([\d.]+)"', py).group(1)
+        self.assertIn("old (%s, #146" % need, in_skill("assets", "helper.user.js"))
+        self.assertIn("helper %s or later" % need, backfill)
         self.assertIn("more than %d messages behind the newest" % window, self.doc)
         # photos owed on #0-#2 can't be backfilled: the page gives them up, and the procedure says so
         self.assertIn('`e:"no-backfill"`', backfill)
@@ -2266,8 +2270,10 @@ class TestReactions(unittest.TestCase):
         self.assertIn("A reaction can answer, or settle a mention: `references/reactions.md`.", open_rule)
         self.assertIn('"see who reacted" (closed with Escape; never a click inside it)', skill)
         self.assertIn("`full` with them, a fresh `run` id and `me` (`ownerName`, `ownerAliases`)", skill)
-        self.assertIn("Scan with the args `python3 catchup.py scan-args WORK SCAN` prints first, never your own", skill)
-        self.assertIn("`catchup.py scan-args WORK SCAN` (SKILL.md step 3", self.md)
+        self.assertIn(
+            "Scan with the args `python3 catchup.py scan-args WORK SCAN HELPER` prints first, never your own", skill
+        )
+        self.assertIn("`catchup.py scan-args WORK SCAN HELPER` (SKILL.md step 3", self.md)
         self.assertIn("`references/reactions.md`", section(in_skill("references", "writing-the-build.md"), "Reactions"))
 
     def test_the_helper_reads_only_the_reactions_dialog_and_closes_it_with_escape(self):
