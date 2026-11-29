@@ -2,6 +2,16 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.74.0] - 2026-11-29
+**A backfill that fails falls back to a normal scan in the same run, so a busy chat isn't skipped** (#162, filed by run 730 itself). MINOR (SKILL.md step 3). Page and helper unchanged (9.5, 5.0).
+
+### Fixed
+- **Seen on the owner's added chat (run 730, Nov 29):** a photo backfill (`old` 301, for 2 photos Messenger keeps not giving) scanned fine, but its verify failed on both tries (`prefixSame:false`, `extra` 20 and 5): the chat is busy, and the scan, reload and slow verify over 300+ messages took 8-10 minutes while new messages arrived. Step 3 said to stop when verify fails twice, so the whole chat was left for the next run, which ran the same backfill again. `photos.md` said to fall back to a normal scan; step 3 didn't point there.
+- **`catchup.py scan-args … --no-backfill`:** the normal scan's args even with photos owed, and a line saying the owed photos stay owed and the report says the backfill failed. Step 3 now says: a scan or verify that fails after a `BACKFILL` scans again with `--no-backfill` (`references/photos.md` › Backfill), else stop as before. `photos.md` names the command.
+
+### Tests
+- `test_catchup` `TestScanArgs`: with photos owed, `--no-backfill` gives the newest stops and `lastI` (no `old`, no `skip`), the reactions recheck unchanged, and the line about the owed photos; with nothing owed it's the usual scan.
+
 ## [1.73.0] - 2026-11-29
 **A run pastes each capture without picking its chat or taking screenshots, and waits on the helper in fewer calls** (#161, the owner's ask, Nov 29). MINOR (a page change and SKILL.md's paste step). Page 9.5; helper unchanged (5.0).
 

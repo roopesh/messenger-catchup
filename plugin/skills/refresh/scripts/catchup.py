@@ -26,7 +26,7 @@
                                      WORK's threading (and summary), keeping the previous WORK in WORK/prev. It also
                                      takes "closeOpen" with its "answered" (B69: a reaction found later answered an open
                                      question, with nothing new to build).
-  catchup.py scan-args WORK RUNDIR HELPER
+  catchup.py scan-args WORK RUNDIR HELPER [--no-backfill]
                                      Step 3: prints, on its first line, the JSON of every argument the helper's `full`
                                      takes from the database (#144); RUNDIR holds meta/chat, HELPER is the helper's version
                                      (data-mc-helper; "none" when injected). stops and base: the newest stored ids and
@@ -1956,13 +1956,16 @@ def _older(v, than):  # version strings, number by number ("4.10" isn't used: mi
     return tuple(int(x) for x in v.split(".")) < tuple(int(x) for x in than.split("."))
 
 
-def scan_args(work, run, helper):
+def scan_args(work, run, helper, no_backfill=False):
     """`catchup.py scan-args`: every argument step 3's `full` takes from the database (#144). RUNDIR holds meta/chat
     (and, when photos are owed, the photos blocks this names). Normal: stops = the newest stored ids, base = lastI.
     meta/chat.photosOwed set and reachable (S = max(fromI, lastI - BACKFILL_BEHIND, 3) <= toI): the backfill, from S,
     stops = the ids of #S-3..#S-1 from WORK, and skip = the slots the page holds stored or gave up from S on. Plus
     recheck's reactions arguments. A scheduled run that worked these out by hand skipped the backfill. HELPER: the
-    helper's version, "none" when injected (the bundled one); one older than BACKFILL_HELPER scans as usual."""
+    helper's version, "none" when injected (the bundled one); one older than BACKFILL_HELPER scans as usual.
+    --no-backfill (#162): the normal scan even with photos owed, for the scan again after a backfill's scan or verify
+    failed (a busy chat's 300-message window can fail its verify as new messages arrive), so the chat's new messages
+    aren't left for the next run."""
     meta = _load(_in(run, "meta/chat.json"))
     last = meta["lastI"]
     out = {}
@@ -1970,7 +1973,7 @@ def scan_args(work, run, helper):
     s = max(owed.get("fromI", 0), last - BACKFILL_BEHIND, 3) if owed.get("n") else None
     reach = s is not None and s <= owed.get("toI", -1)
     late = reach and helper != "none" and _older(helper, BACKFILL_HELPER)
-    if reach and not late:
+    if reach and not late and not no_backfill:
         by = {m["i"]: m for m in _load(work + "/all.json")}
         miss = [i for i in range(s - 3, s) if not (by.get(i) or {}).get("m")]
         assert not miss, "WORK doesn't hold #%d-#%d with their ids: bootstrap WORK first" % (s - 3, s - 1)
@@ -2029,6 +2032,14 @@ def scan_args(work, run, helper):
                 owed["toI"],
             )
             note += " (references/helper.md › Versions)"
+        elif no_backfill and reach:
+            note = (
+                "BACKFILL left out (--no-backfill): owed photos on #%d-#%d stay owed; the report says the backfill failed"
+                % (
+                    owed["fromI"],
+                    owed["toI"],
+                )
+            )
         elif s is not None:
             note = "owed photos on #%d-#%d can't be reached: the page gives them up at this import" % (
                 owed["fromI"],
@@ -3833,9 +3844,10 @@ if __name__ == "__main__":
     elif cmd == "versions":
         versions_cmd(sys.argv[2] if len(sys.argv) > 2 else None)
     elif cmd == "scan-args":
-        if len(sys.argv) != 5:
+        a = [x for x in sys.argv[2:] if x != "--no-backfill"]
+        if len(a) != 3 or len(sys.argv) - 2 - len(a) > 1:
             sys.exit(__doc__)
-        scan_args(sys.argv[2].rstrip("/"), sys.argv[3].rstrip("/"), sys.argv[4])
+        scan_args(a[0].rstrip("/"), a[1].rstrip("/"), a[2], "--no-backfill" in sys.argv)
     elif cmd == "restore-summary":
         a = [x for x in sys.argv[2:] if not x.startswith("--")]
         bk = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--backup=")]
