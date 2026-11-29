@@ -11,7 +11,7 @@ A Claude plugin that keeps a private **catch-up page** for your Facebook Messeng
 - **Comment in a group from the page.** A group's Posts has **Comment here** on each post and **Reply here** on each comment (text only for now). They're queued like replies and posted by the helper, so they need helper posting on; the group's own setting (Settings › Queued comments) says whether they go out without asking.
 - **Reactions count as answers.** A 👍 from you on a question to you answers it, a laugh never does: Ask and the summary read reactions by one meaning table (the plugin's `references/reactions.md`), and you can tell Claude when a reaction means something else in your chat. With the helper (4.0+), Claude also knows who reacted on the messages that ask or name you; without it, a reaction there reads as "probably yours".
 - **Errors Claude can't fix are reported.** A run that hits one files it on this repo's issues, with your chats' names, people and ids taken out (a check refuses to file otherwise), or, if you'd rather, gives you a prefilled link. Settings › For all chats › Report errors Claude can't fix: ask the first time (default), automatically, or never.
-- **Photos and GIFs are stored** on the page, packed by day so they fit its storage, and searchable by what they show.
+- **Photos and GIFs are stored** on the page, packed by day so they fit its storage, and searchable by what they show. One a refresh couldn't get is fetched again by the next; if a refresh skips that, the page tells you how soon it will be given up and how to ask Claude to fetch it.
 
 ## Install
 This repo is a plugin marketplace. Add it once and the plugin updates with each release.
