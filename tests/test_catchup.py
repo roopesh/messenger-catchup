@@ -483,6 +483,11 @@ class TestBuildRejects(unittest.TestCase):
 
     def test_outcome_over_12_words(self):
         self.reject(self.spec(outcome={"a": " ".join(["w"] * 13)}), "outcome over 12 words")
+        # F48 (#160): every text problem in one message, so one fix covers them
+        many = self.spec(bullets={"a": [[" ".join(["w"] * 16), [0]], ["x", []]]}, outcome={"a": " ".join(["w"] * 13)})
+        self.reject(
+            many, "3 problems in the spec, all listed:.*bullet over 15 words.*a new bullet needs refs.*outcome over 12"
+        )
 
     def test_joined_twice(self):
         self.reject(

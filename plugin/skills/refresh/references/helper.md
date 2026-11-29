@@ -3,7 +3,7 @@
 Read the part SKILL.md points you to: Commands (before your first command in each conversation), Tabs (every run, step 2), Which Chrome (more than one Chrome is connected), Versions (the installed helper is older than `assets/helper.user.js`), Warnings (`selfcheck` or a scan returned `warn`), Scan results (`err:"stalled"`, `top`, `scroller`), or Injecting (no helper installed).
 
 ## Commands
-Start each with the bridge in SKILL.md › Helper, with a fresh id, and poll until it's no longer running.
+Start each with the bridge in SKILL.md › Helper, with a fresh id, and poll until it's no longer running. Make each poll one `javascript_tool` call that waits up to 40 s for the result (loop on `sessionStorage` with short sleeps): a call is cut off at 45 s (Chrome's DevTools timeout, measured Nov 29, #161), and fewer, longer polls mean fewer turns.
 - `ping` → `{v}`, the helper's version.
 - `probe{anchor}` → `{vis,n,found,after}`.
 - `scan{stops}` or `scan{first:{count}}`; `verify`; `capture{base}`: the steps `full` runs, one at a time (Injecting, below).

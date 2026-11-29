@@ -1563,9 +1563,46 @@ def _gained(s, homes, sp, st):
     )
 
 
+def _spec_lint(sp, C):
+    """F48 (#160): the spec's text rules a draft most often breaks, all at once, so one fix covers them (a build that
+    stopped at the first cost a run a retry per problem): bullets over 15 words, without refs or with refs outside their
+    conversation, and outcomes over 12 words. -> the problems, each as the single assert would have said it"""
+    out = []
+    for cid, bs in (sp.get("bullets") or {}).items():
+        mem = set(C[cid]["members"]) if cid in C else None
+        for b in bs if isinstance(bs, list) else []:
+            if not (isinstance(b, list) and len(b) == 2 and isinstance(b[0], str) and isinstance(b[1], list)):
+                continue  # the shape is checked one by one below
+            tx, refs = b
+            if len(tx.split()) > 15:
+                out.append(("bullet over 15 words", tx))
+            if not refs:
+                out.append(("bullet ref not in conv: a new bullet needs refs", cid, tx))
+            elif mem is not None and not all(r in mem for r in refs):
+                out.append(("bullet ref not in conv", cid, {"t": tx, "refs": refs}))
+    for cid, o in (sp.get("outcome") or {}).items():
+        if isinstance(o, str) and len(o.split()) > 12:
+            out.append(("outcome over 12 words", o))
+    return out
+
+
+def _all_of(bad):  # one problem as its assert said it; several as one message listing them all
+    return (
+        bad[0]
+        if len(bad) == 1
+        else "%d problems in the spec, all listed: %s"
+        % (
+            len(bad),
+            "; ".join(repr(b) for b in bad),
+        )
+    )
+
+
 def _add_bullets(sp, s, C):
     """The spec's `bullets` {conv: [[text, [refs]], ...]} appended to the summary (C: threading's conversations by id).
     _check_summary then checks that every ref is in its conversation."""
+    bad = _spec_lint(sp, C)
+    assert not bad, _all_of(bad)
     SC = {c["id"]: c for c in s["convs"]}
     for cid, bs in (sp.get("bullets") or {}).items():
         assert cid in C, ("bullets: unknown conv", cid)
