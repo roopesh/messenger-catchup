@@ -5870,6 +5870,33 @@ class TestRunPlan(unittest.TestCase):
             out = subprocess.run(cmd + [started] + flag, capture_output=True, text=True, check=True).stdout
             self.assertEqual(json.loads(out)["next"], nxt, flag)
 
+    def test_the_page_can_raise_the_time_limit_within_the_interval(self):
+        # F46 (#136): Settings › For all chats › Stop a scheduled run after (meta/chat.runMinutes: 15, 30 or 45), capped
+        # so a run ends 15 minutes before the next one (schedule.every); anything else is the default 15
+        self.at(0)
+        start = self.plan({})["runAt"]
+        self.at(20)
+        cases = [
+            ({}, 15, None),
+            ({"runMinutes": 30}, 30, "book"),
+            ({"runMinutes": 45, "schedule": {"every": 60}}, 45, "book"),
+            ({"runMinutes": 45, "schedule": {"every": 30}}, 15, None),
+            ({"runMinutes": 30, "schedule": {"every": 40}}, 25, "book"),
+            ({"runMinutes": 20}, 15, None),
+            ({"runMinutes": True}, 15, None),
+            ({"runMinutes": "45"}, 15, None),
+        ]
+        for extra, limit, nxt in cases:
+            for k in ("runMinutes", "schedule"):
+                self.meta.pop(k, None)
+            self.meta.update(extra)
+            p = self.plan({}, ["trail"], start)
+            self.assertEqual((p["limit"], p["next"]), (limit, nxt), extra)
+        # a run the user asked for has no limit
+        self.meta.pop("schedule", None)
+        self.meta["runMinutes"] = 15
+        self.assertEqual(self.plan({}, ["trail"], start, scheduled=False)["next"], "book")
+
     def test_the_next_runs_start_with_the_skipped_chats_so_none_starves(self):
         # each run has room for the first chat and one more: the others take turns, none left out twice in a row
         self.meta["chats"]["chess"]["state"] = "active"
@@ -6092,12 +6119,16 @@ class TestRunPlan(unittest.TestCase):
         self.assertIn("python3 catchup.py run-plan META.json SKIPPED.json", chats)
         self.assertIn("15 minutes", chats)
         # only a scheduled run has the limit (the owner's answer): it passes --scheduled, an asked-for run never does
-        self.assertIn("**Only a scheduled run** (scheduling.md › A scheduled run) **has a 15-minute limit:**", chats)
+        self.assertIn(
+            "**Only a scheduled run** (scheduling.md › A scheduled run) **has a time limit:** 15 minutes", chats
+        )
+        self.assertIn("Stop a scheduled run after (`meta/chat.runMinutes`", chats)
         self.assertIn("passes `--scheduled` to every `run-plan`", chats)
         self.assertIn("never passes `--scheduled`: it refreshes every chat to the end", chats)
         self.assertNotIn("with a 15-minute limit: no new chat starts", chats)
         self.assertIn("A run over every chat (`run-plan --scheduled`)", sched)
-        self.assertIn("a scheduled run's 15-minute limit", db)
+        self.assertIn("a scheduled run's time limit, `meta/chat.runMinutes` or 15", db)
+        self.assertIn("`runMinutes` (Settings › For all chats › Stop a scheduled run after", db)
         self.assertIn("[--scheduled]", catchup.__doc__)
         self.assertIn("skip Before each run's lock check", chats)
         self.assertIn("--stop", chats)

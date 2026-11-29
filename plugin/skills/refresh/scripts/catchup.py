@@ -435,6 +435,7 @@ def chats_cmd(meta_file, key=None):
 
 FIRST_DAYS_CAP = 5000  # F34: a first read of N days also stops at this many messages, in case no time label reads
 RUN_MINUTES = 15  # a scheduled run over every chat starts no new chat from this many minutes on (F1 stage B)
+RUN_CHOICES = (15, 30, 45)  # the page's "Stop a scheduled run after" (meta/chat.runMinutes, F46 #136)
 EVERY_SLACK = 15  # How often: a chat is due this many minutes early (a chain run starts 3 minutes early each time)
 
 
@@ -444,6 +445,19 @@ def every_of(meta, c):
     num = lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0
     v = c.get("every") if num(c.get("every")) else meta.get("chatEvery")
     return v if num(v) else 0
+
+
+def run_minutes(meta):
+    """A scheduled run's time limit, in minutes: meta/chat.runMinutes (one of RUN_CHOICES; anything else: RUN_MINUTES),
+    never more than the schedule's `every` less EVERY_SLACK, so a run ends before the next one fires (R18), and
+    never less than RUN_MINUTES."""
+    v = meta.get("runMinutes")
+    v = v if v in RUN_CHOICES and not isinstance(v, bool) else RUN_MINUTES
+    sc = meta.get("schedule") if isinstance(meta.get("schedule"), dict) else {}
+    e = sc.get("every")
+    if isinstance(e, (int, float)) and not isinstance(e, bool) and e > 0:
+        v = min(v, e - EVERY_SLACK)
+    return max(RUN_MINUTES, v)
 
 
 def _utc(s):  # an ISO time (no zone: UTC), or None for anything else
@@ -460,8 +474,8 @@ def run_plan_cmd(meta_file, skipped_file, done=(), started=None, stop=False, sch
     (SKIPPED.json, refresh/skipped's `keys`, in the order they were left), then the other active chats by `order`, then
     pending chats by `order`; paused, hidden and deleted chats never. Called first with no --done (next = the first
     chat; runAt = now, the run's start), then after each chat with the chats done so far and --started=runAt.
-    --scheduled (a scheduled run; one the user asked for runs every chat to the end): from RUN_MINUTES on no new chat
-    starts, and How often applies: a chat a run refreshed less than its interval (every_of) before this run's start,
+    --scheduled (a scheduled run; one the user asked for runs every chat to the end): from run_minutes (the page's
+    choice, 15 by default) on no new chat starts, and How often applies: a chat a run refreshed less than its interval (every_of) before this run's start,
     less EVERY_SLACK, waits (`later`; never the first chat, refreshed at every run; with nothing due, `status` is
     the done write with `due:0`); refresh/skipped's `last` says when a run last refreshed each chat (that run's
     start). --failed: chats in --done that failed, so not recorded in `last` (the next run tries them). --stop: a
@@ -497,9 +511,10 @@ def run_plan_cmd(meta_file, skipped_file, done=(), started=None, stop=False, sch
         return (t0 - t).total_seconds() / 60 >= e - EVERY_SLACK
 
     later = [k for k in order if k not in done and not due(k)]
+    limit = run_minutes(meta)
     order = [k for k in order if k not in later]
     left = [k for k in order if k not in done]
-    nxt = left[0] if left and not stop and (not done or not scheduled or minutes < RUN_MINUTES) else None
+    nxt = left[0] if left and not stop and (not done or not scheduled or minutes < limit) else None
     run_at = t0.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     out = {
         "order": order,
@@ -508,6 +523,7 @@ def run_plan_cmd(meta_file, skipped_file, done=(), started=None, stop=False, sch
         "pending": bool(nxt) and cs[nxt].get("state") == "pending",
         "runAt": run_at,
         "minutes": round(minutes, 1),
+        "limit": limit,
         "skipped": [] if nxt else left,
         "later": later,
         "status": None,

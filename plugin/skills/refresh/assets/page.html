@@ -3297,7 +3297,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "8.7";
+  const PAGE_VERSION = "8.8";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -19378,7 +19378,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   const allSub = def =>
     "Replies: " +
     (autoFor(null) ? "send automatically" : "wait for my OK") +
-    (multi() ? " · " + lc1(everyLabel(def ?? pageEvery())) : "");
+    (multi() ? " · " + lc1(everyLabel(def ?? pageEvery())) : "") +
+    (multi() && runLimit() > 15 ? " · runs stop after " + runLimit() + " min" : "");
   /* a row's line: what it is and how it stands, then a chip for each setting that differs from the defaults */
   function rowParts(c) {
     const bits = [],
@@ -19509,8 +19510,53 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         ),
         setNoteEl("every"),
       );
+      const rs = runSelect();
+      rs.onchange = async () => {
+        try {
+          await S.rawDb.doc("meta/chat").update({ runMinutes: Number(rs.value) });
+          setNote("run", "Saved.");
+        } catch (e) {
+          setNote("run", "Couldn't save that. Try again.", true);
+        }
+      };
+      out.push(
+        kv(
+          "set-run",
+          "Stop a scheduled run after",
+          rs,
+          "A scheduled run starts no new chat after this long; the chats it doesn't reach go first next run. It always ends at least 15 minutes before the next run. A refresh you ask for has no limit.",
+        ),
+        setNoteEl("run"),
+      );
     }
     return out;
+  }
+  /* F46 (#136): a scheduled run's time limit, meta/chat.runMinutes; a choice closer than 15 minutes to the next run is
+     offered but disabled (catchup.py run_minutes caps it the same way) */
+  const RUN_CHOICES = [15, 30, 45];
+  const runEvery = () => {
+    const sc = (S.page || {}).schedule;
+    return sc && typeof sc.every === "number" && sc.every > 0 ? sc.every : null;
+  };
+  const runSaved = () => (RUN_CHOICES.includes((S.page || {}).runMinutes) ? S.page.runMinutes : 15);
+  /* the limit a run uses: the choice, capped by the schedule's every less 15, at least 15 (as run_minutes) */
+  const runLimit = () => Math.max(15, runEvery() == null ? runSaved() : Math.min(runSaved(), runEvery() - 15));
+  function runSelect() {
+    const s = el("select");
+    const every = runEvery();
+    const cur = runSaved();
+    RUN_CHOICES.forEach(n => {
+      const o = el("option", null, n + " minutes" + (n === 15 ? " (default)" : ""));
+      o.value = String(n);
+      if (n > 15 && every != null && n > every - 15) {
+        o.disabled = true;
+        o.textContent += " · too close to the next run";
+      }
+      s.append(o);
+    });
+    s.value = String(cur);
+    s.id = "set-run";
+    return s;
   }
   /* Change the order: the first chat always first, the others moved with Move up and Move down (or dragged); a run still
      takes the chats the last one didn't reach first and pending chats last (run-plan) */

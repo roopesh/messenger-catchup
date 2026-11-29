@@ -17556,6 +17556,55 @@ async function multiChat3() {
       (await p.inputValue('#set-every')) === '120',
     'F1 q10: reopened, Settings shows each choice, "Same as all chats" naming the default',
   );
+  // F46 (#136): Stop a scheduled run after, 15 (the default), 30 or 45 minutes; one closer than 15 minutes to the next
+  // run is disabled; a choice writes meta/chat.runMinutes and For all chats' row names it
+  const runOpts = await p.$$eval('#set-run option', os =>
+    os.map(o => o.value + '=' + o.textContent + (o.disabled ? '!' : '')),
+  );
+  const runLabel = await mcText(p, 'label[for="set-run"]');
+  ok(
+    JSON.stringify(runOpts) === JSON.stringify(['15=15 minutes (default)', '30=30 minutes', '45=45 minutes']) &&
+      (await p.inputValue('#set-run')) === '15' &&
+      runLabel === 'Stop a scheduled run after' &&
+      /ends at least 15 minutes before the next run/.test(await mcText(p, '#set-run-hint')),
+    'F46: For all chats offers Stop a scheduled run after, 15 by default (' + JSON.stringify([runOpts, runLabel]) + ')',
+  );
+  await p.selectOption('#set-run', '30');
+  await until(p, () => __rt.get('meta/chat').runMinutes === 30);
+  ok(
+    await until(
+      p,
+      () =>
+        document.getElementById('set-st-run').textContent === 'Saved.' &&
+        document.querySelector('#set-row-all > .sub').textContent ===
+          'Replies: wait for my OK · every 2 hours · runs stop after 30 min',
+    ),
+    "F46: choosing 30 writes meta/chat.runMinutes 30, says Saved., and For all chats' row names it",
+  );
+  await p.evaluate(() => {
+    const m = JSON.parse(JSON.stringify(__rt.get('meta/chat')));
+    window.__schedBak = m.schedule;
+    m.schedule = Object.assign({}, m.schedule, { every: 30 });
+    __rt.write('meta/chat', m);
+  });
+  await p.click('#settings-close');
+  await mcSet(p, 'all');
+  const runHalf = await p.$$eval('#set-run option', os => os.map(o => o.value + (o.disabled ? '!' : '')));
+  ok(
+    JSON.stringify(runHalf) === JSON.stringify(['15', '30!', '45!']) &&
+      (await p.$eval('#set-run option[value="45"]', o => o.textContent)) === '45 minutes · too close to the next run' &&
+      (await mcText(p, '#set-row-all > .sub')) === 'Replies: wait for my OK · every 2 hours',
+    "F46: with runs every 30 minutes, 30 and 45 are disabled as too close to the next run, and For all chats' row doesn't say 30 (the limit is 15) (" +
+      JSON.stringify(runHalf) +
+      ')',
+  );
+  await p.evaluate(() => {
+    const m = JSON.parse(JSON.stringify(__rt.get('meta/chat')));
+    delete m.runMinutes;
+    if (window.__schedBak === undefined) delete m.schedule;
+    else m.schedule = window.__schedBak;
+    __rt.write('meta/chat', m);
+  });
   await mcSet(p, 'cam');
   await p.evaluate(() => {
     const m = JSON.parse(JSON.stringify(__rt.get('meta/chat')));
@@ -17709,11 +17758,11 @@ async function multiChat3() {
   await mcSettings(p);
   const noOrder = !(await p.$('#set-row-order'));
   await mcSet(p, 'all');
-  const noDefault = !(await p.$('#set-every'));
+  const noDefault = !(await p.$('#set-every')) && !(await p.$('#set-run'));
   await mcSet(p, 'trail');
   ok(
     noOrder && noDefault && !(await p.$('[id^="every-"]')) && !(await p.$('[id^="mv-"]')),
-    'F1 q6/q10: a one-chat page has no How often and no Move buttons (no Change the order row)',
+    'F1 q6/q10/F46: a one-chat page has no How often, no run limit and no Move buttons (no Change the order row)',
   );
   await p.context().close();
 }

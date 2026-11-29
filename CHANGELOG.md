@@ -2,6 +2,22 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.69.0] - 2026-11-28
+**A scheduled run's time limit is a setting** (F46, #136; the owner's decision, Nov 28: option A). MINOR (a page setting and a `run-plan` change). Page 8.8; helper unchanged (4.8).
+
+### Added
+- **Settings › For all chats › Stop a scheduled run after:** 15 minutes (the default), 30 or 45, shown with several chats. It writes `meta/chat.runMinutes`. A choice closer than 15 minutes to the next run (`meta/chat.schedule.every`) is offered but disabled ("too close to the next run"). For all chats' row says "runs stop after 30 min" when it isn't 15.
+- **`catchup.py run-plan`** reads it (`run_minutes`): one of 15, 30 or 45, else 15; never more than the schedule's `every` less 15 minutes, never less than 15. It prints the limit as `limit`. A run the user asks for still has none. A refresh run had worked around the fixed 15 minutes with a patched copy of `catchup.py` (Nov 27); none needs to now.
+- `references/chats.md` › A run over every chat and `references/database.md` (`meta/chat.runMinutes`, `refresh/skipped.why`) say so; README too.
+
+### Tests
+- Python `TestRunPlan`: 15 by default, 30 and 45 raising the limit, capped by `schedule.every` (45 with runs every 30 minutes is 15, 30 with every 40 is 25), and 20, `true` or `"45"` read as 15; a run the user asked for has no limit. The references test names the new wording.
+- Page `multiChat3`: the choice's options, label, hint and default; 30 writes `runMinutes`, says Saved. and shows on For all chats' row; with runs every 30 minutes, 30 and 45 are disabled and the row doesn't claim 30; a one-chat page has no such choice.
+- **On claude.ai** (the scratch bench, page 8.8): For all chats shows the choice; picking 30 minutes saved `runMinutes: 30`, said Saved. and the row said "runs stop after 30 min". With the bench's schedule set to every 30 minutes, 30 and 45 read "too close to the next run" and couldn't be picked, but the row still said 30 though a run would stop at 15. The row now shows the limit a run uses (`runLimit`, as `run_minutes`), checked there again. All chats' tabs and a chat's Settings screen unchanged.
+
+### Backlog
+- F46 removed. Filed F47 (#149): choose which chats and groups roll up into All chats. Filed B84 (#148): a backfill in an added chat stopped at a false "top of the chat".
+
 ## [1.68.0] - 2026-11-28
 **A photo backfill's scan no longer runs for half an hour; it waits for helper 4.8** (#146). MINOR (SKILL.md step 3 changed). Helper 4.8, page 8.7 (it carries the helper).
 
