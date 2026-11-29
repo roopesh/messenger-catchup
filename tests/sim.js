@@ -1605,6 +1605,28 @@ sim('E: a later scan outlasts a pause one nudge does not clear', { s: 30 }, asyn
   await ctx.close();
 });
 
+/* B86 (#155): a backfill's stops 100 back, past a request that hangs with a loading spinner at the top until the list
+   is nudged: helper 4.9 nudged only with no spinner, so it waited out the stall and failed; it now nudges whenever
+   nothing new loads for topMs before the anchor, spinner or not */
+sim('E: a backfill outlasts a request that hangs with a spinner until nudged', { s: 30 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, { spinpause: '60000' }, 140);
+  const stops = ['mid.$mock37', 'mid.$mock36', 'mid.$mock35'];
+  const t0 = Date.now();
+  const r = await bridge(p, 'scan', { stops, base: 37, old: 50, topMs: 2000, stallMs: 8000 });
+  ok(
+    r && !r.err && r.nudges >= 1 && r.win === 102,
+    'E: a backfill past a request that hangs with a spinner nudges and finds its stops 100 back in ' +
+      Math.round((Date.now() - t0) / 1000) +
+      ' s (' +
+      short(r) +
+      ', nudges ' +
+      (r && r.nudges) +
+      ')',
+  );
+  await ctx.close();
+});
+
 /* ---------- F: Reply on photo-only messages (More actions) and the opt-in post command ---------- */
 /* fresh() plus the composer's state, waitTip() (the state once the jump's tip is done) and the reply the cases post */
 const freshF = async b => {

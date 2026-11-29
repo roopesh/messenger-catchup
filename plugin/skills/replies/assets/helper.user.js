@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      4.9
+// @version      5.0
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '4.9';
+  window.__mcHelper = '5.0';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '4.9');
+  root.setAttribute('data-mc-helper', '5.0');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -745,6 +745,7 @@
           tops = 0,
           topSince = 0,
           nudged = 0,
+          stuckSince = 0,
           grownAt = Date.now(),
           len = R.order.length;
         R.nudges = 0;
@@ -816,9 +817,28 @@
               }
             }
           } else tops = 0;
+          /* B86 (#155): within a screen of the top, nothing new for TOP.ms before the anchor, but not the quiet top
+             above: a request hanging with a loading spinner, or the list held just off the top. Nudge it the same way,
+             up to NUDGES, before the stall timer runs out (helper 4.9 waited out the stall: a backfill in an added
+             chat failed twice) */
+          const stuck = !grew && s.scrollTop < s.clientHeight && !(s.scrollTop < 5 && !loadingTop(s));
+          if (!stuck) stuckSince = 0;
+          else if (!stuckSince) stuckSince = Date.now();
+          if (stuck && !hit() && !R.atTop && nudged < NUDGES && Date.now() - stuckSince >= TOP.ms) {
+            nudged++;
+            R.nudges++;
+            tops = 0;
+            stuckSince = 0;
+            s.scrollTop = Math.min(s.scrollHeight, s.scrollTop + s.clientHeight * 2);
+            await sleep(700);
+            s.scrollTop = 0;
+            grownAt = Date.now();
+          }
           if (!hit() && !R.atTop && Date.now() - grownAt > STALL) {
             R.stalled = true;
             R.spinner = s.scrollTop < 5 && loadingTop(s);
+            /* where it stood, so a stall says which case it was (#155) */
+            R.stallAt = { scrollTop: Math.round(s.scrollTop), spinner: loadingTop(s) };
             break;
           }
         }
@@ -1315,6 +1335,7 @@
       loaded: R.loaded != null ? R.loaded : null,
       oldest: R.oldest || null,
       stalled: !!R.stalled,
+      stallAt: R.stallAt || null,
       scroller: R.scroller || null,
       warn: R.warn || [],
       rxw: R.rxw || null,
@@ -3501,7 +3522,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '4.9' }),
+    ping: () => ({ v: '5.0' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which
