@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.69.1] - 2026-11-28
+**A scan no longer takes Messenger's pause for the top of the chat before reaching its stops** (B84, #148). PATCH. Helper 4.9, page 8.9 (it carries the helper).
+
+### Fixed
+- **A photo backfill in an added chat failed in 62 s** (#148, run 721): its stops were 256 messages back, and the scan said "None of the stored anchor messages was found while scrolling back (reached the top of the chat)" with `nudges:1`. The stops' ids are stored and well formed, and the chat's history goes back days further (checked read-only on the owner's page), so Messenger had stopped answering for older messages, and one nudge didn't make it ask again. The next run's backfill left the same 2 GIFs owed without a word in its report.
+  - **Helper 4.9:** a scan with stops nudges up to 3 times per quiet pause at the top (a first scan still once): its stops are stored messages, so a top before them is almost always Messenger not answering. A scan that still fails says how far back it got: `loaded` (messages loaded) and `oldest` (the oldest one's time).
+  - `references/troubleshooting.md`: "None of the stored anchor messages was found" compares `oldest` with the stops' time to tell a deleted message from a false top; a failed backfill scans the normal way and leaves the photos owed. `references/photos.md` › Backfill: the report names a failed backfill with its `err`, `loaded` and `oldest`. `references/helper.md` › Versions and Scan results say the same.
+
+### Tests
+- Sim: a later scan with stops 100 back, past a pause at the top that only the second nudge clears (new mock option `mock_topnudges`), finds its stops with `nudges:2` and reads the 102 messages after them. With one nudge (helper 4.8's behavior) it fails exactly as #148 did: `win:0`, `top:true`, `nudges:1`. "Anchors that are gone" now expects 3 nudges and `loaded:30`.
+- `test_tools`: the Backfill, troubleshooting and helper wording.
+
+### Backlog
+- B84 removed.
+
 ## [1.69.0] - 2026-11-28
 **A scheduled run's time limit is a setting** (F46, #136; the owner's decision, Nov 28: option A). MINOR (a page setting and a `run-plan` change). Page 8.8; helper unchanged (4.8).
 
