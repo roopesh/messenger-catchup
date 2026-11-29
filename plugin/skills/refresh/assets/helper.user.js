@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      4.8
+// @version      4.9
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '4.8';
+  window.__mcHelper = '4.9';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '4.8');
+  root.setAttribute('data-mc-helper', '4.9');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -744,10 +744,13 @@
         let extra = 0,
           tops = 0,
           topSince = 0,
-          nudged = false,
+          nudged = 0,
           grownAt = Date.now(),
           len = R.order.length;
         R.nudges = 0;
+        /* B84 (#148): a later scan's stops are stored messages, so a quiet top before them is far likelier Messenger
+           dropping its request than the chat's start: nudge up to 3 times per pause (a first scan, once) */
+        const NUDGES = FIRST ? 1 : 3;
         /* B69: rxBack, the stored messages whose reactions to read again (back to the chat's catch-up marker): once
            the anchor is found the scan goes on up until that many stored messages have loaded (the anchor counts),
            newest first, at most RX_MAX of them and RX_MS from the anchor; it stops early at the top or when nothing
@@ -794,13 +797,13 @@
           if (grew) {
             len = R.order.length;
             grownAt = Date.now();
-            nudged = false;
+            nudged = 0;
           }
           if (s.scrollTop < 5 && !grew && !loadingTop(s)) {
             if (!tops++) topSince = Date.now();
             if (tops > TOP.tries && Date.now() - topSince >= TOP.ms) {
-              if (!nudged) {
-                nudged = true;
+              if (nudged < NUDGES) {
+                nudged++;
                 R.nudges++;
                 tops = 0;
                 s.scrollTop = Math.min(s.scrollHeight, s.clientHeight * 2);
@@ -822,6 +825,10 @@
         R.tCollect = Date.now() - R.t0;
         const anchor = hit();
         if (!anchor) {
+          /* B84: how far back it got, to tell a false top from stops that are gone */
+          R.loaded = R.order.length;
+          const t0 = R.order.length ? tsOf(R.order[0]) : null;
+          R.oldest = t0 ? new Date(t0).toISOString() : null;
           /* top-spinner: at the top, a loading spinner stayed for stallMs and nothing loaded */
           R.err = R.stalled
             ? R.spinner
@@ -1305,6 +1312,8 @@
       clicks: R.clicks || null,
       top: !!R.atTop,
       nudges: R.nudges || 0,
+      loaded: R.loaded != null ? R.loaded : null,
+      oldest: R.oldest || null,
       stalled: !!R.stalled,
       scroller: R.scroller || null,
       warn: R.warn || [],
@@ -3492,7 +3501,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '4.8' }),
+    ping: () => ({ v: '4.9' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

@@ -2,7 +2,7 @@
 
 Read this when the page, the reader or catchup.py reports an error that SKILL.md's steps don't cover, and when a step sends you here.
 
-- "None of the stored anchor messages was found": the stored newest messages were deleted or the chat changed. Ask before re-running a first capture.
+- "None of the stored anchor messages was found": compare the result's `oldest` (helper 4.9) with the stops' time. Older than the stops: the stored messages were deleted or the chat changed; ask before re-running a first capture. Newer (or `loaded` well short of the messages back to the stops): Messenger stopped loading older messages, not the chat's start (#148). For a backfill, scan the normal way, report the backfill's failure with `loaded` and `oldest`, and leave the photos owed for the next run; for a normal scan, try once more, then stop and report it.
 - verify-failed with `gap>0`: Messenger skipped content while loading; run again (the verify retries slowly once by itself).
 - `vis:"hidden"`: the computer is asleep or the Messenger tab isn't the visible tab.
 - The page says "data isn't loaded yet": wait a few seconds and paste again.

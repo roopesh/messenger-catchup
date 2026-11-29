@@ -669,6 +669,12 @@ class TestPhotos(unittest.TestCase):
         need = re.search(r'BACKFILL_HELPER = "([\d.]+)"', py).group(1)
         self.assertIn("old (%s, #146" % need, in_skill("assets", "helper.user.js"))
         self.assertIn("helper %s or later" % need, backfill)
+        # #148 (B84): a failed backfill is reported with how far back the scan got, and the helper says it
+        self.assertIn("`err`, `loaded` and `oldest`", backfill)
+        self.assertIn("loaded: R.loaded", in_skill("assets", "helper.user.js"))
+        self.assertIn("const NUDGES = FIRST ? 1 : 3;", in_skill("assets", "helper.user.js"))
+        trouble = in_skill("references", "troubleshooting.md")
+        self.assertIn("Messenger stopped loading older messages, not the chat's start (#148)", trouble)
         self.assertIn("more than %d messages behind the newest" % window, self.doc)
         # photos owed on #0-#2 can't be backfilled: the page gives them up, and the procedure says so
         self.assertIn('`e:"no-backfill"`', backfill)

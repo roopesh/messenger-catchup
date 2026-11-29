@@ -1520,7 +1520,7 @@ sim('E: verify retries a stall itself', { s: 40 }, async b => {
   );
   await ctx.close();
 });
-sim('E: top of a short chat, anchors gone', { s: 70 }, async b => {
+sim('E: top of a short chat, anchors gone', { s: 80 }, async b => {
   const { ctx, p } = await fresh(b);
   let r, t0;
   // the top of a short chat is reported (top:true), and a stop scan that reaches the top ends with a clear error
@@ -1535,13 +1535,18 @@ sim('E: top of a short chat, anchors gone', { s: 70 }, async b => {
       ')',
   );
   t0 = Date.now();
-  r = await bridge(p, 'scan', { stops: ['mid.$gone1', 'mid.$gone2'] });
+  // B84: a later scan nudges up to 3 times before taking the top, and says how far back it got
+  r = await bridge(p, 'scan', { stops: ['mid.$gone1', 'mid.$gone2'], topMs: 3000 });
   ok(
-    r && r.top === true && /None of the stored anchor messages was found.*top of the chat/.test(r.err || ''),
-    'E: anchors that are gone: the scan stops at the top of the chat with a clear error in ' +
+    r &&
+      r.top === true &&
+      /None of the stored anchor messages was found.*top of the chat/.test(r.err || '') &&
+      r.nudges === 3 &&
+      r.loaded === 30,
+    'E: anchors that are gone: the scan stops at the top of the chat with a clear error after 3 nudges, all 30 loaded, in ' +
       Math.round((Date.now() - t0) / 1000) +
       ' s (' +
-      (r && r.err) +
+      (r && [r.err, r.nudges, r.loaded, r.oldest].join(' | ')) +
       ')',
   );
   await ctx.close();
@@ -1570,6 +1575,32 @@ sim('E: a pause at the top is not the top', { s: 20 }, async b => {
       ', nudges ' +
       (r && r.nudges) +
       ')',
+  );
+  await ctx.close();
+});
+
+/* B84 (#148): a later scan's stops 100 back, past a pause at the top that one nudge doesn't clear (Messenger asked
+   again only the second time): page 4.8 took the top after one nudge and failed; a later scan nudges up to 3 times */
+sim('E: a later scan outlasts a pause one nudge does not clear', { s: 30 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, { toppause: '60000', topnudges: '2' }, 140);
+  const ids = await p.evaluate(() => [...document.querySelectorAll('[data-message-id]')].map(e => e.dataset.messageId));
+  const stops = ['mid.$mock37', 'mid.$mock36', 'mid.$mock35'];
+  const t0 = Date.now();
+  const r = await bridge(p, 'scan', { stops, base: 37, topMs: 2000 });
+  ok(
+    r && !r.err && r.top === false && r.nudges === 2 && r.win === 102,
+    'E: a later scan past a pause that needs 2 nudges finds its stops 100 back and reads the 102 after them in ' +
+      Math.round((Date.now() - t0) / 1000) +
+      ' s (' +
+      short(r) +
+      ', nudges ' +
+      (r && r.nudges) +
+      ', loaded ' +
+      (r && r.loaded) +
+      ', ' +
+      ids.length +
+      ' on screen at first)',
   );
   await ctx.close();
 });
