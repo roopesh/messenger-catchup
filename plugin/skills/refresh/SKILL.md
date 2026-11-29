@@ -24,7 +24,7 @@ Files that ship with this skill, relative to its folder `${CLAUDE_SKILL_DIR}` (i
 - **Summaries of past days:** `references/day-summaries.md` › Backfill; **captions for older photos:** `references/photos.md` › Captions for older photos.
 - **The user asks about the schedule, reply checks or the requirements:** `messenger-catchup:setup`. **About questions they asked on the page, or for a note or analysis worth keeping:** `references/database.md` › What the page saves for Claude.
 - **A message linked to the wrong one** (the user says so, or you spot it): `relink` (catchup.py, below); **in the wrong conversation:** `move` (`references/writing-the-build.md` › Moving a message).
-- **An error the steps below don't cover:** `references/troubleshooting.md`.
+- **An error the steps don't cover:** `references/troubleshooting.md`; unresolved: `references/issues.md`.
 - Every refresh needs the user's computer online, Chrome with Claude in Chrome connected (no other browser), Facebook signed in (English), and Claude's Messenger tab open, in front (setup skill › Requirements). If not, the run is skipped; the next catches up.
 
 ## Hard rules
@@ -48,9 +48,9 @@ Files that ship with this skill, relative to its folder `${CLAUDE_SKILL_DIR}` (i
 - `assets/helper.user.js` is a userscript the user installs in Tampermonkey or Violentmonkey (install link: `references/helper.md` › Versions).
 - Bridge (javascript_tool on the Messenger tab). Scans outlast one tool call, so always **start** a command with an id you choose, then **poll** in separate calls of at most ~25 s each until it's no longer running (one browser call gives up at ~45 s; the command keeps running in the page):
 ```js
-// start: returns immediately. Pick a fresh id per command, e.g. 'r12scan'.
+// start (returns at once); a fresh id per command, e.g. 'r12scan'.
 document.dispatchEvent(new CustomEvent('mc-cmd',{detail:JSON.stringify({id:'ID',cmd:'CMD',args:ARGS})}));'started'
-// poll: repeat until the result is not {running:true}
+// poll until it's not {running:true}
 let r;for(let k=0;k<50;k++){r=JSON.parse(sessionStorage.getItem('mc_res_ID')||'null');if(r&&!r.running)break;await new Promise(z=>setTimeout(z,500));}JSON.stringify(r)
 ```
 - Before every run, check for the helper: `document.documentElement.dataset.mcHelper` on load (not `meta/chat.helper`). Present: use it, don't inject. Missing: inject by `references/helper.md` › Injecting.

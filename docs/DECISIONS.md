@@ -107,6 +107,7 @@ Recorded during the Nov 6 handoff review. The reasons are inferred from the code
 ## Sharing and repo
 | Decision | Why |
 |---|---|
+| A run files an error it can't resolve on the plugin's repo by itself, after `scripts/issuecheck.py` passes the draft; a matching open issue gets a 👍, not a comment or a duplicate; another user is asked first, kept as `meta/chat.issues` (owner, Nov 28, F45 option A, #140) | The owner wants errors reported without waiting on him. Five ad-hoc issues had named his chats in this public repo, so a check, not good intentions, keeps names, keys and ids out; a reaction keeps repeats quiet. Rejected: B, draft and ask in chat every time (scheduled runs have no one to ask); C, only a prefilled link |
 | A generic skill instead of a second user-specific one | One codebase; the original user switched to it too |
 | Shared as a ZIP upload | The skill Share button only works inside Team/Enterprise orgs. **Superseded in v1.15.0:** a plugin installed from this repo as a marketplace, which updates itself; the plugin ZIP stays for uploads |
 | Private GitHub repo `messenger-catchup` | Source of record; `make-zip.sh` builds the upload. **Since Nov 7 the repo is public** (R8), for real branch protection |

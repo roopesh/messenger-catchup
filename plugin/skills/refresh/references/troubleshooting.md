@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Read this when the page, the reader or catchup.py reports an error that SKILL.md's steps don't cover, and when a step sends you here.
+Read this when the page, the reader or catchup.py reports an error that SKILL.md's steps don't cover, and when a step sends you here. An error nothing here resolves, after its retries: `references/issues.md` (filing it on the plugin's GitHub, redacted).
 
 - "None of the stored anchor messages was found": compare the result's `oldest` (helper 4.9) with the stops' time. Older than the stops: the stored messages were deleted or the chat changed; ask before re-running a first capture. Newer (or `loaded` well short of the messages back to the stops): Messenger stopped loading older messages, not the chat's start (#148). For a backfill, scan the normal way, report the backfill's failure with `loaded` and `oldest`, and leave the photos owed for the next run; for a normal scan, try once more, then stop and report it.
 - verify-failed with `gap>0`: Messenger skipped content while loading; run again (the verify retries slowly once by itself).

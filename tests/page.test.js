@@ -17556,6 +17556,32 @@ async function multiChat3() {
       (await p.inputValue('#set-every')) === '120',
     'F1 q10: reopened, Settings shows each choice, "Same as all chats" naming the default',
   );
+  // F45 (#140): Report errors Claude can't fix: ask the first time (no value), automatically or never; each choice writes
+  // meta/chat.issues ("auto", "never", or null for asking)
+  const issOpts = await p.$$eval('#set-issues option', os => os.map(o => o.value + '=' + o.textContent));
+  ok(
+    JSON.stringify(issOpts) ===
+      JSON.stringify(['=Ask me the first time', 'auto=File them automatically', 'never=Never (give me a link)']) &&
+      (await p.inputValue('#set-issues')) === '' &&
+      (await mcText(p, 'label[for="set-issues"]')) === "Report errors Claude can't fix" &&
+      /public GitHub/.test(await mcText(p, '#set-issues-hint')),
+    "F45: For all chats offers Report errors Claude can't fix, asking the first time by default (" +
+      JSON.stringify(issOpts) +
+      ')',
+  );
+  await p.selectOption('#set-issues', 'auto');
+  await until(p, () => __rt.get('meta/chat').issues === 'auto');
+  await until(p, () => document.getElementById('set-st-issues').textContent === 'Saved.');
+  await p.selectOption('#set-issues', '');
+  await until(p, () => __rt.get('meta/chat').issues === null);
+  await p.selectOption('#set-issues', 'never');
+  await until(p, () => __rt.get('meta/chat').issues === 'never');
+  await p.click('#settings-close');
+  await mcSet(p, 'all');
+  ok(
+    (await p.inputValue('#set-issues')) === 'never',
+    'F45: each choice writes meta/chat.issues ("auto", null for asking, "never"), says Saved., and shows on reopening',
+  );
   // F46 (#136): Stop a scheduled run after, 15 (the default), 30 or 45 minutes; one closer than 15 minutes to the next
   // run is disabled; a choice writes meta/chat.runMinutes and For all chats' row names it
   const runOpts = await p.$$eval('#set-run option', os =>
@@ -17758,11 +17784,11 @@ async function multiChat3() {
   await mcSettings(p);
   const noOrder = !(await p.$('#set-row-order'));
   await mcSet(p, 'all');
-  const noDefault = !(await p.$('#set-every')) && !(await p.$('#set-run'));
+  const noDefault = !(await p.$('#set-every')) && !(await p.$('#set-run')) && !!(await p.$('#set-issues'));
   await mcSet(p, 'trail');
   ok(
     noOrder && noDefault && !(await p.$('[id^="every-"]')) && !(await p.$('[id^="mv-"]')),
-    'F1 q6/q10/F46: a one-chat page has no How often, no run limit and no Move buttons (no Change the order row)',
+    'F1 q6/q10/F46/F45: a one-chat page has no How often, no run limit and no Move buttons (no Change the order row), and does have Report errors',
   );
   await p.context().close();
 }
