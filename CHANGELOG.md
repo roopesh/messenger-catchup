@@ -2,6 +2,18 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.71.0] - 2026-11-29
+**The page warns when a refresh skipped a photo backfill that was due** (#153). MINOR (a page notice, a skill rule). Page 9.1; helper unchanged (4.9).
+
+### Fixed
+- **Seen on the owner's page (Nov 29):** scheduled runs 724 and 725 had helper 4.9, and `catchup.py scan-args` printed `BACKFILL from #…`, but the scan they sent the helper started at the newest stored messages. The hourly chain posts every run into one session, which had built its own scan scripts and kept a note that the backfill was blocked by #148 (fixed in v1.69.1). One owed photo aged past 300 messages and was given up. Correcting that session is the owner's step (a routine bound to their Mac can't be edited from here); this release makes a skip visible wherever it comes from.
+- **The import records it:** when photos are owed and reachable (`max(fromI, lastI − 300, 3) ≤ toI`, where `scan-args` starts the backfill) and the capture starts after that point or holds no messages, the page writes `meta/chat.backfillSkipped` `{at, n, fromI, toI, left}` for the chat and adds "Backfill skipped: …" to the toast and `refresh/lastImport`. The next import that doesn't skip one clears it.
+- **The page notice:** for each active or paused chat with `backfillSkipped`, a notice with the update notices (dismissable) names the chat, the owed photos, how many more messages until the oldest is given up, and what to do: ask Claude to refresh (a run you start follows the skill), or set the schedule up again if scheduled refreshes keep doing it.
+- **`references/photos.md` › Backfill:** a due backfill is never left out because of a note or script from an earlier run or a known issue; with `backfillSkipped` set, the run backfills and reports what was stored or is still owed. `references/database.md` describes the field.
+
+### Tests
+- Page `photos2` P17b: a capture that starts after a due backfill records `backfillSkipped` (n, range, `left` 280), says so in the toast and shows the notice; the next import that does the backfill stores the photo and clears both.
+
 ## [1.70.0] - 2026-11-28
 **A run reports an error it can't fix as a redacted GitHub issue** (F45, #140; the owner's decision, Nov 28: option A; file automatically, a 👍 on a repeat, other users asked first). MINOR (new reference and script, a SKILL.md pointer, a page setting). Page 9.0; helper unchanged (4.9).
 

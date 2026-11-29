@@ -7114,6 +7114,69 @@ async function photos2() {
     'P17: an owed photo 490 messages behind is given up, listed in gaveUp, photosOwed cleared (' + (r && r.msg) + ')',
   );
   await p.close();
+  // P17b (#153): an import that starts after a due backfill's start records it, says so, and the page notices it; an
+  // import that does the backfill clears it
+  p = await openR2();
+  await paste(p, JSON.stringify(cap(range(0, 20))));
+  await p.evaluate(() => {
+    __rt.write('photos/b0', { start: 0, byK: { 10: { 0: null } }, gifs: [] });
+    __rt.batch([
+      {
+        op: 'update',
+        p: 'meta/chat',
+        v: { photosOwed: { n: 1, fromI: 10, toI: 10, at: 'x' } },
+        if_version: __rt.version('meta/chat'),
+      },
+    ]);
+  });
+  r = await paste(p, JSON.stringify(cap(range(21, 30))));
+  const sk = (await get(p, 'meta/chat')).backfillSkipped;
+  const skNote = await until(
+    p,
+    () => [...document.querySelectorAll('#upd p')].map(x => x.textContent).find(t => /owed photo/.test(t)) || null,
+    null,
+    3000,
+  );
+  ok(
+    r &&
+      r.state === 'done' &&
+      sk &&
+      sk.n === 1 &&
+      sk.fromI === 10 &&
+      sk.toI === 10 &&
+      sk.left === 280 &&
+      JSON.stringify(r.backfillSkipped) === JSON.stringify(sk) &&
+      /Backfill skipped: this capture starts after #10, so 1 owed photo \(#10–#10\) wasn't fetched; the oldest is given up after about 280 more messages\./.test(
+        r.msg,
+      ) &&
+      /didn't fetch its 1 owed photo \(#10–#10\), though it should have\. The oldest is given up after about 280 more messages\. To fetch them now, ask Claude to “refresh my catch-up”/.test(
+        skNote || '',
+      ),
+    'P17b: a capture that starts after a due backfill records backfillSkipped, says so in the toast, and the page shows a notice (' +
+      (r && r.msg) +
+      ' | ' +
+      skNote +
+      ')',
+  );
+  r = await paste(p, JSON.stringify(cap(range(10, 31), { photos: [PH(10)] })));
+  const gone = await until(
+    p,
+    () => ![...document.querySelectorAll('#upd p')].some(x => /owed photo/.test(x.textContent)),
+    null,
+    3000,
+  );
+  ok(
+    r &&
+      r.state === 'done' &&
+      !r.backfillSkipped &&
+      (await get(p, 'meta/chat')).backfillSkipped === null &&
+      (await get(p, 'meta/chat')).photosOwed === null &&
+      gone,
+    'P17b: the import that does the backfill stores the photo, clears backfillSkipped and the notice (' +
+      (r && r.msg) +
+      ')',
+  );
+  await p.close();
   // P18: backfill with the real helper's captures (sim: a first run with a photo on #30, then a scan from before it)
   if (!fs.existsSync(BACKFILL)) ok(false, 'P18: ' + path.relative(ROOT, BACKFILL) + ' missing: run tests/sim.js first');
   else {

@@ -3297,7 +3297,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "9.0";
+  const PAGE_VERSION = "9.1";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -12590,6 +12590,51 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     "no-backfill": "too early in the chat to fetch again",
     "no-fetch": "Messenger didn't give it in " + IMPORT_TUNE.fetchTries + " refreshes",
   };
+  /* #153: photos owed and reachable are due a backfill, which catchup.py scan-args starts at
+     S = max(fromI, lastI - owedWindow, 3) (the refresh skill's references/photos.md › Backfill). A capture that starts
+     after S, or holds no messages, left it undone: a scheduled run that built its own scan skipped it twice while the
+     owed photos aged out. Recorded in meta/chat.backfillSkipped (the chat's) for the page's notice, and cleared by the
+     next import that doesn't skip one. */
+  function backfillDue(ow, oldLastI, firstI) {
+    if (!ow || !ow.n || !Number.isInteger(oldLastI)) return null;
+    const from = Math.max(ow.fromI, oldLastI - IMPORT_TUNE.owedWindow, 3);
+    return from <= ow.toI && (firstI == null || firstI > from) ? from : null;
+  }
+  async function noteBackfill(R, P, was) {
+    const from = backfillDue(was, P.oldLastI, P.firstI);
+    const ow = P.meta.photosOwed;
+    const skip =
+      from != null && ow && ow.n
+        ? {
+            at: new Date().toISOString(),
+            n: ow.n,
+            fromI: ow.fromI,
+            toI: ow.toI,
+            left: Math.max(0, ow.fromI + IMPORT_TUNE.owedWindow - P.lastI),
+          }
+        : null;
+    if (skip) {
+      R.backfillSkipped = skip;
+      R.msg +=
+        " Backfill skipped: this capture starts after #" +
+        from +
+        ", so " +
+        plural(skip.n, "owed photo") +
+        " (#" +
+        skip.fromI +
+        "–#" +
+        skip.toI +
+        (skip.n === 1 ? ") wasn't" : ") weren't") +
+        " fetched; the oldest is given up after about " +
+        plural(skip.left, "more message") +
+        ".";
+    }
+    if (!skip && !P.meta.backfillSkipped) return;
+    try {
+      await S.db.doc("meta/chat").update({ backfillSkipped: skip });
+      P.meta.backfillSkipped = skip;
+    } catch (e) {}
+  }
   function photoNote(R, P, { stop, at, code }) {
     const ph = R.photos;
     const lab = P.lab ? " (lab test, not linked)" : "";
@@ -14336,11 +14381,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       /* a chat added with "Store its photos" off keeps none (F1) */
       if (P && !R.dry && CUR.photos !== false) {
         let end = null;
-        const owed = P.meta.photosOwed && P.meta.photosOwed.n;
+        const was = P.meta.photosOwed;
+        const owed = was && was.n;
         if (P.photos.length || P.gifs.length || P.phfail.length || P.phskip.length || owed)
           end = await storePhotos(R, P, show);
         if (!end || end.stop !== "lease") await recordUsage(R, P);
         if (end) R.msg += photoNote(R, P, end);
+        if (!end || end.stop !== "lease") await noteBackfill(R, P, was);
         const n = usageNote(R.usage);
         if (n && !(end && end.stop === "quota")) R.msg += " " + n;
       }
@@ -14545,6 +14592,34 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     });
     return out;
   }
+  /* #153: a chat whose last import skipped a due backfill (meta.backfillSkipped). A refresh the user asks for runs the
+     skill as written, which backfills. */
+  function skipNotices(chats, phrase) {
+    const out = [];
+    chats.forEach(({ key, name, meta }) => {
+      const b = isObj(meta) ? meta.backfillSkipped : null;
+      if (!isObj(b) || !b.n) return;
+      out.push({
+        key: "mcUpd:F:" + key + ":" + b.at,
+        parts: [
+          "The last refresh of " +
+            name +
+            " didn't fetch its " +
+            plural(b.n, "owed photo") +
+            " (#" +
+            b.fromI +
+            "–#" +
+            b.toI +
+            "), though it should have. The oldest is given up after about " +
+            plural(b.left, "more message") +
+            ". To fetch them now, ask Claude to “" +
+            (phrase || "refresh my catch-up") +
+            "”. If this keeps happening with scheduled refreshes, ask Claude to set the schedule up again.",
+        ],
+      });
+    });
+    return out;
+  }
   /* Dismissed in this page load: localStorage can be blocked (a private window), and Dismiss still works then. */
   const updHidden = new Set();
   let updShown = null;
@@ -14560,9 +14635,14 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const box = $("#upd");
     if (!box) return;
     const inst = $("#us-install");
-    const list = updateNotices(S.page || S.meta, S.refresh, Date.now(), inst ? inst.href : "").filter(
-      n => !updDismissed(n.key),
-    );
+    const pm = S.page || S.meta || {};
+    /* S.chats is set once the whole script has run, so isLive and metaOf (defined further down) are ready */
+    const chats = (S.chats || []).length
+      ? S.chats.filter(isLive).map(c => ({ key: c.key, name: c.name || c.key, meta: metaOf(c) }))
+      : [];
+    const list = updateNotices(pm, S.refresh, Date.now(), inst ? inst.href : "")
+      .concat(skipNotices(chats, pm.refreshPhrase))
+      .filter(n => !updDismissed(n.key));
     /* rebuild only when something changed, so the status region isn't announced again every minute */
     const sig = JSON.stringify(list);
     if (sig === updShown) return;
