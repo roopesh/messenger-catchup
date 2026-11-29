@@ -561,7 +561,9 @@ def allchats_cmd(meta_file, draft_file, done=(), new=(), failed=(), later=(), st
     or comment, never a bare [#n] (numbers restart in each chat). Groups count like chats in --done and the states
     (#117: run-plan orders and refreshes them with the chats). Prints {"doc": the document to set, "write": "allchats/summary"}; each chat's state in that run: "new",
     "nothing" (refreshed, nothing new), "failed", "later" (not due), "paused", or "skipped" (not reached: the time limit,
-    or a failure that stopped the run). With no chat in --new: {"doc": null} (the summary stays as it is)."""
+    or a failure that stopped the run). With no chat in --new: {"doc": null} (the summary stays as it is). F47: a chat
+    or group whose entry has inSummary false (its "In the summary across chats" switch) is left out: not cited, not in
+    `chats`, and its new messages alone don't make a summary."""
     meta = _load(meta_file)
     draft = _load(draft_file)
     cs = chats_of(meta)
@@ -570,8 +572,10 @@ def allchats_cmd(meta_file, draft_file, done=(), new=(), failed=(), later=(), st
         assert k in cs, "allchats: no chat %r on this page (its keys: %s)" % (k, ", ".join(sorted(cs)))
     assert set(new) <= set(done) and set(failed) <= set(done), "allchats: --new and --failed must be chats in --done"
     assert not set(new) & set(failed), "allchats: a chat can't be both --new and --failed"
-    if not new:
-        print(json.dumps({"doc": None, "why": "no chat brought new messages: leave allchats/summary as it is"}))
+    out_of = {k for k, c in cs.items() if c.get("inSummary") is False}
+    if not [k for k in new if k not in out_of]:
+        why = "no chat in the summary brought new messages" if new else "no chat brought new messages"
+        print(json.dumps({"doc": None, "why": why + ": leave allchats/summary as it is"}))
         return
     pts = draft.get("points") if isinstance(draft, dict) else None
     assert isinstance(pts, list) and 1 <= len(pts) <= ALLSUM_POINTS, (
@@ -591,6 +595,10 @@ def allchats_cmd(meta_file, draft_file, done=(), new=(), failed=(), later=(), st
                 num = m.group(3) or m.group(5)
                 assert m.group(1), "allchats: point %d: a bare #%s; write [key#%s]" % (n, num, num)
                 assert m.group(1) in cs, "allchats: point %d cites %s, not a chat on this page" % (n, m.group(1))
+                assert m.group(1) not in out_of, (
+                    "allchats: point %d cites %s, which its switch leaves out of the summary across chats: drop it"
+                    % (n, m.group(1))
+                )
                 assert bool(m.group(2)) == is_group(cs[m.group(1)]), (
                     "allchats: point %d: %r: a group's post is [key#pN] or [key#pN/cM], a chat's message [key#n]"
                     % (n, "[" + g + "]")
@@ -615,7 +623,7 @@ def allchats_cmd(meta_file, draft_file, done=(), new=(), failed=(), later=(), st
             return "later"
         return "paused" if cs[k].get("state") == "paused" else "skipped"
 
-    keys = [k for k in cs if cs[k].get("state", "active") in ("active", "paused") or k in done]
+    keys = [k for k in cs if (cs[k].get("state", "active") in ("active", "paused") or k in done) and k not in out_of]
     doc = {"at": _now_iso(), "points": out, "chats": {k: state(k) for k in keys}}
     if started:
         doc["run"] = started

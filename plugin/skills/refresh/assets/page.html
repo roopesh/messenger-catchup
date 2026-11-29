@@ -2689,6 +2689,20 @@
     display: grid;
     gap: 4px;
   }
+  /* F47: a chat's four switches for All chats */
+  .allparts {
+    display: grid;
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  .allparts > legend {
+    padding: 0;
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
   @media (min-width: 560px) {
     .set-pane .fld.kv {
       grid-template-columns: 9.5rem minmax(0, 1fr);
@@ -3297,7 +3311,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "9.2";
+  const PAGE_VERSION = "9.3";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -9225,7 +9239,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
      saved in qa with scope "chats" and the chats it searched, so a chat added later shows as not searched. */
   const tagOfKey = k => (S.chats.find(c => c.key === k) || {}).tag || k;
   /* the live chats, without groups (the summary across chats names these; Stats and By day read groups too, G2b) */
-  const xChats = () => S.chats.filter(c => isLive(c) && !isGroup(c));
+  const xChats = () => S.chats.filter(c => isLive(c) && !isGroup(c) && inAllSummary(c));
   let xturns = [];
   const X_WAIT = 20000; /* a chat whose data doesn't come within this is left out of the question */
   /* the first snapshot of a listener, then it stops: what the page's own listeners would read */
@@ -9295,7 +9309,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     }
   }
   /* G2a: what Ask across chats reads: every live chat, and every live group's posts and comments */
-  const xAskLoad = () => Promise.all(xAskChats().map(c => (isGroup(c) ? xLoadGroup(c) : xLoadChat(c))));
+  const xLoadAll = cs => Promise.all(cs.map(c => (isGroup(c) ? xLoadGroup(c) : xLoadChat(c))));
+  const xAskLoad = () => xLoadAll(xAskChats());
   /* runs fn with chat x as the page's chat, so the one-chat helpers (searchMsgs, lineFor, nameOf, capsOf, dayLines)
      read that chat; fn is synchronous, so nothing else runs before everything is put back */
   function inCtx(x, fn) {
@@ -10054,8 +10069,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     }
     container.append(text.slice(last));
   }
-  /* the chats and groups a question across chats covers: every active and paused one (G2a: groups too) */
-  const xAskChats = () => S.chats.filter(isLive);
+  /* the chats and groups a question across chats covers: every active and paused one (G2a: groups too) left in All's
+     Ask (F47); By day and Stats read those left in them (xDataChats, which loads both sets once) */
+  const xAskChats = () => S.chats.filter(c => isLive(c) && inAllAsk(c));
+  const xDataChats = () => S.chats.filter(c => isLive(c) && (inAllAsk(c) || inAllStats(c)));
   /* "3 chats and 1 group" */
   const xCount = keys => {
     const g = keys.filter(k => isGroup(S.chats.find(c => c.key === k))).length;
@@ -10467,10 +10484,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   var LKS = { m: new Map(), v: 0, live: null, links: new Map() };
   const XD_AGE = 60000;
   function xCtxs() {
-    const live = xAskChats();
+    const live = xDataChats();
     const stale = !XD.ctxs || Date.now() - XD.at > XD_AGE || live.some(c => !XD.ctxs.some(x => x.key === c.key));
     if (!XD.busy && S.rawDb && stale)
-      XD.busy = xAskLoad()
+      XD.busy = xLoadAll(live)
         .then(all => (XD.ctxs = all))
         .catch(() => (XD.ctxs = XD.ctxs || []))
         .finally(() => {
@@ -10744,8 +10761,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function hasGroups() {
     return S.chats.some(c => isShown(c) && isGroup(c));
   }
+  /* By day and Stats on All chats: a chat left in them (F47), within Show's choice */
   function xShows(c) {
-    return !hasGroups() || showIn(c);
+    return inAllStats(c) && (!hasGroups() || showIn(c));
   }
   function showRow(redraw, scope) {
     if (!hasGroups()) {
@@ -18481,8 +18499,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function isGroup(c) {
     return !!c && c.kind === "group";
   }
-  /* F25: a group with Show in All off stays out of All's "need you" totals; its card still shows */
-  const inRollup = c => !(isGroup(c) && c.rollup === false);
+  /* F47: where a chat or group shows on All chats, four switches in its meta/chat.chats entry, on unless false: rollup
+     (All's totals and Mark all caught up; a group's Show in All before F47), inAsk (All's Ask), inStats (All's Stats and
+     By day), inSummary (the summary across chats, which a run writes: references/chats.md). Its card always shows. */
+  const inRollup = c => c.rollup !== false;
+  const inAllAsk = c => c.inAsk !== false;
+  const inAllStats = c => c.inStats !== false;
+  const inAllSummary = c => c.inSummary !== false;
   const isShown = c => c.state !== "hidden" && c.state !== "deleted";
   const multi = () => S.chats.filter(isLive).length > 1;
   const homeChat = () => S.chats.find(c => c.home);
@@ -19148,7 +19171,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
                 " need" +
                 (ns.length === 1 ? "s" : "") +
                 " you" +
-                (gl && !inRollup(c) ? " (not counted in All)" : ""),
+                (!inRollup(c) ? " (not counted in All)" : ""),
             ),
           );
           if (ns.length) {
@@ -19198,7 +19221,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   async function markAllCaughtUp() {
     const bad = [],
       at = new Date().toISOString();
-    for (const c of S.chats.filter(isLive)) {
+    for (const c of S.chats.filter(c => isLive(c) && inRollup(c))) {
       const m = metaOf(c);
       if (!m || typeof m.lastI !== "number" || m.lastI < 0) continue;
       try {
@@ -19498,7 +19521,16 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (!c.home && multi() && ev != null && ev !== pageEvery()) chips.push([lc1(everyLabel(ev)), 0]);
     if (!isGroup(c) && !c.home && c.photos === false) chips.push(["no photos", 0]);
     if (isGroup(c) && c.read === "mine") chips.push(["only mine", 0]);
-    if (isGroup(c) && c.rollup === false) chips.push(["not in All", 0]);
+    const outOf = [
+      [inRollup, "totals"],
+      [inAllAsk, "Ask"],
+      [inAllStats, "Stats"],
+      [inAllSummary, "summary"],
+    ]
+      .filter(([f]) => !f(c))
+      .map(([, w]) => w);
+    if (multi() && outOf.length)
+      chips.push([outOf.length === 4 ? "not in All" : "not in All's " + outOf.join(", "), 0]);
     const t = bits.join(" · ");
     return { text: t.charAt(0).toUpperCase() + t.slice(1), chips };
   }
@@ -19792,18 +19824,36 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       };
       ctl.append(kv("every-" + c.key, "Scheduled refresh", es, "How often scheduled runs refresh this " + kind + "."));
     }
-    if (isGroup(c)) {
-      const ro = el("input");
-      ro.checked = c.rollup !== false;
-      ro.onchange = () => saveOne(c, { rollup: ro.checked });
-      ctl.append(
-        chkRow(
-          "rollup-" + c.key,
-          "Show in All",
-          ro,
-          "Its Needs you items join All's. Its card shows on All either way.",
-        ),
-      );
+    /* F47: its four switches for All chats */
+    if (multi()) {
+      const fs = el("fieldset", "allparts");
+      fs.id = "allparts-" + c.key;
+      fs.append(el("legend", null, "On All chats"));
+      [
+        [
+          "rollup",
+          "rollup",
+          inRollup,
+          "In the totals",
+          "Its Needs you count in All's, and Mark all caught up includes it.",
+        ],
+        ["inAsk", "ask", inAllAsk, "In Ask", "Questions on All's Ask read it."],
+        ["inStats", "stats", inAllStats, "In Stats and By day", "All's Stats and By day include it."],
+        [
+          "inSummary",
+          "sum",
+          inAllSummary,
+          "In the summary across chats",
+          "Claude's summary at the top of All covers it.",
+        ],
+      ].forEach(([field, id, on, label, hint]) => {
+        const box = el("input");
+        box.checked = on(c);
+        box.onchange = () => saveOne(c, { [field]: box.checked });
+        fs.append(chkRow(id + "-" + c.key, label, box, hint));
+      });
+      fs.append(el("p", "note", "Its card shows on All chats either way."));
+      ctl.append(fs);
     }
     if (!isGroup(c) && !c.home) {
       const ph = el("input");
@@ -20304,7 +20354,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     ro.checked = true;
     ro.id = "grp-rollup";
     const rl = el("label", "chk");
-    rl.append(ro, " Show in All (its Needs you items join All's; its card shows on All either way)");
+    rl.append(
+      ro,
+      " In All's totals (its Needs you count in All's; its card shows on All either way, and its screen has more)",
+    );
     f.append(
       field("grp-link", "Facebook group link", link),
       field("grp-name", "Name (optional; Claude reads it from Facebook)", nm),

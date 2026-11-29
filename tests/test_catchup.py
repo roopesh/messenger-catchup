@@ -6216,6 +6216,23 @@ class TestAllChatsSummary(unittest.TestCase):
         self.assertEqual(out["doc"]["chats"]["film"], "skipped")
         self.assertEqual(out["doc"]["chats"]["book"], "skipped")
 
+    def test_F47_a_chat_switched_out_of_the_summary_is_left_out(self):
+        """F47: a chat's "In the summary across chats" off (inSummary false): not in `chats`, can't be cited, and its new
+        messages alone don't make a summary; other switches don't touch the summary"""
+        self.meta["chats"]["film"]["inSummary"] = False
+        self.meta["chats"]["cam"]["inAsk"] = False
+        self.meta["chats"]["cam"]["rollup"] = False
+        pts = [{"h": "Needs you", "t": "Dee Moss asked you about the tripod [cam#412, gear#88]."}]
+        doc = self.run_it(pts, done=["gear", "cam", "film"], new=["gear", "film"])["doc"]
+        self.assertNotIn("film", doc["chats"])
+        self.assertEqual(doc["chats"]["cam"], "nothing")
+        with self.assertRaises(AssertionError) as e:
+            self.run_it(done=["gear", "cam", "film"], new=["gear", "film"])
+        self.assertIn("leaves out of the summary across chats", str(e.exception))
+        out = self.run_it(pts, done=["gear", "film"], new=["film"])
+        self.assertIsNone(out["doc"])
+        self.assertIn("no chat in the summary brought new messages", out["why"])
+
     def test_117_a_group_in_the_run_counts_like_a_chat_and_can_be_cited(self):
         """#117: run-plan orders the group with the chats, so --done carries its key; allchats stopped on it"""
         pts = [{"h": "Deals", "t": "Ana listed a tent in the group [grp#p12] and Ben offered 100 [grp#p12/c3, cam#9]."}]
