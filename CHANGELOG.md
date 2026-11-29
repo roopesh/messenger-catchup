@@ -2,6 +2,16 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.72.1] - 2026-11-29
+**A scan nudges Messenger when older messages hang with a spinner, so a backfill gets past it** (B86, #155). PATCH. Helper 5.0; page 9.4 (it carries the helper).
+
+### Fixed
+- **Seen on the owner's added chat (run 727, Nov 29; the run filed #155 itself):** a backfill scan stopped twice with `err:"stalled"` about 86 messages up, not at the top; a normal scan right after, in the same tab, got further. Normal and backfill scans collect the same way before their anchor, so the difference was Messenger's loading at that moment.
+- **Helper 5.0:** within a screen of the top, before the anchor, when nothing new loads for the top-of-chat wait and it isn't the quiet top #148 handles (a loading spinner shows, or the list won't sit at the top), the scan nudges Messenger the same way (two screens down and back), up to 3 times, before the 30 s stall ends it. A stall now reports `stallAt` `{scrollTop, spinner}`, so the next one says which case it was. `references/helper.md` (Versions, Scan results) says so.
+
+### Tests
+- Sim: a new mock mode `mock_spinpause` (the third request for older messages hangs with a spinner until the list leaves the top and comes back) and the case "a backfill outlasts a request that hangs with a spinner until nudged": helper 4.9 failed it (`top-spinner`, 0 nudges); 5.0 finds its stops 100 back with 1 nudge. My first version also nudged during ordinary scrolling and at the quiet top, which broke the #148 cases' nudge counts; it now counts only time stuck within a screen of the top, and every E case passes.
+
 ## [1.72.0] - 2026-11-29
 **Choose where each chat and group shows on All chats** (F47, #149; the owner's decision, Nov 29: option C, with a fourth switch for the summary across chats). MINOR (page settings, a refresh rule). Page 9.3; helper unchanged (4.9).
 

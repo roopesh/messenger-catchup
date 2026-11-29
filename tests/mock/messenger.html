@@ -88,7 +88,8 @@
    mock_stall=stuck (the list snaps back to the bottom, no spinner), mock_stall=lost (the first request for older
    messages after a load never answers, with no spinner, until the list is scrolled back down: B65), mock_toppause=ms
    (the third request for older messages after a load waits ms with no spinner, or until the list is scrolled 300 px
-   away from the top and back, which asks again: B53; with mock_topnudges=n, only the nth time away and back asks
+   away from the top and back, which asks again: B53; with mock_topnudges=n, only the nth time away and back asks;
+   mock_spinpause=ms: the same, with a loading spinner at the top all the while: B86, #155
    again: B84), mock_noreplymenu (a photo's More actions menu has
    no Reply), mock_stalemenu (an open menu stays open when another opens), mock_retarget (the reply bar moves to #105 on
    the first keystroke), mock_twobens (grouped: Ben Brooks posts #105-#107, then Ben Ortiz #108-#110), mock_nofocus
@@ -627,6 +628,20 @@
         pause = null,
         away = false,
         backs = 0;
+      /* mock_spinpause: the paused request's spinner, above the loaded messages */
+      function spinOn() {
+        if (document.getElementById("spin2")) return;
+        const s = document.createElement("div");
+        s.id = "spin2";
+        s.setAttribute("role", "progressbar");
+        s.setAttribute("aria-label", "Loading...");
+        s.style.height = "20px";
+        sc.prepend(s);
+      }
+      function spinOff() {
+        const s = document.getElementById("spin2");
+        if (s) s.remove();
+      }
       function loadOlder(nlo) {
         nlo = Math.max(0, Math.min(nlo, lo));
         const h0 = sc.scrollHeight;
@@ -657,6 +672,7 @@
           clearTimeout(pause);
           pause = null;
           away = false;
+          spinOff();
           loadOlder(lo - 20);
           loading = false;
           return;
@@ -664,16 +680,18 @@
         if (sc.scrollTop < 40 && lo > 0 && !loading && (!MODE("stall") || MODE("stall") === "lost")) {
           loading = true;
           if (lost) return;
-          const slow = MODE("toppause") && ++asks === 3;
+          const slow = (MODE("toppause") || MODE("spinpause")) && ++asks === 3;
           const t = setTimeout(
             () => {
               pause = null;
+              spinOff();
               loadOlder(lo - 20);
               loading = false;
             },
-            slow ? +MODE("toppause") : 250,
+            slow ? +(MODE("toppause") || MODE("spinpause")) : 250,
           );
           if (slow) pause = t;
+          if (slow && MODE("spinpause")) spinOn();
         }
       });
       window.mockRetarget = () => openReply(spec(105));
