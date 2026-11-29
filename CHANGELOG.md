@@ -2,6 +2,26 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.73.0] - 2026-11-29
+**A run pastes each capture without picking its chat or taking screenshots, and waits on the helper in fewer calls** (#161, the owner's ask, Nov 29). MINOR (a page change and SKILL.md's paste step). Page 9.5; helper unchanged (5.0).
+
+### Changed
+- **The page opens the chat a capture names:** a pasted capture (`cap.thread`, helper 2.3+) or group capture (`cap.group`) goes to that chat or group (active, paused or pending), opening it first if another chat is loaded; the import reads its documents fresh. Before, the run clicked the title, picked the chat and took a screenshot to check it, and the page refused a capture from another chat. A capture that names no chat, or one not on the page, imports as before.
+- **SKILL.md step 4:** paste anywhere on the page, then `get` `refresh/lastImport` (an added chat's `-KEY`) for the outcome instead of a screenshot of the toast. `references/chats.md` and `references/troubleshooting.md` say the same.
+- **`references/helper.md`:** each poll for a helper result is one `javascript_tool` call that waits up to 40 s.
+
+### Measured (the probes behind it)
+- A `javascript_tool` call is cut off at 45 s ("CDP sendCommand Runtime.evaluate timed out after 45000ms"); runs polled about 23 s per call.
+- Copying without the COPY CAPTURE click doesn't work: `navigator.clipboard.writeText` from `javascript_tool` stays pending and `document.execCommand('copy')` returns false (no user gesture), though clipboard-write is granted. The click stays; it needs no screenshot.
+- Run 729 (5 chats and a group): 184 turns and 34 minutes; each chat's paste took a scroll, 4 clicks and about 3 images. Now: 2 clicks and a paste, no images.
+
+### Also (the first step of #160, fewer turns per run)
+- **`catchup.py build` lists every text problem in a spec at once** (bullets over 15 words, without refs or with refs outside their conversation, outcomes over 12 words) as "N problems in the spec, all listed: …", instead of stopping at the first: run 729's added chat took two retries for two such problems. One problem reads as before. `references/writing-the-build.md` › A refused spec says so.
+
+### Tests
+- `test_catchup`: a spec with a long bullet, a bullet without refs and a long outcome is refused with all three in one message.
+- Page `multiChat` HP3: a capture from Camera Club pasted in Book Club opens Camera Club and imports there, writing only its documents (it used to be refused). A paste on All chats of the first chat's capture still imports without leaving All chats. Page `groupsImport`: a group capture pasted on All chats opens that group.
+
 ## [1.72.1] - 2026-11-29
 **A scan nudges Messenger when older messages hang with a spinner, so a backfill gets past it** (B86, #155). PATCH. Helper 5.0; page 9.4 (it carries the helper).
 

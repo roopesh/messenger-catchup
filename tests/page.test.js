@@ -16485,15 +16485,22 @@ async function multiChat() {
       JSON.stringify(ob && ob.k) +
       ')',
   );
-  // HP3: a capture from Camera Club is refused in Book Club, nothing written
+  // HP3 (#161): a capture from Camera Club pasted in Book Club opens Camera Club and lands there, in its documents only
   w0 = await mcNWrites(p);
-  let r = await mcPaste(p, Object.assign(cap(mcMsgs('cam', 9).slice(8)), { thread: '5151' }), 'book');
+  let r = await mcPaste(p, Object.assign(cap(mcMsgs('cam', 9).slice(8)), { thread: '5151' }), 'cam');
+  const hp3 = (await mcWrites(p, w0)).filter(x => /chunks|meta\/chat-|lastImport/.test(x));
   ok(
     r &&
-      r.ok === false &&
-      /This capture is from Camera Club, not Book Club/.test(r.msg) &&
-      !(await mcWrites(p, w0)).some(x => /chunks|meta\/chat/.test(x)),
-    'F1 HP3: a capture from another chat is refused, naming both, nothing saved (' + (r && r.msg) + ')',
+      r.ok === true &&
+      /IMPORT OK: 1 new messages, #8/.test(r.msg) &&
+      (await mcText(p, '#h1')).startsWith('Camera Club') &&
+      hp3.length > 0 &&
+      hp3.every(x => /^cam_|meta\/chat-cam|lastImport-cam/.test(x)),
+    'F1 HP3 (#161): a capture from another chat opens that chat and imports into it, writing only its documents (' +
+      (r && r.msg) +
+      ' ' +
+      JSON.stringify(hp3) +
+      ')',
   );
   // DM10: Book's own capture lands in Book's documents only
   w0 = await mcNWrites(p);
@@ -18938,7 +18945,7 @@ async function groupsImport() {
       },
     },
   });
-  await mcPick(p, 'gear');
+  /* #161: no picking: the paste on All chats opens the group the capture names */
   const post = (k, count) => ({
     pid: String(2000000000000000 + k),
     who: 'Ana Alvarez',
@@ -18960,6 +18967,10 @@ async function groupsImport() {
   });
   const cap1 = gcap(G, [post(0, 2), post(1, 0)], { [post(0).pid]: [cmt(0, 1, 'Ben Brooks'), cmt(0, 0, 'Sam')] });
   const li = await mcPaste(p, cap1, 'gear');
+  ok(
+    (await mcText(p, '#h1')).startsWith('Gear Swap'),
+    'G1 (#161): a group capture pasted on All chats opens that group (' + (await mcText(p, '#h1')) + ')',
+  );
   const p0 = await get(p, 'gear_posts/p' + post(0).pid);
   const p1 = await get(p, 'gear_posts/p' + post(1).pid);
   const c0 = await get(p, 'gear_comments/p' + post(0).pid);

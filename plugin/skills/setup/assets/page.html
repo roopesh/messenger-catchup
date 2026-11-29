@@ -3311,7 +3311,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "9.4";
+  const PAGE_VERSION = "9.5";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -14378,6 +14378,25 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     R.plan = plan;
     return done(msgPart, { ok: true });
   }
+  function captureTarget(raw) {
+    let cap;
+    try {
+      cap = JSON.parse(raw);
+    } catch (e) {
+      return null;
+    }
+    if (!isObj(cap)) return null;
+    const ok = c => isLive(c) || c.state === "pending";
+    if (cap.kind === "mc-capture" && cap.thread)
+      return S.chats.find(c => ok(c) && !isGroup(c) && threadOf(c) === String(cap.thread)) || null;
+    if (cap.kind === "mc-gcapture" && cap.group != null)
+      return (
+        S.chats.find(
+          c => ok(c) && isGroup(c) && (c.group === String(cap.group) || (c.slug || "") === String(cap.group)),
+        ) || null
+      );
+    return null;
+  }
   async function importCapture(raw, opts) {
     const note = $("#imp-note");
     const btn = $("#imp-go");
@@ -14398,6 +14417,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       busyNote(pasted);
       return null;
     }
+    /* #161: a capture goes to the chat or group it names, so a run pastes it anywhere on the page: open that one first
+       (the import reads its documents fresh). One that names none, or a chat not on the page, imports as before. */
+    const to = captureTarget(raw);
+    if (to && to.key !== CUR.key) openChat(to.key);
     S.importing = true;
     btn.disabled = true;
     let R;
