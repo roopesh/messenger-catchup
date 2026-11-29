@@ -2,6 +2,19 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.75.0] - 2026-11-29
+**A backfill runs only for photos still owed, starting at the oldest one** (#165, filed by run 732 itself). MINOR (what `scan-args` prints, and a page change). Page 9.6; helper unchanged (5.0).
+
+### Fixed
+- **Seen on the owner's page (runs 731-732, Nov 29):** `meta/chat.photosOwed` still named photos the page had given up (the main chat's #18150, "Messenger didn't give it in 3 refreshes"; on the added chat, one more than 300 messages old and one it couldn't store), so `scan-args` started a backfill 170-300 messages back only to skip them. Each such scan cost 5-10 minutes a chat, and on the busy added chat it was the long scan that stalled. The page corrected `photosOwed` at the next import, one run late.
+- **`catchup.py scan-args`** starts a backfill at the oldest slot the photo blocks still owe (`null`) at or after `max(fromI, lastI − 300, 3)`, read from the blocks it already loads for the skip list. With none owed there it prints the normal scan and `no BACKFILL: photosOwed says #a-#b, but the photo blocks owe nothing from #S on …`.
+- **The page's skipped-backfill check (#153)** starts from the same slot, read from the blocks before the import, so a backfill that starts at the photo still owed isn't reported as skipped. A capture that starts after it still is.
+- `references/photos.md` › Backfill and `references/database.md` (`backfillSkipped`) describe the new start.
+
+### Tests
+- `test_catchup` `TestScanArgs`: a given-up photo in `photosOwed` gives the normal scan and the `no BACKFILL` line; with one given up and one still owed, the backfill starts at the one still owed and skips nothing behind it. The test of the earliest start now has owed slots in its block.
+- Page P17f: with a given-up photo still in `photosOwed`, a backfill from the photo still owed records no `backfillSkipped` and corrects `photosOwed`; a later capture that starts after it records one. It fails on page 9.5.
+
 ## [1.74.0] - 2026-11-29
 **A backfill that fails falls back to a normal scan in the same run, so a busy chat isn't skipped** (#162, filed by run 730 itself). MINOR (SKILL.md step 3). Page and helper unchanged (9.5, 5.0).
 

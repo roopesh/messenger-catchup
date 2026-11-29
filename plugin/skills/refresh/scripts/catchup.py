@@ -31,7 +31,8 @@
                                      takes from the database (#144); RUNDIR holds meta/chat, HELPER is the helper's version
                                      (data-mc-helper; "none" when injected). stops and base: the newest stored ids and
                                      lastI, or with meta/chat.photosOwed set and reachable and helper 4.8 or later (#146)
-                                     the backfill's (from S = max(fromI, lastI - 300, 3): the ids of #S-3..#S-1 and S-1),
+                                     the backfill's (from S, the oldest slot the photos blocks still owe at or after
+                                     max(fromI, lastI - 300, 3), #165: the ids of #S-3..#S-1 and S-1; none owed, no backfill),
                                      with old (lastI - S + 1, the stored messages the window starts with) and skip, the
                                      photo slots the page holds from S on (it names the photos blocks to get into RUNDIR
                                      first, and says BACKFILL on a second line). rxBack (B69: stored messages to read
@@ -1959,8 +1960,10 @@ def _older(v, than):  # version strings, number by number ("4.10" isn't used: mi
 def scan_args(work, run, helper, no_backfill=False):
     """`catchup.py scan-args`: every argument step 3's `full` takes from the database (#144). RUNDIR holds meta/chat
     (and, when photos are owed, the photos blocks this names). Normal: stops = the newest stored ids, base = lastI.
-    meta/chat.photosOwed set and reachable (S = max(fromI, lastI - BACKFILL_BEHIND, 3) <= toI): the backfill, from S,
-    stops = the ids of #S-3..#S-1 from WORK, and skip = the slots the page holds stored or gave up from S on. Plus
+    meta/chat.photosOwed set and reachable (max(fromI, lastI - BACKFILL_BEHIND, 3) <= toI): the backfill, from S = the
+    oldest slot the photos blocks still owe (null) from there on (#165: photosOwed can still count photos the page gave
+    up, and a backfill only to skip them cost 5-10 minutes a chat; none owed, the normal scan), stops = the ids of
+    #S-3..#S-1 from WORK, and skip = the slots the page holds stored or gave up from S on. Plus
     recheck's reactions arguments. A scheduled run that worked these out by hand skipped the backfill. HELPER: the
     helper's version, "none" when injected (the bundled one); one older than BACKFILL_HELPER scans as usual.
     --no-backfill (#162): the normal scan even with photos owed, for the scan again after a backfill's scan or verify
@@ -1973,10 +1976,8 @@ def scan_args(work, run, helper, no_backfill=False):
     s = max(owed.get("fromI", 0), last - BACKFILL_BEHIND, 3) if owed.get("n") else None
     reach = s is not None and s <= owed.get("toI", -1)
     late = reach and helper != "none" and _older(helper, BACKFILL_HELPER)
+    left = None
     if reach and not late and not no_backfill:
-        by = {m["i"]: m for m in _load(work + "/all.json")}
-        miss = [i for i in range(s - 3, s) if not (by.get(i) or {}).get("m")]
-        assert not miss, "WORK doesn't hold #%d-#%d with their ids: bootstrap WORK first" % (s - 3, s - 1)
         need = ["b%d" % b for b in range(s // 500 * 500, last + 1, 500)]  # the blocks covering #S to lastI
         pdir = _in(run, "photos")
         gone = [b for b in need if not os.path.exists(os.path.join(pdir, b + ".json"))]
@@ -1987,6 +1988,7 @@ def scan_args(work, run, helper, no_backfill=False):
             run,
         )
         skip = {}
+        left = []  # #165: the slots still owed (null) from S on; given-up and stored ones only fill the skip list
         for b in need:
             blk = _load(os.path.join(pdir, b + ".json"))
             for i, slots in (blk.get("byK") or {}).items():
@@ -1998,6 +2000,7 @@ def scan_args(work, run, helper, no_backfill=False):
                 ]
                 if held:
                     skip[i] = held
+                left += [int(i) for v in slots.values() if v is None]
         idx = os.path.join(pdir, "index.json")
         if os.path.exists(idx):  # pages from before photos/b<start>: no ids, slots by number
             old = _load(idx)
@@ -2006,19 +2009,28 @@ def scan_args(work, run, helper, no_backfill=False):
                     held = [int(k) for k, v in slots.items() if v is not None]
                     if held:
                         skip[i] = sorted(held)
+                    left += [int(i) for v in slots.values() if v is None]
             for i, slots in (old.get("byI") or {}).items():
                 if int(i) >= s and i not in skip:
                     held = [k for k, v in enumerate(slots) if v is not None]
                     if held:
                         skip[i] = held
+                    left += [int(i) for v in slots if v is None]
+        left.sort()
+    if left:
+        s = left[0]  # #165: from the oldest photo still owed, not photosOwed's fromI (which can count given-up ones)
+        by = {m["i"]: m for m in _load(work + "/all.json")}
+        miss = [i for i in range(s - 3, s) if not (by.get(i) or {}).get("m")]
+        assert not miss, "WORK doesn't hold #%d-#%d with their ids: bootstrap WORK first" % (s - 3, s - 1)
         out = {"stops": [by[i]["m"] for i in range(s - 1, s - 4, -1)], "base": s - 1, "old": last - s + 1}
+        skip = {i: v for i, v in skip.items() if int(i) >= s}
         if skip:
             out["skip"] = skip
         note = "BACKFILL from #%d: %d photo(s) owed, #%d-#%d (references/photos.md › Backfill)" % (
             s,
-            owed["n"],
-            owed["fromI"],
-            owed["toI"],
+            len(left),
+            s,
+            left[-1],
         )
     else:
         assert meta.get("anchorMids"), "meta/chat has no anchorMids: a first capture is setup's, not a refresh's"
@@ -2039,6 +2051,11 @@ def scan_args(work, run, helper, no_backfill=False):
                     owed["fromI"],
                     owed["toI"],
                 )
+            )
+        elif left is not None:
+            note = (
+                "no BACKFILL: photosOwed says #%d-#%d, but the photo blocks owe nothing from #%d on (given up or stored,"
+                " #165); the page corrects photosOwed at this import" % (owed["fromI"], owed["toI"], s)
             )
         elif s is not None:
             note = "owed photos on #%d-#%d can't be reached: the page gives them up at this import" % (
