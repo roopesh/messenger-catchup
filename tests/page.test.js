@@ -137,9 +137,10 @@ function runtime(seed) {
       const c = p.split('/')[0];
       (subs.get('c:' + c) || []).forEach(cb => cb(collSnap(c, opts.snapPage)));
     }, 0);
-  /* fails: [{p, op, after?}]: the next matching write throws "unavailable" (after: let that many through first) */
-  const failIf = (p, op) => {
-    const k = fails.findIndex(f => f.p === p && f.op === op);
+  /* fails: [{p, op, after?, has?}]: the next matching write throws "unavailable" (after: let that many through first;
+     has: only a write that sets that field) */
+  const failIf = (p, op, o) => {
+    const k = fails.findIndex(f => f.p === p && f.op === op && (!f.has || (o && f.has in o)));
     if (k >= 0 && fails[k].after > 0) fails[k].after--;
     else if (k >= 0) {
       fails.splice(k, 1);
@@ -164,7 +165,7 @@ function runtime(seed) {
         notify(p);
       },
       update: async o => {
-        failIf(p, 'update');
+        failIf(p, 'update', o);
         if (!store.has(p)) throw Object.assign(new Error('missing ' + p), { code: 'invalid_argument' });
         tooBig(p, merge(store.get(p), o));
         store.set(p, merge(store.get(p), o));
@@ -7173,6 +7174,107 @@ async function photos2() {
       (await get(p, 'meta/chat')).photosOwed === null &&
       gone,
     'P17b: the import that does the backfill stores the photo, clears backfillSkipped and the notice (' +
+      (r && r.msg) +
+      ')',
+  );
+  await p.close();
+  // P17c (#153 follow-up): one owed photo given up and one still owed: photosOwed and backfillSkipped name the one left
+  p = await openR2();
+  await paste(p, JSON.stringify(cap(range(0, 220))));
+  await p.evaluate(() => {
+    __rt.write('photos/b0', { start: 0, byK: { 10: { 0: null }, 200: { 0: null } }, gifs: [] });
+    __rt.batch([
+      {
+        op: 'update',
+        p: 'meta/chat',
+        v: { photosOwed: { n: 2, fromI: 10, toI: 200, at: 'x' } },
+        if_version: __rt.version('meta/chat'),
+      },
+    ]);
+  });
+  r = await paste(p, JSON.stringify(cap(range(221, 320))));
+  const ow17c = (await get(p, 'meta/chat')).photosOwed;
+  const sk17c = (await get(p, 'meta/chat')).backfillSkipped;
+  ok(
+    r &&
+      r.state === 'done' &&
+      JSON.stringify(r.gaveUp) === '[{"i":10,"k":0,"e":"gave-up"}]' &&
+      ow17c &&
+      ow17c.n === 1 &&
+      ow17c.fromI === 200 &&
+      sk17c &&
+      sk17c.n === 1 &&
+      sk17c.fromI === 200 &&
+      sk17c.left === 180,
+    'P17c: with one owed photo given up, photosOwed and backfillSkipped name the one left (' +
+      JSON.stringify(ow17c) +
+      ' ' +
+      JSON.stringify(sk17c) +
+      ' | ' +
+      (r && r.msg) +
+      ')',
+  );
+  await p.close();
+  // P17d: the same with the new photo in another block (as on the owner's added chat: owed in b2000, new in b2500)
+  p = await openR2();
+  await paste(p, JSON.stringify(cap(range(0, 520))));
+  await p.evaluate(() => {
+    __rt.write('photos/b0', { start: 0, byK: { 300: { 0: null }, 480: { 0: null } }, gifs: [] });
+    __rt.batch([
+      {
+        op: 'update',
+        p: 'meta/chat',
+        v: { photosOwed: { n: 2, fromI: 300, toI: 480, at: 'x' } },
+        if_version: __rt.version('meta/chat'),
+      },
+    ]);
+  });
+  r = await paste(p, JSON.stringify(cap(range(521, 640), { photos: [PH(620)] })));
+  const ow17d = (await get(p, 'meta/chat')).photosOwed;
+  ok(
+    r && r.state === 'done' && ow17d && ow17d.n === 1 && ow17d.fromI === 480 && r.stored.length === 1,
+    'P17d: given up in one block, a photo stored in the next: photosOwed names the one left (' +
+      JSON.stringify(ow17d) +
+      ' | ' +
+      (r && r.msg) +
+      ')',
+  );
+  await p.close();
+  // P17e: when the photosOwed write after a give-up fails, the skipped-backfill record still names what's owed, and
+  // repairs photosOwed
+  p = await openR2();
+  await paste(p, JSON.stringify(cap(range(0, 220))));
+  await p.evaluate(() => {
+    __rt.write('photos/b0', { start: 0, byK: { 10: { 0: null }, 200: { 0: null } }, gifs: [] });
+    __rt.batch([
+      {
+        op: 'update',
+        p: 'meta/chat',
+        v: { photosOwed: { n: 2, fromI: 10, toI: 200, at: 'x' } },
+        if_version: __rt.version('meta/chat'),
+      },
+    ]);
+    __rt.fails.push({ p: 'meta/chat', op: 'update', has: 'photosOwed' });
+  });
+  r = await paste(p, JSON.stringify(cap(range(221, 320))));
+  const ow17e = (await get(p, 'meta/chat')).photosOwed;
+  const sk17e = (await get(p, 'meta/chat')).backfillSkipped;
+  ok(
+    r &&
+      r.state === 'done' &&
+      sk17e &&
+      sk17e.n === 1 &&
+      sk17e.fromI === 200 &&
+      sk17e.left === 180 &&
+      ow17e &&
+      ow17e.n === 1 &&
+      ow17e.fromI === 200 &&
+      !/after about 0 more/.test(r.msg),
+    'P17e: a failed photosOwed write after a give-up: backfillSkipped names the photo left and photosOwed is repaired (' +
+      JSON.stringify(ow17e) +
+      ' ' +
+      JSON.stringify(sk17e) +
+      ' | ' +
       (r && r.msg) +
       ')',
   );
