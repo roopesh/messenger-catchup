@@ -18661,6 +18661,98 @@ async function multiChatAll() {
   ok(p.errors.length === 0, 'F1 All chats with no summary: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* F47: each chat's four switches for All chats (meta/chat.chats[key]: rollup, inAsk, inStats, inSummary) */
+async function multiChatParts() {
+  const p = await mcOpen(xsSeed());
+  await p.evaluate(pl => (window.__toolPlan = pl), XA_PLAN);
+  const setFlags = flags =>
+    p.evaluate(f => {
+      const m = __rt.get('meta/chat');
+      const chats = Object.assign({}, m.chats);
+      for (const [k, v] of Object.entries(f)) chats[k] = Object.assign({}, chats[k], v);
+      __rt.write('meta/chat', Object.assign({}, m, { chats }));
+    }, flags);
+  // book out of Stats/By day, the summary and the totals; cam out of Ask
+  await setFlags({ book: { inStats: false, inSummary: false, rollup: false }, cam: { inAsk: false } });
+  await until(p, () =>
+    /not counted in All/.test(document.querySelector('#v-all .chatcard[data-chat="book"]').textContent),
+  );
+  const all = await p.evaluate(() => ({
+    stale: [...document.querySelectorAll('#v-all .xsum .xsum-stale')].map(x => x.dataset.chat),
+    cards: [...document.querySelectorAll('#v-all .chatcard')].map(c => c.dataset.chat),
+    book: document.querySelector('#v-all .chatcard[data-chat="book"] .chatnums').textContent,
+  }));
+  ok(
+    all.stale.length === 0 &&
+      JSON.stringify(all.cards) === '["trail","cam","book"]' &&
+      /\(not counted in All\)$/.test(all.book),
+    "F47: a chat out of the summary isn't named as not refreshed in it; every card still shows; one out of the totals says (not counted in All) " +
+      JSON.stringify(all),
+  );
+  await xsTab(p, 'stats');
+  await until(p, () => document.querySelectorAll('#v-stats table.xcmp tbody tr').length === 3);
+  await p.click('#v-stats [data-tf="all"]');
+  await p.waitForTimeout(60);
+  const rs = await xsRows(p);
+  ok(
+    rs.map(r => r[0] + ':' + r[1]).join(',') === 'trail:12,cam:8,all:20',
+    'F47: All chats › Stats leaves out a chat switched out of Stats and By day, and its All row sums the rest ' +
+      JSON.stringify(rs),
+  );
+  await xsTab(p, 'days');
+  await until(p, () => document.querySelector('#days-list .day, #days-list .empty'), null, 5000);
+  const dayChats = await p.$$eval('#days-list [data-chat]', xs => [...new Set(xs.map(x => x.dataset.chat))]);
+  ok(
+    !dayChats.includes('book') && dayChats.includes('cam'),
+    'F47: All chats › By day leaves it out too ' + JSON.stringify(dayChats),
+  );
+  const r = await xask(p, 'Anyone have a tripod?');
+  ok(
+    r.calls.length >= 1 &&
+      /\n {2}- trail: Trail Crew, 12 messages/.test(r.prompt) &&
+      /\n {2}- book: Book Club, 6 messages/.test(r.prompt) &&
+      !/- cam: Camera Club/.test(r.prompt),
+    "F47: a question on All's Ask leaves out a chat switched out of Ask, and keeps one that's only out of Stats",
+  );
+  // Mark all caught up skips a chat out of the totals
+  await xsTab(p, 'summary');
+  await p.click('#caught-all');
+  await until(p, () => /All caught up/.test(document.getElementById('caught-all-st').textContent));
+  const cu = await p.evaluate(() => ({
+    trail: __rt.get('meta/chat').caughtUpAt,
+    cam: (__rt.get('meta/chat-cam') || {}).caughtUpAt,
+    book: (__rt.get('meta/chat-book') || {}).caughtUpAt,
+  }));
+  ok(
+    !!cu.trail && !!cu.cam && !cu.book,
+    'F47: Mark all caught up leaves out a chat out of the totals ' + JSON.stringify(cu),
+  );
+  // the switches on a chat's Settings screen: each one field, a chip naming what it's out of
+  await mcSet(p, 'book');
+  await until(p, () => document.getElementById('allparts-book'));
+  const boxes = await p.$$eval('#allparts-book input[type="checkbox"]', xs => xs.map(x => x.id + ':' + x.checked));
+  ok(
+    JSON.stringify(boxes) === '["rollup-book:false","ask-book:true","stats-book:false","sum-book:false"]' &&
+      /not in All's totals, Stats, summary/.test(await mcText(p, '#set-row-book')),
+    "F47: a chat's screen has On All chats with its four switches as stored, and its row's chip names what it's out of " +
+      JSON.stringify(boxes),
+  );
+  for (const [id, want] of [
+    ['#stats-book', '{"book":{"inStats":true}}'],
+    ['#ask-book', '{"book":{"inAsk":false}}'],
+  ]) {
+    const w0 = await mcNWrites(p);
+    await p.click(id);
+    await until(p, n => __rt.writes.length > n, w0);
+    const wr = await p.evaluate(n => __rt.writes.slice(n), w0);
+    ok(
+      wr.length === 1 && JSON.stringify(wr[0].v.chats) === want,
+      'F47: ' + id + ' writes only its field ' + JSON.stringify(wr.map(x => x.v)),
+    );
+  }
+  ok(p.errors.length === 0, 'F47: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 async function groupsAdd() {
   let p = await mcOpen();
   await mcSet(p, 'addg');
@@ -18716,7 +18808,7 @@ async function groupsAdd() {
   );
   ok(
     (await mcText(p, '#set-row-gear')) ===
-      'GearGear SwapGroup · with Book Club · waiting for its first refreshonly minenot in All' &&
+      "GearGear SwapGroup · with Book Club · waiting for its first refreshonly minenot in All's totals" &&
       (await mcText(p, '#set-body .set-sec')) === 'Chats and groups',
     "F43: the new group's row: Group, the chat it goes with, its status, and chips for Read only mine and Show in All off (" +
       (await mcText(p, '#set-row-gear')) +
@@ -18744,7 +18836,17 @@ async function groupsAdd() {
   ok(
     (await p.$eval('#with-gear', x => x.value)) === 'book' &&
       JSON.stringify(gLabels) ===
-        JSON.stringify(['Tag', 'Goes with a chat', 'Read', 'Queued comments', 'Scheduled refresh', 'Show in All']) &&
+        JSON.stringify([
+          'Tag',
+          'Goes with a chat',
+          'Read',
+          'Queued comments',
+          'Scheduled refresh',
+          'In the totals',
+          'In Ask',
+          'In Stats and By day',
+          'In the summary across chats',
+        ]) &&
       (await p.inputValue('#read-gear')) === 'mine' &&
       !(await p.isChecked('#rollup-gear')) &&
       !(await p.$('#photos-gear')) &&
@@ -20935,7 +21037,7 @@ async function settingsF43() {
       JSON.stringify(R.book[2]) === JSON.stringify(['every 4 hours']) &&
       JSON.stringify(R.chess[2]) === JSON.stringify(['paused!']) &&
       R.gear[1] === 'Group · with Book Club · not refreshed yet' &&
-      JSON.stringify(R.gear[2]) === JSON.stringify(['only mine', 'not in All']) &&
+      JSON.stringify(R.gear[2]) === JSON.stringify(['only mine', "not in All's totals"]) &&
       R.order[1] === 'Trail Crew stays first' &&
       R.add[1] === 'Paste a Messenger link' &&
       R.addg[1] === 'Paste a Facebook group link',
@@ -21163,6 +21265,7 @@ const SECTIONS = {
   multiChatAsk,
   multiChatB56,
   multiChatAll,
+  multiChatParts,
   robustness,
   pipeline,
   variants,

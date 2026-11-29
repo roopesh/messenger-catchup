@@ -2,6 +2,20 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.72.0] - 2026-11-29
+**Choose where each chat and group shows on All chats** (F47, #149; the owner's decision, Nov 29: option C, with a fourth switch for the summary across chats). MINOR (page settings, a refresh rule). Page 9.3; helper unchanged (4.9).
+
+### Added
+- **Settings › a chat's or group's screen › On All chats:** In the totals (its Needs you count in All's, and Mark all caught up includes it), In Ask (questions on All's Ask read it), In Stats and By day, In the summary across chats. Each writes one field in its `meta/chat.chats` entry (`rollup`, `inAsk`, `inStats`, `inSummary`), on unless `false`. Its card shows on All chats either way. A group's Show in All was its totals switch and stays so; Add a group calls it In All's totals.
+- All chats follows them: the totals and Mark all caught up skip a chat out of the totals (its card says "(not counted in All)", now for chats too); Ask's prompt and its "not searched" note cover only chats in Ask; Stats and By day only chats in them (the page loads the chats either needs once); the summary block doesn't name a chat out of the summary as not refreshed.
+- The row in Settings has a chip naming what it's out of ("not in All's totals, Stats, summary"; "not in All" for all four).
+- **`catchup.py allchats`:** a chat or group with `inSummary: false` isn't in the summary's `chats`, can't be cited (it says which), and its new messages alone don't make a summary. `references/chats.md` says to leave it out of the draft; `references/database.md` and `references/groups.md` describe the fields.
+
+### Tests
+- Page `multiChatParts` (new): with one chat out of Stats, the summary and the totals and another out of Ask: every card shows, the totals chat says "(not counted in All)", Stats and By day leave it out (All row sums the rest), Ask's prompt leaves out the other, Mark all caught up skips the first; the chat's screen shows the four switches as stored, its chip names what it's out of, and each switch writes one field. Page `groupsAdd`: a group's screen lists the four switches instead of Show in All, and its chip reads "not in All's totals".
+- `test_catchup` `TestAllChatsSummary`: a chat with `inSummary: false` is left out of `chats`, refused as a citation, and alone doesn't make a summary; other switches don't touch it.
+- **On claude.ai** (my scratch bench, page 9.3): see the PR.
+
 ## [1.71.1] - 2026-11-29
 **The skipped-backfill notice counts only photos still owed** (#156). PATCH. Page 9.2; helper unchanged (4.9).
 
