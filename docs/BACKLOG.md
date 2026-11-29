@@ -12,6 +12,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B81 | P2 | bug | A reply run stops with "several Chrome browsers connected: choose one" instead of picking a Chrome as `references/helper.md` › Which Chrome says (#137) |
+| B84 | P2 | bug | A photo backfill in an added chat stopped at a false "top of the chat" after 62 s, before reaching its start messages 256 back (#148) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
@@ -24,7 +25,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F25 | P2 | feature | Facebook groups on the page: stage G1 (read groups) shipped in v1.47.0–v1.48.0, G2 (find: Ask, Stats, By day, linked stats with a chat, Probably links) in v1.61.0–v1.63.0 and G3a (text comments and replies from the page) in v1.66.0; next G3b (photos in comments) |
 | F30 | P2 | feature | Send queued replies without a full refresh: part 1 ("send replies", replies first) in v1.27.0; option C step 1 (the `reply-check` skill) in v1.34.0; measured (0.2% of a 5-hour session per check); scheduling it ("schedule reply checks") in v1.37.0; left: arm it on the owner's account (every 10 minutes, 5 AM–10 PM) and check it, then make the interval and hours changeable in the page |
 | F45 | P2 | feature | When a run hits an error it can't resolve, file a detailed, redacted issue on this repo (#140) |
-| F46 | P3 | feature | Make a scheduled run's 15-minute limit (`RUN_MINUTES`) a setting (#136) |
+| F47 | P3 | feature | Choose which chats and groups roll up into All chats; only groups have Show in All, and it only affects the totals (#149) |
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
@@ -33,6 +34,12 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Seen (Nov 27, 02:34Z and 05:34Z, the owner's page):** a "send replies" run set `refresh/status` to `{state:"error", step:"replies", message:"several Chrome browsers connected: choose one"}` and stopped. Two Chromes were connected, and their display names swap between connections (B55). The queued replies, auto-approved, went out only with the next hourly refresh, up to 30 minutes late.
 - **Not a plain fix:** `references/helper.md` › Which Chrome stops on purpose. **Verified:** Claude in Chrome's `list_connected_browsers` says that with several browsers and none selected, Claude asks the user and must "Never pick one yourself".
 - **Options (owner's call, on the board):** A (recommended): the owner names the Chrome for scheduled runs once in Settings (stored by `deviceId`), and unattended runs `select_browser` it, stopping with a note naming it when it isn't connected. B: keep one Chrome connected, with a clearer note. C: keep stopping, but show why under Your replies.
+
+### B84 · P2 · A backfill stopped at a false "top of the chat" (#148)
+- **Seen (run 721, Nov 28 8 PM, helper 4.8):** in an added chat, `scan-args` started a backfill at #2329 (stops #2326–#2328, 256 back). The scan returned after 62 s: "None of the stored anchor messages was found while scrolling back (reached the top of the chat)", `top:true`, `nudges:1`. The same run's backfill in the main chat (~260 back) worked, and so did the normal scan right after.
+- **Checked (read-only, Nov 28):** the three stops' ids are stored and well formed (`mid.$…`, Sat Nov 28 8:05–9:12 AM), and the chat's history reaches back to #0 (Nov 21). So the ids aren't the problem: Messenger stopped loading older messages, and the scan took a quiet pause (12 s, a nudge, 12 s more) for the top.
+- **Unknown:** how far back the scan got. Its error result doesn't say how many messages loaded or the oldest one's time. The next scheduled run retries the backfill; its result says whether this happens again.
+- **To do:** the error result gives `loaded` and the oldest loaded message's time, so a false top can be told from a missing id; then, depending on what the retry shows, more patience at the top for a scan whose stops are older than what has loaded.
 
 ### B66 · P3 · A refresh note about a hidden box on All chats
 - **Seen (Nov 26, B56's scratch check on claude.ai):** under All chats, `renderRefresh` still ends the note with "The choice above only filters what's shown; it doesn't fetch anything.", but the Show messages box is hidden there (`body.allchats` hides the window, marker and strip). To do: leave that sentence out under All chats, or hide the note's second half there, with a page test.
@@ -99,10 +106,10 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 - **Verified:** prefilled links take `title`, `body` and `template`; `labels` needs permission to add labels, or the link 404s; an over-long URL returns 414 (docs.github.com › "Creating an issue from a URL query"). GitHub's own MCP server has an issue-write tool (github/github-mcp-server); claude.ai has no built-in GitHub connector that creates issues (anthropics/claude-ai-mcp#98 asks for one). `gh issue create` works from the owner's scheduled runs (#136, #137).
 - **Options:** A (recommended): automatic where `gh` or a connector can file, redaction gate and dedupe first; other users asked once; else a prefilled link. B: always draft it and ask in chat before filing. C: never file, only give the prefilled link.
 
-### F46 · P3 · A scheduled run's time limit as a setting (#136)
-- **Seen (Nov 27, run 704):** a scheduled chain run read two chats, then reached `RUN_MINUTES = 15` in `catchup.py run-plan --scheduled`. Two chats and the group were held over to `refresh/skipped` (`why:"time"`). The run worked around it with a patched copy of `catchup.py`, which no run should need.
-- **To do:** `run-plan` reads the limit from `meta/chat.schedule.runMinutes` (default 15), kept at most `every` minus 15 so a run ends before the next one fires (R18). Settings › Schedule gets the choice, and `references/chats.md` stops calling it fixed.
-- **Options:** A: a setting on the page (15, 30, 45 minutes, capped by the interval). B: no setting; derive it from the interval (`every` minus 15). C: keep 15 and refresh held-over chats first next run (already the case).
+### F47 · P3 · Choose which chats and groups roll up into All chats (#149)
+- **Asked (the owner, Nov 28):** a way to choose which chats roll up into All chats and which it leaves out.
+- **Today (page 8.7):** a group's Show in All (`rollup`) keeps its Needs you items out of All's totals (`inRollup`); its card still shows, marked "(not counted in All)". Chats have no such setting: All's cards use `isShown` (not hidden or deleted), and its totals, Ask (`xAskChats`), Stats and By day (`xChats` plus groups) and Mark all caught up use `isLive` (active or paused). The summary across chats (`catchup.py allchats`) covers every chat in the run. Remove › keep hidden is the only way out of All, and it also stops refreshing.
+- **Options:** A: totals only (Show in All for chats too, as groups have it). B: all of All (off also leaves out the card, Ask, Stats, By day, Mark all caught up and the summary across chats; the chat keeps refreshing and its own view is unchanged). C: per part (separate choices for the totals, Ask and Stats/By day).
 
 ### F33 · P3 · Windowed loading of day summaries for very long histories
 - **Today (v1.32.0):** the page listens to the whole `daySummaries` collection, as it does its other collections, and By day, Ask, Views and the `day_summaries` tool use the summaries in memory. The owner's page has about 55 days, roughly 0.5 MB. F29 built a window (the newest days live, older ones read on demand) and dropped it after three reviews kept finding faults in it; this item is that work, done in small pieces when it's needed.

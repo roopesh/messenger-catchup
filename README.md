@@ -27,7 +27,7 @@ You can ask in plain words; each also runs as a slash command.
 | Skill | Ask | What it does |
 |---|---|---|
 | `setup` (`/messenger-catchup:setup`) | "set up messenger catch-up" | Checks the requirements, creates the page, asks a few questions, loads the first history, sets up the schedule. Also changes or stops the schedule, and schedules reply checks |
-| `refresh` (`/messenger-catchup:refresh`) | "refresh my catch-up" (scheduled runs too) | Posts approved queued replies first, then reads every chat and group on the page, stores what's new, threads and summarizes it, and reports. A scheduled run stops after 15 minutes and skips chats that aren't due; one you ask for refreshes everything |
+| `refresh` (`/messenger-catchup:refresh`) | "refresh my catch-up" (scheduled runs too) | Posts approved queued replies first, then reads every chat and group on the page, stores what's new, threads and summarizes it, and reports. A scheduled run stops after 15 minutes (30 or 45 if you choose, in Settings) and skips chats that aren't due; one you ask for refreshes everything |
 | `replies` (`/messenger-catchup:replies`) | "send replies" | Posts the approved replies, reactions and group comments you queued, then stops: no refresh, so it's quick and cheap |
 | `reply-check` (`/messenger-catchup:reply-check`) | "check replies" | A cheap check: one read of the page's settings plus one per active chat, handing over to `replies` only when a reply waits. Say **"schedule reply checks"** to have it run by itself every hour (the shortest interval Claude's schedulers allow), as a recurring task tied to your computer; "stop reply checks" ends it. For a reply right away, say **"send replies"** |
 
