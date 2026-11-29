@@ -2,6 +2,16 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.71.1] - 2026-11-29
+**The skipped-backfill notice counts only photos still owed** (#156). PATCH. Page 9.2; helper unchanged (4.9).
+
+### Fixed
+- **Seen on the owner's added chat (page 9.1):** an import gave up the older of 2 owed photos, but `meta/chat.photosOwed` kept both, and the new notice said "2 owed photos … given up after about 0 more messages". The photo block was right. `writeOwed` swallows a failed write on purpose, and the notice then read the stale count.
+- `storePhotos` now keeps what's owed, worked out from the photo blocks, and the skipped-backfill step reports that and writes `photosOwed` again alongside `backfillSkipped` when the stored one differs, so a failed write is repaired by the next. `references/database.md` says so.
+
+### Tests
+- Page `photos2`: P17c (one owed photo given up, one left: both records name the one left, `left` 180), P17d (the same with the new photo in another block), and P17e (the `photosOwed` write after the give-up fails: before the fix this reproduced the owner's "2 owed … after about 0 more messages"; now the record names the one left and `photosOwed` is repaired). The stand-in runtime's injected failures can now target a write that sets a given field (`has`).
+
 ## [1.71.0] - 2026-11-29
 **The page warns when a refresh skipped a photo backfill that was due** (#153). MINOR (a page notice, a skill rule). Page 9.1; helper unchanged (4.9).
 

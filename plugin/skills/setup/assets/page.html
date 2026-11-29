@@ -3297,7 +3297,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "9.1";
+  const PAGE_VERSION = "9.2";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -12568,6 +12568,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       await writeOwed();
     }
     remerge();
+    /* what's owed now, from the blocks: noteBackfill reports it and repairs photosOwed when writeOwed's write failed */
+    if (!P.lab) R.owedNow = owedSummary(owedOf(M));
     R.owed = P.lab
       ? []
       : L.photos
@@ -12602,7 +12604,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   async function noteBackfill(R, P, was) {
     const from = backfillDue(was, P.oldLastI, P.firstI);
-    const ow = P.meta.photosOwed;
+    const now = R.owedNow;
+    delete R.owedNow;
+    const ow = now !== undefined ? now : P.meta.photosOwed;
+    const key = x => (x && x.n ? [x.n, x.fromI, x.toI].join() : "");
+    const fix = now !== undefined && key(now) !== key(P.meta.photosOwed);
     const skip =
       from != null && ow && ow.n
         ? {
@@ -12629,10 +12635,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         plural(skip.left, "more message") +
         ".";
     }
-    if (!skip && !P.meta.backfillSkipped) return;
+    if (!skip && !P.meta.backfillSkipped && !fix) return;
+    const up = { backfillSkipped: skip };
+    if (fix) up.photosOwed = now;
     try {
-      await S.db.doc("meta/chat").update({ backfillSkipped: skip });
+      await S.db.doc("meta/chat").update(up);
       P.meta.backfillSkipped = skip;
+      if (fix) P.meta.photosOwed = now;
     } catch (e) {}
   }
   function photoNote(R, P, { stop, at, code }) {
@@ -14388,6 +14397,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         if (!end || end.stop !== "lease") await recordUsage(R, P);
         if (end) R.msg += photoNote(R, P, end);
         if (!end || end.stop !== "lease") await noteBackfill(R, P, was);
+        delete R.owedNow;
         const n = usageNote(R.usage);
         if (n && !(end && end.stop === "quota")) R.msg += " " + n;
       }
