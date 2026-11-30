@@ -37,9 +37,10 @@
                                      photo slots the page holds from S on (it names the photos blocks to get into RUNDIR
                                      first, and says BACKFILL on a second line). rxBack (B69: stored messages to read
                                      reactions on again: from lastI back to the catch-up marker, else to where the last
-                                     refresh's messages start, else none), rxIds (Messenger ids of the open questions
-                                     and Needs you messages of the last 3 days, newest first, at most 20, never the
-                                     user's own) and rxSum (meta/chat.rxSum, passed through).
+                                     refresh's messages start, else none), rxIds (Messenger ids: first the messages of
+                                     the user's reactions Claude couldn't confirm, meta/chat.rxWant (#168), then the
+                                     open questions and Needs you messages of the last 3 days, newest first, at most
+                                     20 in all, never the user's own) and rxSum (meta/chat.rxSum, passed through).
   catchup.py restore-summary WORK RUNDIR BACKUPDIR [DECISIONS] [--dry-run] [--backup=NAME]
                                      Put back what sessions before v1.17 dropped from the summary, from the copy they saved
                                      in the page's `backups` collection (BACKUPDIR = out_dir with backups/*.json; its parts,
@@ -1917,12 +1918,14 @@ RX_DAYS = 3  # B69: rxIds reach back this many days before the newest stored mes
 RX_IDS = 20  # ... at most this many, newest first
 
 
-def recheck(work, last, caught, frm, rxsum):
+def recheck(work, last, caught, frm, rxsum, want=None):
     """The reactions arguments scan-args adds to the helper's `full` (B69). rxBack: how many stored
     messages to read again, from #last back to the catch-up marker (caught = meta/chat.caughtUpI), or without one to
-    where the last refresh's messages start (frm = meta/chat.lastFromI), else none. rxIds: the Messenger ids of the
-    open questions and Needs you messages (mentions) from the last RX_DAYS days, newest first, at most RX_IDS, none of
-    them the user's own. rxSum: the page's digest of the last reactions it stored (meta/chat.rxSum), passed through."""
+    where the last refresh's messages start (frm = meta/chat.lastFromI), else none. rxIds: first the messages of the
+    user's reactions Claude couldn't confirm (want = meta/chat.rxWant, which the page keeps, #168), then the Messenger
+    ids of the open questions and Needs you messages (mentions) from the last RX_DAYS days, newest first, at most
+    RX_IDS in all, none of them the user's own. rxSum: the page's digest of the last reactions it stored
+    (meta/chat.rxSum), passed through."""
     al = _load(work + "/all.json")
     s = _load(work + "/base/summary.json")
     if caught is not None and caught >= 0:
@@ -1942,7 +1945,9 @@ def recheck(work, last, caught, frm, rxsum):
         {i for i in asks if i in by and by[i].get("m") and by[i].get("f") != "You" and (by[i].get("d") or "") >= since},
         reverse=True,
     )[:RX_IDS]
-    out = {"rxBack": max(0, back), "rxIds": [by[i]["m"] for i in pick]}
+    ids = [m for m in want or [] if isinstance(m, str) and m]
+    ids = list(dict.fromkeys(ids + [by[i]["m"] for i in pick]))[:RX_IDS]
+    out = {"rxBack": max(0, back), "rxIds": ids}
     if rxsum:
         out["rxSum"] = rxsum
     return out
@@ -2062,7 +2067,7 @@ def scan_args(work, run, helper, no_backfill=False):
                 owed["fromI"],
                 owed["toI"],
             )
-    out.update(recheck(work, last, meta.get("caughtUpI"), meta.get("lastFromI"), meta.get("rxSum")))
+    out.update(recheck(work, last, meta.get("caughtUpI"), meta.get("lastFromI"), meta.get("rxSum"), meta.get("rxWant")))
     print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
     if note:
         print(note)

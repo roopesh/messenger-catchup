@@ -1121,6 +1121,14 @@ class TestLateReactions(unittest.TestCase):
         w(os.path.join(self.e.work, "all.json"), al)
         self.assertEqual(self.recheck(10, None, None, None)["rxIds"], ["mid.8"])
 
+    def test_168_reactions_not_confirmed_go_first(self):
+        # meta/chat.rxWant: the messages of reactions the page still holds unconfirmed, read again before the questions
+        out = self.recheck(10, None, None, None, ["mid.2", "mid.8", "", 5])
+        self.assertEqual(out["rxIds"], ["mid.2", "mid.8", "mid.1"], "first, once each; junk ignored")
+        many = ["mid.w%d" % k for k in range(25)]
+        self.assertEqual(self.recheck(10, None, None, None, many)["rxIds"], many[: catchup.RX_IDS])
+        self.assertEqual(self.recheck(10, None, None, None, None)["rxIds"], ["mid.8", "mid.1"])
+
 
 class TestScanArgs(unittest.TestCase):
     """#144: scan-args prints every argument step 3's `full` takes, the photo backfill's included, so a run can't skip
@@ -1161,6 +1169,10 @@ class TestScanArgs(unittest.TestCase):
             },
         )
         self.assertEqual(rest, [])
+
+    def test_168_reactions_not_confirmed_are_read_again(self):
+        self.meta["rxWant"] = ["mid.3"]
+        self.assertEqual(self.scan()[0]["rxIds"], ["mid.3", "mid.8", "mid.1"])
 
     def test_owed_photos_start_the_backfill_with_a_skip_list(self):
         self.meta["photosOwed"] = {"n": 2, "fromI": 6, "toI": 9, "at": "x"}
