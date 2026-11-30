@@ -11,6 +11,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
+| B93 | P2 | bug | A conversation that picks up from the message just before it starts mid-thought: no link, so the page shows no context line (#174) |
 | B91 | P2 | bug | `selfcheck` reports "Messenger changed" when every reply on screen is a reply to a photo or GIF (#171) |
 | B90 | P2 | bug | `meta/chat.photosOwed` is written one import late, so the next run skips a backfill it owes (#169) |
 | B81 | P2 | bug | A reply run stops with "several Chrome browsers connected: choose one" instead of picking a Chrome as `references/helper.md` › Which Chrome says (#137) |
@@ -28,6 +29,15 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
+
+### B93 · P2 · A conversation that picks up from the message just before it starts mid-thought (#174)
+- **Seen (Nov 30, the owner's main chat, run 747):** a conversation opens on a message that answers the one sent a minute before, which threading put in another conversation. The owner commented that it references something that isn't shown.
+- **Cause:** the opening message (#18781) isn't a Messenger reply and has no threading link. The build started the conversation there without a `links` entry to #18780. B40's context line (`page.html` › `convOfMsg`, `runAround`) quotes an earlier message only when the opening message links into another conversation. Both messages are stored.
+- **Options:**
+  - **A (recommended):** the build warns when a new conversation's first message has no link and the message just before it (within a few minutes) is in another conversation. The run sets `links` (`[prev, "i"]`) or confirms it's a new topic, and B40 shows the earlier message. No page change. **Verified:** `catchup.py` accepts `links` relinks (`RELINK`) and already warns on cross-conversation links (`_cross_warn`).
+  - **B:** the page shows the message just before as a faint context line when a conversation's first message has no link and that message is close in time. It covers past conversations too, but it adds noise above real new topics. **Verified:** `page.html` B40 draws context only from a link today.
+  - **A+B.**
+- **Next:** the owner picks an option.
 
 ### B91 · P2 · `selfcheck` stops a run when every reply on screen is a photo or GIF reply (#171)
 - **Seen (run 744, Nov 30):** `selfcheck` returned `ok:false, missing:["\"Original message:\" quotes"]` twice. The 12 messages on screen held 3 replies, all replies to photos or GIFs, which have no text quote. By `references/troubleshooting.md` that stops a run as "Messenger changed". The run scrolled up 10 ticks and `selfcheck` passed (5 replies on screen), so it went on, but a run that followed the rule exactly would have stopped. Filed by the run.
