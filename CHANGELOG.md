@@ -3,7 +3,7 @@
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
 ## [1.76.0] - 2026-11-30
-**A reaction Claude couldn't confirm settles by itself at the next refresh, and isn't left on the page's list** (#168, the owner's report). MINOR (page change, SKILL.md step 8, what `scan-args` prints). Page 9.7; helper unchanged (5.0).
+**A reaction Claude couldn't confirm settles by itself at the next refresh, and isn't left on the page's list** (B89 #168, the owner's report). MINOR (page change, SKILL.md step 8, what `scan-args` prints). Page 9.7; helper unchanged (5.0).
 
 ### Fixed
 - **Seen on the owner's page (Nov 28-30):** two reactions sat under Summary › Your replies and reactions as "NOT CONFIRMED · Clicked, but Messenger didn't show it", with nothing ever settling them. One had most likely landed (the message showed 3 ❤️); the other hadn't (no reactions on the message). The owner: "tired of seeing this message".
@@ -11,6 +11,7 @@ One entry per release. Every merged PR is a release: it bumps `VERSION` and adds
 - **`catchup.py scan-args`** puts `meta/chat.rxWant` first in `rxIds`, so the helper finds those messages by id and reads who reacted.
 - **The list** (Summary › Your replies and reactions) shows a reaction only while it's queued. A reaction that is sending, not confirmed or failed isn't listed. Step 8's report names a reaction that didn't go through (`references/outbox.md` › Reactions).
 - `references/outbox.md`, `references/reactions.md` and `references/database.md` (`rxWant`, the settle) describe it; README and STATUS too.
+- Filed B90 (#169) on the backlog: `photosOwed` written one import late, so a run skipped the backfill of the GIF on the owner's #18616.
 
 ### Tests
 - Page: `unconfirmedReacts`. Before the import, the list shows a reply not confirmed and a queued reaction, but no unconfirmed reaction. The import settles a ❤️ that's there (with a text-style ❤), a 💯 on a message with no reactions, and a removal now gone. One not read, and one read without who reacted, stay and go in `rxWant`, newest first. The next read settles those too, someone else's 👍 doesn't count as yours, and `rxWant` clears.
