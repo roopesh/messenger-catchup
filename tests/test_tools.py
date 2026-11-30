@@ -629,6 +629,7 @@ class TestPhotos(unittest.TestCase):
 
     def test_every_state_and_stop_the_page_writes_has_a_rule(self):
         imp = self.page[self.page.index("async function planPhotos(") : self.page.index("/* Status line: refreshes")]
+        imp = "\n".join(x for x in imp.splitlines() if 'doc("outbox/"' not in x)  # #168's settle writes outbox rows
         states = set(re.findall(r'R\.state = (?:[\w.]+ \? )?"(\w+)"(?: : "(\w+)")?', imp))
         states = {s for pair in states for s in pair if s} | set(re.findall(r'state: "(\w+)"', imp))
         self.assertEqual(states, {"uploading", "done", "partial", "refused", "failed"})
@@ -2350,11 +2351,12 @@ class TestOutboxStates(unittest.TestCase):
     ALL_STATES = ("queued", "sending", "sent", "failed", "unconfirmed", "cancelled", "dismissed")
 
     def page_writes(self):
-        """The page's six outbox writes: Queue reply, a group's Queue comment (G3a) and React (set), Cancel, Dismiss and
-        the react picker's cancel of a queued reaction (update)."""
+        """The page's eight outbox writes: Queue reply, a group's Queue comment (G3a) and React (set), Cancel, Dismiss,
+        the react picker's cancel of a queued reaction, and #168's settle of a reaction not confirmed, sent or failed
+        (update)."""
         page = in_skill("assets", "page.html")
         writes = re.findall(r'doc\("outbox/"\s*\+\s*[\w.]+\)\s*\.(set|update)\(\s*(\{[^{}]*\})\s*\)', page)
-        self.assertEqual(len(writes), 6, "expected exactly 6 outbox writes in page.html; the regex or the page changed")
+        self.assertEqual(len(writes), 8, "expected exactly 8 outbox writes in page.html; the regex or the page changed")
         return writes
 
     def outbox_line(self):
@@ -2366,7 +2368,7 @@ class TestOutboxStates(unittest.TestCase):
         writes, line = self.page_writes(), self.outbox_line()
         fields = {k for _, lit in writes for k in re.findall(OBJ_KEYS, lit)}
         states = {s for _, lit in writes for s in re.findall(r'state:\s*"(\w+)"', lit)}
-        self.assertEqual(states, {"queued", "cancelled", "dismissed"})
+        self.assertEqual(states, {"queued", "cancelled", "dismissed", "sent", "failed"})
         self.assertTrue({"i", "mid", "to", "snip", "text", "queuedAt", "cancelledAt", "dismissedAt"} <= fields, fields)
         out = in_skill("references", "outbox.md")
         states |= {st for st in self.ALL_STATES if "`%s`" % st in out or 'state:"%s"' % st in out}

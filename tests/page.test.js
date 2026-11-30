@@ -19340,6 +19340,123 @@ async function lateReactions() {
   ok(p.errors.length === 0, 'B69: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* #168: a reaction Claude clicked but couldn't confirm isn't listed (the owner's pick); the next import whose recheck
+   read its message settles it (yours with that emoji there: sent; not there: failed, a removal the other way round), and
+   meta/chat.rxWant names the ones it didn't read, for scan-args to ask the helper for */
+async function unconfirmedReacts() {
+  const p = await open(SEED());
+  let r = await paste(p, JSON.stringify(cap(range(0, 49))));
+  ok(r && r.state === 'done', '#168: the first capture imports ' + JSON.stringify(r && r.msg));
+  const row = (i, emoji, state, at, extra) =>
+    Object.assign(
+      { kind: 'react', i, mid: 'mid.' + i, emoji, state, queuedAt: '2026-11-28T10:0' + at + ':00Z' },
+      extra,
+    );
+  const rows = {
+    r1: row(10, '❤️', 'unconfirmed', 5),
+    r2: row(20, '💯', 'unconfirmed', 4),
+    r3: row(30, '👍', 'unconfirmed', 3, { remove: true }),
+    r4: row(40, '🔥', 'unconfirmed', 1),
+    r5: row(41, '👍', 'unconfirmed', 2),
+    r6: { i: 12, mid: 'mid.12', to: 'Ana', text: 'on my way', state: 'unconfirmed', queuedAt: '2026-11-28T10:06:00Z' },
+    r7: row(44, '😂', 'queued', 7),
+  };
+  await p.evaluate(R => Object.entries(R).forEach(([id, o]) => __rt.write('outbox/' + id, o)), rows);
+  await p.waitForTimeout(300);
+  const listed = () =>
+    p.evaluate(() => [...document.querySelectorAll('#ob-slot .item.ob')].map(n => n.textContent.slice(0, 40)));
+  const l0 = await listed();
+  ok(
+    l0.length === 2 && l0.some(t => t.includes('😂')) && !l0.some(t => /❤️|💯|🔥/.test(t)),
+    '#168: the list shows a reply not confirmed and a reaction queued, no reaction that isn’t queued (' +
+      JSON.stringify(l0) +
+      ')',
+  );
+  const rx = [
+    {
+      m: 'mid.10',
+      x: '3 ❤️',
+      xw: [
+        ['Ana Alvarez', '❤️'],
+        ['You', '❤'],
+      ],
+    },
+    { m: 'mid.20' },
+    { m: 'mid.30', x: '1 😂', xw: [['Ben Brooks', '😂']] },
+    { m: 'mid.41', x: '2 👍' },
+  ];
+  r = await paste(p, JSON.stringify(Object.assign(cap(range(50, 52)), { rx })));
+  const st = {};
+  for (const id of Object.keys(rows)) st[id] = await get(p, 'outbox/' + id);
+  const mt = await get(p, 'meta/chat');
+  ok(
+    r &&
+      r.state === 'done' &&
+      r.msg.includes(
+        "Your reactions Claude couldn't confirm: 2 went through (❤️ on #10, removing 👍 on #30); 1 didn't (💯 on #20).",
+      ) &&
+      JSON.stringify(r.reacts) ===
+        JSON.stringify({
+          sent: [
+            { i: 10, emoji: '❤️', remove: false },
+            { i: 30, emoji: '👍', remove: true },
+          ],
+          failed: [{ i: 20, emoji: '💯', remove: false }],
+        }),
+    '#168: the import says which went through and which didn’t (' + JSON.stringify(r && [r.msg, r.reacts]) + ')',
+  );
+  ok(
+    st.r1.state === 'sent' &&
+      st.r1.settledBy === 'recheck' &&
+      st.r3.state === 'sent' &&
+      st.r2.state === 'failed' &&
+      /didn't go through/.test(st.r2.error) &&
+      st.r4.state === 'unconfirmed' &&
+      st.r5.state === 'unconfirmed' &&
+      st.r6.state === 'unconfirmed' &&
+      st.r7.state === 'queued',
+    '#168: yours there (a skin or text variant matches), sent; none on the message, failed; a removal now gone, sent; one not read, or read without who reacted, stays; a reply and a queued reaction untouched (' +
+      JSON.stringify(Object.fromEntries(Object.entries(st).map(([k, v]) => [k, v.state]))) +
+      ')',
+  );
+  ok(
+    JSON.stringify(mt.rxWant) === JSON.stringify(['mid.41', 'mid.40']),
+    '#168: meta/chat.rxWant names the ones still not confirmed, newest first (' + JSON.stringify(mt.rxWant) + ')',
+  );
+  const l1 = await listed();
+  ok(l1.length === 2, '#168: a failed reaction isn’t listed either (' + JSON.stringify(l1) + ')');
+  r = await paste(
+    p,
+    JSON.stringify(
+      Object.assign(cap([], { base: 52 }), {
+        rx: [
+          { m: 'mid.40', x: '1 🔥', xw: [['You', '🔥']] },
+          {
+            m: 'mid.41',
+            x: '2 👍',
+            xw: [
+              ['Cy Chen', '👍'],
+              ['Dee Diaz', '👍'],
+            ],
+          },
+        ],
+      }),
+    ),
+  );
+  const m2 = await get(p, 'meta/chat');
+  ok(
+    r &&
+      r.msg.includes("Your reactions Claude couldn't confirm: 1 went through (🔥 on #40); 1 didn't (👍 on #41).") &&
+      (await get(p, 'outbox/r4')).state === 'sent' &&
+      (await get(p, 'outbox/r5')).state === 'failed' &&
+      m2.rxWant == null,
+    '#168: the next read settles the rest, someone else’s 👍 isn’t yours, and rxWant clears (' +
+      JSON.stringify(r && [r.msg, m2.rxWant]) +
+      ')',
+  );
+  ok(p.errors.length === 0, '#168: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 /* B69: a mention you answered with your own yes or no reaction leaves Needs you, its counts and the picker's: from who
    reacted (xw, also read later), a reaction sent from this page, or the build's `answered` on the mention. A laugh,
    someone else's 👍 or a count alone (x) don't. needsIn decides, for every place that counts. An open question to you
@@ -21302,6 +21419,7 @@ const SECTIONS = {
   groupsLinked,
   reactions,
   lateReactions,
+  unconfirmedReacts,
   settledMentions,
   groupsAdd,
   groupsImport,

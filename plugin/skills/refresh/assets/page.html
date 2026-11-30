@@ -3311,7 +3311,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "9.6";
+  const PAGE_VERSION = "9.7";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -5278,8 +5278,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   function renderOutbox(v) {
     /* queued, failed, still sending, or not confirmed: shown until resolved; a sent reply leaves the list (B58: it shows in
-       Messages as your own message) */
-    const items = (S.outbox || []).filter(o => /^(queued|failed|sending|unconfirmed)$/.test(o.state));
+       Messages as your own message). #168 (the owner's pick): a reaction shows only while queued; one sending, not
+       confirmed or failed isn't listed (the next refresh settles one not confirmed, and Claude's report says when one
+       didn't go through) */
+    const items = (S.outbox || []).filter(
+      o => /^(queued|failed|sending|unconfirmed)$/.test(o.state) && (o.kind !== "react" || o.state === "queued"),
+    );
     if (!items.length) return;
     items.sort((a, b) => (b.queuedAt || "").localeCompare(a.queuedAt || ""));
     const q = items.filter(o => o.state === "queued").length;
@@ -14050,6 +14054,58 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     }
     return { changed: changed.sort((a, b) => a - b), chunks: chunks.sort() };
   }
+  /* #168: a reaction Claude clicked but couldn't confirm (outbox state "unconfirmed") is settled by what the recheck read
+     on its message: yours with that emoji there, sent; who reacted read without it, or no reactions at all, it didn't
+     go through (a removal the other way round). One the recheck didn't read stays unconfirmed, and meta/chat.rxWant
+     names its message so the next scan-args asks the helper for it. Returns the import message's sentence. */
+  const RX_WANT = 10;
+  const bareEmoji = e => String(e || "").replace(/[︎️\u{1F3FB}-\u{1F3FF}]/gu, "");
+  async function settleReacts(cap, meta, R) {
+    if (cap.lab) return "";
+    const rows = Object.entries(collDocs(await S.db.collection("outbox").limit(1000).get()))
+      .map(([id, o]) => Object.assign({ id }, o))
+      .filter(o => o.kind === "react" && o.state === "unconfirmed" && typeof o.mid === "string" && o.mid)
+      .sort((a, b) => (b.queuedAt || "").localeCompare(a.queuedAt || ""));
+    const rx = new Map();
+    (Array.isArray(cap.rx) ? cap.rx : []).forEach(e => e && typeof e.m === "string" && rx.set(e.m, e));
+    const at = new Date().toISOString();
+    const sent = [],
+      failed = [],
+      want = [];
+    for (const o of rows) {
+      const e = rx.get(o.mid);
+      const none = e && !e.x;
+      if (!e || (!none && !(e.xw != null && xwOk(e.xw)))) {
+        want.push(o.mid);
+        continue;
+      }
+      const mine = !none && e.xw.some(w => w[0] === "You" && bareEmoji(w[1]) === bareEmoji(o.emoji));
+      const it = { i: o.i, emoji: o.emoji, remove: !!o.remove };
+      if (mine !== !!o.remove) {
+        await S.db.doc("outbox/" + o.id).update({ state: "sent", sentAt: at, settledBy: "recheck" });
+        sent.push(it);
+      } else {
+        const error = o.remove
+          ? "Still on the message in Messenger at the next refresh: it wasn't removed"
+          : "Not on the message in Messenger at the next refresh: it didn't go through";
+        await S.db.doc("outbox/" + o.id).update({ state: "failed", failedAt: at, error, settledBy: "recheck" });
+        failed.push(it);
+      }
+    }
+    const next = want.slice(0, RX_WANT);
+    if (JSON.stringify((meta || {}).rxWant || []) !== JSON.stringify(next))
+      await S.db.doc("meta/chat").update({ rxWant: next.length ? next : null });
+    if (!sent.length && !failed.length) return "";
+    R.reacts = { sent, failed };
+    const one = x => (x.remove ? "removing " : "") + x.emoji + " on #" + x.i;
+    return (
+      " Your reactions Claude couldn't confirm:" +
+      (sent.length ? " " + sent.length + " went through (" + sent.map(one).join(", ") + ")" : "") +
+      (sent.length && failed.length ? ";" : "") +
+      (failed.length ? " " + failed.length + " didn't (" + failed.map(one).join(", ") + ")" : "") +
+      "."
+    );
+  }
   async function importCore(raw, opts) {
     const src = (opts && opts.src) || "button";
     const R = { src, ok: false };
@@ -14368,6 +14424,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           ")."
         : " Reactions on " + rxIn.length + " stored messages: no changes.";
     }
+    msgPart += await settleReacts(cap, meta, R);
     if (typeof cap.rxsum === "string" && /^\d{1,4}:[0-9a-f]{16}$/.test(cap.rxsum) && Array.isArray(cap.rx))
       await S.db.doc("meta/chat").update({ rxSum: cap.rxsum });
     R.fresh = fresh.length;
