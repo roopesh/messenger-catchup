@@ -2,6 +2,14 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.75.1] - 2026-11-30
+**Cheaper runs (F48, #160) finished, and #165 confirmed on the owner's page.** PATCH (backlog and docs only). Page and helper unchanged (9.6, 5.0).
+
+### Done
+- **F48 (#160), the owner's ask (Nov 29): fewer turns per run by moving mechanics from prose into code.** Shipped as: build checks that list every problem in one pass (v1.73.0), pastes with no chat picking or screenshots and fewer helper polls (#161, v1.73.0), a failed backfill falling back in the same run (`scan-args --no-backfill`, #162, v1.74.0), and no backfill when only given-up photos are owed (#165, v1.75.0). Measured on the owner's scheduled runs (5 chats and a group): run 729 took 184 turns in 34 minutes; on 1.74.0-1.75.0, run 733 took 153 turns in 16 minutes, run 734 13 minutes, run 736 131 turns in 14 minutes.
+- **Dropped from F48's plan: a step-by-step driver (`catchup.py next`).** Run 736's log shows what is left: per chat, the helper polls around Messenger's reload (a JavaScript call can't outlive the reload), the paste, one turn of parallel reads, writing the summaries (judgment) and one batch of writes, and the run already makes the independent calls of each step together. A driver would print those same calls, so it would save reasoning but not turns. The run logs show turns and minutes, not tokens.
+- **#165 confirmed live (run 736, Nov 30):** with page 9.6 and plugin 1.75.0, `scan-args` printed `no BACKFILL` for both chats that had only given-up photos owed, neither import recorded a skipped backfill, and both `photosOwed` are now empty. The L1 check is removed.
+
 ## [1.75.0] - 2026-11-29
 **A backfill runs only for photos still owed, starting at the oldest one** (#165, filed by run 732 itself). MINOR (what `scan-args` prints, and a page change). Page 9.6; helper unchanged (5.0).
 
