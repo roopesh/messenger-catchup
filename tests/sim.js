@@ -1055,6 +1055,27 @@ sim('H10: GIFs stored with Tampermonkey’s download; each one not stored listed
       /108/.test(fails(sk.cap)),
     'H10: GIF slots in the skip list are neither fetched nor listed as failed (' + fails(sk.cap) + ')',
   );
+  // #172: a GIF picked from Messenger's GIF search has its title as alt text and a GIPHY image beside it: stored
+  await ctx.route('https://static.xx.fbcdn.net/**', r =>
+    r.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="216" height="108"><rect width="216" height="108"/></svg>',
+    }),
+  );
+  const gs = await capture({ gifsearch: '114' });
+  const g120 = gs.cap.photos.filter(ph => ph.i === 114);
+  ok(
+    gs.res &&
+      gs.res.stage === 'captured' &&
+      (gs.cap.gifs || []).includes(114) &&
+      g120.length === 1 &&
+      g120[0].k === 0 &&
+      g120[0].type === 'image/webp' &&
+      !/114/.test(fails(gs.cap)),
+    '#172: a GIF picked from search (title as alt, GIPHY image beside it) is stored in slot 0, not "no-url" (' +
+      JSON.stringify([g120.map(x => [x.i, x.k, x.type]), fails(gs.cap), gs.cap.gifs]) +
+      ')',
+  );
   await ctx.close();
 });
 sim('H7, H8: photos sharing an id, placeholder boxes', { s: 28 }, async b => {
