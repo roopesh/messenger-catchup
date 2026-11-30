@@ -11,6 +11,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
+| B91 | P2 | bug | `selfcheck` reports "Messenger changed" when every reply on screen is a reply to a photo or GIF (#171) |
 | B90 | P2 | bug | `meta/chat.photosOwed` is written one import late, so the next run skips a backfill it owes (#169) |
 | B81 | P2 | bug | A reply run stops with "several Chrome browsers connected: choose one" instead of picking a Chrome as `references/helper.md` › Which Chrome says (#137) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
@@ -28,6 +29,14 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 ## Bugs
 
+### B91 · P2 · `selfcheck` stops a run when every reply on screen is a photo or GIF reply (#171)
+- **Seen (run 744, Nov 30):** `selfcheck` returned `ok:false, missing:["\"Original message:\" quotes"]` twice. The 12 messages on screen held 3 replies, all replies to photos or GIFs, which have no text quote. By `references/troubleshooting.md` that stops a run as "Messenger changed". The run scrolled up 10 ticks and `selfcheck` passed (5 replies on screen), so it went on, but a run that followed the rule exactly would have stopped. Filed by the run.
+- **Verified:** `helper.user.js` `selfcheck`: `if (replyLinks && !texts.some(t => t.includes('Original message:'))) missing.push('"Original message:" quotes')`. Any reply link with no quote anywhere on screen counts as missing.
+- **Options:**
+  - **A (recommended):** with replies but no quote on screen, `selfcheck` scrolls up a screen and checks again (up to 2 screens) before reporting the quote missing.
+  - **B:** report the missing quote only when at least 3 replies on screen have a text quote area. That's hard to tell without the marker itself.
+  - **C:** make the missing quote a `warn` that never stops a run. The scan's own `replyWarn` still flags reworded markers.
+
 ### B90 · P2 · `photosOwed` written one import late, so a run skips the backfill it owes (#169)
 - **Seen (Nov 30, the owner's main chat):** the GIF on #18616 shows "not stored yet". Run 742 (13:00Z, catching up after runs 737-741 never reached Chrome) imported it with its slot owed (`null`, never fetched). Run 743's `scan-args` printed a normal scan (`base` 18658, no `BACKFILL`), because `photosOwed` didn't name it yet. Run 743's own import then wrote `photosOwed` `{n:1, fromI:18616}` at 14:05:22Z. This is the second time: before #165, `photosOwed` also lagged one run behind give-ups. The owner asked "why?".
 - **Unknown:** which write dropped it. `storePhotos` › `writeOwed` and `noteBackfill` both write `photosOwed` and both swallow errors, a lease stop skips `noteBackfill`, and the scheduled session's own end-of-run script updates `meta/chat`. Run 742's import message is truncated in the log.
@@ -35,7 +44,8 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
   - **A (recommended):** `scan-args` stops gating the backfill on `photosOwed`. It gets the photos blocks covering `lastI − 300` to `lastI` every run (1-2 blocks), finds owed slots there itself, and keeps `photosOwed` only for the page's notices. **Verified:** `catchup.py scan_args` already reads the blocks for #165, but only once `photosOwed` names the range (the `need` list built from `photosOwed`'s start).
   - **B:** keep the gate, and record a failed or skipped `photosOwed` write in `lastImport` (`owedWrite`), so the next lag shows its cause. **Verified:** `page.html` `writeOwed` has `catch (e) {}` and noteBackfill's update is in the same kind of try.
   - **A+B:** A ends the delay, and B finds the cause.
-- **Next:** run 744 (Nov 30, 14:59Z) should backfill from #18616, since `photosOwed` now names it. Check that, then the owner picks.
+- **Run 744 (Nov 30, 15:00Z):** backfilled from #18616 as expected (206 messages). Its import then left the records owing #18616, #18777 and #18799 (both new GIFs). But `photosOwed` stayed `{n:1, fromI:18616}` (written 14:05Z), `lastImport.owed` and `retry` named only #18616, and #18777 and #18799 got no `tries`. So two owed slots exist that the import's own view at its end didn't count. Same symptom as run 742's #18616. The GIFs failed because of #172 (fixed in v1.76.1); the count is this item.
+- **Next:** the owner picks an option.
 
 ### B81 · P2 · A reply run stops when two Chromes are connected (#137)
 - **Seen (Nov 27, 02:34Z and 05:34Z, the owner's page):** a "send replies" run set `refresh/status` to `{state:"error", step:"replies", message:"several Chrome browsers connected: choose one"}` and stopped. Two Chromes were connected, and their display names swap between connections (B55). The queued replies, auto-approved, went out only with the next hourly refresh, up to 30 minutes late.

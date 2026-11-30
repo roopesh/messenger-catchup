@@ -2,6 +2,18 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.76.1] - 2026-11-30
+**GIFs picked from Messenger's GIF search are stored** (B92 #172, from the owner's question about #18616). PATCH (a helper fix). Helper 5.1; page 9.8 (it carries the helper).
+
+### Fixed
+- **Seen on the owner's main chat (Nov 29-30):** #18616, #18777 and #18799 showed "GIF (not stored yet)" while other GIFs from the same runs were stored. Checked on the live Messenger page by running the helper's own `photoInfo` on each message: all six were recognized as GIFs, but the three that failed had no address. Their image (an animated WebP on `cdn.fbsbx.com`, like the others) carries the GIF's title as its alt text instead of "GIF Image", next to a 216×108 GIPHY image: GIFs picked from Messenger's GIF search. The helper read a GIF's address only from `img[alt="GIF Image"]`, so every such GIF failed as `gif: no-url` and was given up after 3 runs as "Messenger didn't give it". This has been the case since GIFs were first stored (F39, Nov 26) and isn't from the recent run changes (the GIF code is unchanged since v1.66.1).
+- **Helper 5.1:** a GIF's address also comes from any `cdn.fbsbx.com` image in the message's media link, never from the GIPHY image beside it. GIFs already given up stay given up; #18616, #18777 and #18799 are still owed, so the next backfill fetches them.
+- `references/photos.md` › the `no-url` reason names the old cause.
+- Backlog: B90 (#169) gets run 744's evidence. After that import the photo records owed 3 slots (#18616, #18777, #18799), but `photosOwed` and `lastImport.owed` named only #18616, and #18777 and #18799 got no try counted. Filed B91 (#171, from run 744): `selfcheck` reports "Messenger changed" when every reply on screen is a reply to a photo or GIF.
+
+### Tests
+- Sim H10: a GIF picked from search (in a media link, its title as alt text, a 216×108 GIPHY image beside it, mock `gifsearch`) is stored in slot 0. It fails on helper 5.0 with `114:0:gif: no-url`, the owner's symptom.
+
 ## [1.76.0] - 2026-11-30
 **A reaction Claude couldn't confirm settles by itself at the next refresh, and isn't left on the page's list** (B89 #168, the owner's report). MINOR (page change, SKILL.md step 8, what `scan-args` prints). Page 9.7; helper unchanged (5.0).
 

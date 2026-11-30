@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.0
+// @version      5.1
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.0';
+  window.__mcHelper = '5.1';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.0');
+  root.setAttribute('data-mc-helper', '5.1');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -324,10 +324,13 @@
         srcs: [...new Set(big.map(i => i.currentSrc))],
         raw,
         gif: !!e.querySelector('img[alt="GIF Image"]') || (imgs.length > 0 && big.length === 0),
-        /* F39: the GIF's own image (Facebook serves an animated WebP from cdn.fbsbx.com) */
+        /* F39: the GIF's own image (Facebook serves an animated WebP from cdn.fbsbx.com). #172: one picked from
+           Messenger's GIF search has its title as alt text (and a GIPHY image on static.xx.fbcdn.net beside it), so
+           any cdn.fbsbx.com image in the message's media link counts too */
         gu: [
           ...new Set(
-            Array.from(e.querySelectorAll('img[alt="GIF Image"]'))
+            Array.from(e.querySelectorAll('img[alt="GIF Image"], a[href*="messenger_media"] img'))
+              .filter(i => i.alt === 'GIF Image' || /^https:\/\/cdn\.fbsbx\.com\//.test(i.currentSrc || ''))
               .map(i => i.currentSrc || i.getAttribute('src') || '')
               .filter(u => /^https:\/\//.test(u)),
           ),
@@ -3522,7 +3525,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.0' }),
+    ping: () => ({ v: '5.1' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

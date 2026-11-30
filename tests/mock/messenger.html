@@ -97,7 +97,7 @@
    "104-0,100-0" (those photos, message-photo, never load: their img has no src, as a lazy image off screen),
    mock_skeleton="104-0" (those photo links hold no img yet, only a placeholder box), mock_sharedaid (every photo of a
    message links to the same attachment id), mock_gif="105,110" (those messages are a GIF only: an img "GIF Image" from
-   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out). Messages sent from the composer stay after a reload, below the others, as
+   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out), mock_gifsearch="114" (a GIF picked from Messenger's GIF search, #172: in a media link, its title as alt text, with a 216x108 GIPHY image on static.xx.fbcdn.net). Messages sent from the composer stay after a reload, below the others, as
    in Messenger (mock_sentlog, written by the page). */
       const MODE = k => localStorage.getItem("mock_" + k);
       const lazy = (i, j) => (MODE("lazy") || "").split(",").includes(i + "-" + j);
@@ -180,6 +180,10 @@
         } else if (+MODE("photos") && i % +MODE("photos") === 0) o.photos = 1 + ((i / +MODE("photos")) % 3);
         if ((MODE("gif") || "").split(",").includes(String(i))) {
           o.gif = true;
+          o.b = "";
+        }
+        if ((MODE("gifsearch") || "").split(",").includes(String(i))) {
+          o.gifsearch = true;
           o.b = "";
         }
         if (i === 130 || i === 136) {
@@ -529,6 +533,20 @@
           if (!lazy(o.i, 0)) im.src = "https://cdn.fbsbx.com/v/t59/g" + o.i + ".webp";
           g.append(im);
           d.append(g);
+        }
+        /* #172: a GIF picked from Messenger's GIF search: in a media link, its title as alt text, and GIPHY's 216x108
+           image from static.xx.fbcdn.net beside it */
+        if (o.gifsearch) {
+          const a = document.createElement("a");
+          a.href = "https://www.facebook.com/messenger_media/?attachment_id=9300" + o.i;
+          const im = document.createElement("img");
+          im.alt = "Happy Dance GIF by Mock";
+          im.src = "https://cdn.fbsbx.com/v/t59/s" + o.i + ".webp";
+          const logo = document.createElement("img");
+          logo.alt = "";
+          logo.src = "https://static.xx.fbcdn.net/rsrc.php/giphy" + o.i + ".svg";
+          a.append(im, logo);
+          d.append(a);
         }
         /* mock_photos=N: 1-3 photos with a caption on every Nth message, each its own image (same bytes, own URL) */
         for (let j = 0; j < (o.photos || 0); j++) {
