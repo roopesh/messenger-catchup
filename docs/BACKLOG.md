@@ -11,6 +11,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
+| B94 | P1 | bug | A backfill pasted into a chat the page isn't showing is refused ("#N doesn't match the stored message"): the chat switch from #161 empties the page's messages before the check (#175) |
 | B93 | P2 | bug | A conversation that picks up from the message just before it starts mid-thought: no link, so the page shows no context line (#174) |
 | B91 | P2 | bug | `selfcheck` reports "Messenger changed" when every reply on screen is a reply to a photo or GIF (#171) |
 | B90 | P2 | bug | `meta/chat.photosOwed` is written one import late, so the next run skips a backfill it owes (#169) |
@@ -29,6 +30,16 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
+
+### B94 · P1 · A backfill into a chat the page isn't showing is refused (#175)
+- **Seen (Nov 30, runs 750 and 751, the owner's main chat):** the backfill for the owed GIF on #19034 captured fine (verify ok, gap 0), but the page refused it: "#19034 doesn't match the stored message. Nothing saved." The run's `--no-backfill` scan then imported. Same on the next run. The owed slot can't be retried, and each run pays for a long backfill scan. Filed by the run, which guessed the GIF fields. They aren't the cause.
+- **Cause:** since v1.73.0 (#161), `importCapture` opens the capture's chat (`openChat` › `loadChat` › `resetChat` empties `S.chunks`/`S.byI`) and runs `importCore` at once. `importCore`'s `stored(i)` check reads the newest chunk fresh but `S.byI` for older messages, which is still empty. A backfill capture starts at stored messages, so it's refused. A normal capture has none, so it passes. The page is left on the previous run's last chat or group, so the main chat's import always switches.
+- **Probe:** `tests/page.test.js` › multiChat with Camera Club split over two chunks: a #2–#8 capture pasted from Book Club is refused with "#2 doesn't match the stored message". The same kind of capture pasted once Camera Club had loaded imports.
+- **Options:**
+  - **A (recommended):** `importCore` reads the chunk documents covering the capture's stored messages fresh from the db (as it does for the newest chunk), not from `S.byI`. **Verified:** `page.html` `newestChunk` already reads `chunks` directly; `stored()` falls back to `S.byI`.
+  - **B:** `importCapture` waits for the switched chat's chunks snapshot before importing. **Verified:** `loadChat` › `resetChat` empties `S.byI` until `subscribeChat`'s `chunks` snapshot arrives.
+  - **A+B.**
+- **Next:** the owner picks an option.
 
 ### B93 · P2 · A conversation that picks up from the message just before it starts mid-thought (#174)
 - **Seen (Nov 30, the owner's main chat, run 747):** a conversation opens on a message that answers the one sent a minute before, which threading put in another conversation. The owner commented that it references something that isn't shown.
