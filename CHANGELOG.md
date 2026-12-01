@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.79.0] - 2026-11-30
+**A conversation that picks up from the message just before it no longer starts mid-thought** (B93 #174, the owner's comment on the main chat). MINOR (a new build warning the refresh acts on, and a page change). Page 10.2; helper unchanged (5.1).
+
+### Changed
+- **Seen on the owner's main chat (Nov 30, run 747):** a conversation opened on a message that answered the one sent a minute before, which threading had put in another conversation. The opening message wasn't a Messenger reply and had no link, so the page's context box (B40) showed nothing above it, and it read as a reference to something not shown.
+- **Now (the owner's pick: both A and B):**
+  - **A, the build:** `catchup.py build` prints `WARN #i opens c with no link, n min after #p in d | …` when a new conversation's first message has no link, isn't a Messenger reply whose parent wasn't found, and the chat's previous message came at most 5 minutes before it (`NEAR_MIN`) in another conversation. The line says what to do: link it (`"links" {"i": [p, "i"]}`, `"c"` for the same person), restore WORK and build again, so the page quotes #p above it; or leave it as a new topic (`"i": null` in `links` says so and keeps the line from printing). A crossing link on a conversation's first message (in a build or a `relink`) now ends "#i opens c, so the page quotes #p above it: keep it if c picks up from there", since the page does show it.
+  - **B, the page:** when a conversation's first message has no link and isn't a Messenger reply, and the chat's previous message came at most 5 minutes before it from another conversation, the context box shows that message as "Just before, in “…”", with Show #p →, fainter than a real link (dashed edge, muted text). Its message keeps Reply here and React (#176). It covers conversations built before A, in Messages › Threaded and on Summary cards.
+- `references/writing-the-build.md` has a new section, Across conversations, for both warnings. SKILL.md step 6 points there in place of its old sentence on crossing links (which said the page can't show them). `references/first-run.md`: on a first run, review these lines only for the newest ~150 messages, like GUESS lines.
+- README, STATUS, ARCHITECTURE (the context line) and DECISIONS (the owner's pick) say so. The backlog's B93 is closed; its live check on the owner's page moves to L1.
+
+### Tests
+- `test_catchup` `TestOpensMidThought` (8 cases): the warning at 2 and 5 minutes but not 6, from a message of this build or an earlier one; none with `"i": null`, inside a conversation, after a reply whose parent wasn't found, or on a later message of the conversation; a set link has the "opens …, so the page quotes" ending, in a build and in a `relink`. Five of them fail on v1.78.0's `catchup.py`.
+- Page `messagesView`: "Just before" shows over a conversation whose unlinked first message came 1 minute and 5 minutes after the previous message, and not at 6 minutes, not over the first conversation, and not in place of a linked or reply context line; it has Reply here and React, a dashed edge and muted text; its Show #5 opens #5 in its conversation. They fail on v1.78.0's page. The B40 check that conversations starting on their own get no context line now ignores the "Just before" box, and the layout comparison with the last release's page leaves out rows inside it, which that page doesn't draw.
+
 ## [1.78.0] - 2026-11-30
 **An owed photo is backfilled by the next run, whatever the owed count says** (B90 #169, from the owner's main chat). MINOR (the refresh's backfill and the page's import message change). Page 10.1; helper unchanged (5.1).
 

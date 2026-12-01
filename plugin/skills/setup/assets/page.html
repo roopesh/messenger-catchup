@@ -813,6 +813,13 @@
   .ctx > .msgs .msg {
     padding-inline: 0 4px;
   }
+  /* B93: the message just before an unlinked first message, a guess at context: fainter than a real link */
+  .ctx.near {
+    border-left: 2px dashed var(--line);
+  }
+  .ctx.near > .msgs {
+    color: var(--muted);
+  }
   .ctx .q {
     overflow-wrap: anywhere;
     white-space: pre-line;
@@ -3311,7 +3318,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.1";
+  const PAGE_VERSION = "10.2";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -5759,20 +5766,41 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     b.onclick = () => goMsg(p.i);
     return b;
   }
+  /* B93: the chat's message just before a conversation's first message, when that message has no link and came at
+     most NEAR_MS after it, from another conversation (or none): a conversation built before the build flagged these
+     can start mid-thought. Shown fainter than a real link, as "Just before". */
+  const NEAR_MS = 5 * 60e3;
+  function justBefore(mem) {
+    const m0 = S.byI.get(mem[0]);
+    const cv = convOfMsg(mem[0]);
+    const p = S.byI.get(mem[0] - 1);
+    if (!m0 || !p || !cv || mem.includes(p.i) || convOfMsg(p.i) === cv) return null;
+    if (Math.min(...(cv.members || [])) !== mem[0]) return null;
+    const gap = tsMs(m0) - tsMs(p);
+    return gap >= 0 && gap <= NEAR_MS ? p : null;
+  }
   function ctxLine(mem, convId) {
     const m0 = S.byI.get(mem[0]);
     const lk = ((S.threading || {}).links || {})[mem[0]];
     const linked = lk && lk[0] != null;
-    if (linked ? mem.includes(lk[0]) : !(m0 && m0.r && (m0.q || m0.pl || m0.pmid))) return null;
-    const p = linked ? S.byI.get(lk[0]) : null;
-    const box = el("div", "ctx");
+    const reply = !linked && m0 && m0.r && (m0.q || m0.pl || m0.pmid);
+    const near = !linked && !reply ? justBefore(mem) : null;
+    if (linked ? mem.includes(lk[0]) : !reply && !near) return null;
+    const p = linked ? S.byI.get(lk[0]) : near;
+    const box = el("div", near ? "ctx near" : "ctx");
     const lab = el("div", "lab");
     const verb = ({ c: "Continues", i: "Answers" }[linked && lk[1]] || "Replies to") + " ";
     box.append(lab);
     if (p) {
       const pc = convOfMsg(p.i);
       lab.append(
-        el("span", null, verb + (pc && pc.id !== convId ? "a message in “" + pc.title + "”" : "an earlier message")),
+        el(
+          "span",
+          null,
+          near
+            ? "Just before" + (pc ? ", in “" + pc.title + "”" : "")
+            : verb + (pc && pc.id !== convId ? "a message in “" + pc.title + "”" : "an earlier message"),
+        ),
       );
       const go = el("button", "link", "Show #" + p.i + " →");
       go.title = "Show #" + p.i + " in its conversation";
@@ -5783,7 +5811,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const row = (i, pos) => msgRow(S.byI.get(i), null, true, pos, { ctx: "ctx:" + (convId || mem[0]) });
       /* when it is itself a Messenger reply, the message it answers comes first, photos included: "What is it?" is
          read with the photo it asks about */
-      const gi = p.pi;
+      const gi = near ? null : p.pi;
       if (gi != null && S.byI.has(gi) && !run.includes(gi) && !mem.includes(gi)) {
         const up = el("div", "msgs");
         up.append(row(gi));

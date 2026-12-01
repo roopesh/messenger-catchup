@@ -45,6 +45,7 @@ Each entry has what was decided, why, and what was rejected.
 | Photo replies are clicked or verified (`rg`) | Quotes are empty, and a "latest photo" guess was wrong once | Guessing from the author's latest photo |
 | Non-replies are linked by Claude's judgment (`i` answers, `c` continues), and `catchup.py` flags GUESS lines for review | Every scorer tried scored worse than this on hand labels | Shipping the context linker or the continuation rule |
 | Fix "loose" messages through display (`convTree`) | The links were mostly right; the page hid them | More link heuristics |
+| A conversation that opens on an unlinked message within 5 minutes of the chat's previous message, in another conversation (v1.79.0, B93 #174, the owner's pick "both"): the build warns so the run links it or leaves it as a new topic, and the page shows that previous message faintly as "Just before" | The build fixes new conversations at the source; the page line also covers conversations built earlier, which a link fix can't reach without relinking each one | Only the build warning (old conversations stay mid-thought); only the page line (no real link, so Ask and the summary never learn of it) |
 | Big threads are split into focused sub-conversations. **Superseded in v1.53.0 (B64):** one conversation per item or topic, with sub-topics marked as `sections` inside it, since splitting put one item in two cards with overlapping times | Easier to scan | One card per long thread |
 
 ## Summary

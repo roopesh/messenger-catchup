@@ -684,6 +684,93 @@ class TestBugFixes(unittest.TestCase):
         self.assertRegex(catchup._ts(), r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d\d [AP]M$")
 
 
+class TestOpensMidThought(unittest.TestCase):
+    """B93 (#174): a new conversation whose first message has no link, minutes after the chat's previous message in
+    another conversation, gets a WARN saying how to link it or confirm a new topic."""
+
+    SPEC = {"newconvs": [{"id": "sale", "title": "Sale"}, {"id": "hike", "title": "Hike"}], "join": {}}
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.e = Env(self.t.name)
+        self.e.seed()
+        run = self.e.run([msg(0, "Ana", "Selling my stove, $30", mi=0)])
+        self.e.build(run, {"newconvs": [{"id": "stove", "title": "Stove"}], "join": {"stove": [0]}})
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def build(self, new, extra=None, join=None):
+        run = self.e.run(new)
+        spec = dict(copy.deepcopy(self.SPEC), join=join or {"sale": [1], "hike": [2]}, **(extra or {}))
+        spec["newconvs"] = [c for c in spec["newconvs"] if c["id"] in spec["join"]]
+        return self.e.build(run, spec)
+
+    def test_warns_when_the_previous_message_is_minutes_before(self):
+        out = self.build([msg(1, "Ben", "Is it the two-burner one?", mi=10), msg(2, "Ana", "yes, two burners", mi=12)])
+        self.assertIn(
+            "WARN #2 opens hike with no link, 2 min after #1 in sale | Ana: yes, two burners  <=  Ben: Is it the "
+            'two-burner one?. If it picks up from #1, set "links" {"2": [1, "i"]}',
+            out,
+        )
+        self.assertIn('A new topic: leave it ("2": null in links says so)', out)
+        self.assertNotIn("WARN #1", out)  # #0 is 10 minutes before #1
+        self.assertNotIn("2", r(os.path.join(self.e.work, "base", "threading.json"))["links"])
+
+    def test_five_minutes_is_near_six_is_not(self):
+        out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Cy", "b", mi=15)])
+        self.assertIn("WARN #2 opens hike with no link, 5 min after #1", out)
+        quiet(catchup.restore, self.e.work)
+        self.e.msgs = self.e.msgs[:1]
+        out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Cy", "b", mi=16)])
+        self.assertNotIn("opens hike", out)
+
+    def test_previous_message_from_an_earlier_build(self):
+        out = self.build([msg(1, "Ben", "How much for the stove?", mi=2)], join={"hike": [1]})
+        self.assertIn("WARN #1 opens hike with no link, 2 min after #0 in stove", out)
+
+    def test_null_link_confirms_a_new_topic(self):
+        out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": None}})
+        self.assertNotIn("opens hike", out)
+
+    def test_set_link_is_quoted_above(self):
+        out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": [1, "i"]}})
+        self.assertNotIn("with no link", out)
+        self.assertIn(
+            "WARN link 2 -> 1 crosses conversations (hike -> sale); the page shows 2 as a new thread. Join them, or set "
+            '"links"; #2 opens hike, so the page quotes #1 above it: keep it if hike picks up from there',
+            out,
+        )
+        self.assertEqual(r(os.path.join(self.e.work, "base", "threading.json"))["links"]["2"], [1, "i"])
+
+    def test_no_warning_inside_a_conversation_or_for_an_unfound_reply(self):
+        out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], join={"sale": [1, 2]})
+        self.assertNotIn("opens", out)
+        quiet(catchup.restore, self.e.work)
+        self.e.msgs = self.e.msgs[:1]
+        out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11, r="Zed", q="from before")])
+        self.assertIn("WARN reply parent not found 2", out)
+        self.assertNotIn("opens hike", out)
+
+    def test_a_later_message_of_the_conversation_is_not_flagged(self):
+        out = self.build(
+            [msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11), msg(3, "Cy", "c", mi=12)],
+            {"links": {"2": None, "3": None}},
+            join={"sale": [1, 3], "hike": [2]},
+        )
+        self.assertNotIn("opens", out)
+
+    def test_relink_of_a_first_message_says_the_page_quotes_it(self):
+        self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": None}})
+        run = self.e.run([msg(3, "Cy", "c", mi=40)])
+        self.e.listing(run)
+        p = os.path.join(self.t.name, "rl.json")
+        w(p, {"relink": {"2": [1, "i"]}})
+        out = quiet(catchup.relink, self.e.work, run, p)
+        self.assertIn("crosses conversations (hike -> sale)", out)
+        self.assertIn("#2 opens hike, so the page quotes #1 above it", out)
+
+
 class TestReviewFixes(unittest.TestCase):
     """B13, B18, B21 (v1.5.0), from the independent review of v1.4.1."""
 

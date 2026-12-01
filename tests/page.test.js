@@ -2198,13 +2198,16 @@ async function ranges() {
 const SYNTH = path.join(__dirname, 'synth.py');
 /* Every message row as [number, text, photos]: a page that lays rows out differently (v1.19 groups a person's bubbles
    into one block and adds context lines) still shows the same messages. */
+/* B93 (v1.79.0): the message "Just before" an unlinked first message (.ctx.near) is new; the rest must match */
 const rowsOf = (p, sel) =>
   p.$$eval(sel + ' .msg', rs =>
-    rs.map(r => [
-      (r.querySelector('.n') || {}).textContent,
-      (r.querySelector('.body') || {}).textContent || '',
-      r.querySelectorAll('.pics img').length,
-    ]),
+    rs
+      .filter(r => !r.closest('.ctx.near'))
+      .map(r => [
+        (r.querySelector('.n') || {}).textContent,
+        (r.querySelector('.body') || {}).textContent || '',
+        r.querySelectorAll('.pics img').length,
+      ]),
   );
 async function texts(p) {
   const t = {};
@@ -3102,9 +3105,10 @@ async function messagesView() {
       JSON.stringify(gone && gone.text) +
       ')',
   );
+  /* (since B93 they show the message just before them, as "Just before": below) */
   ok(
-    !(await p.$('#msgs details.conv[data-conv="packs"] > .ctx')) &&
-      !(await p.$('#msgs details.conv[data-conv="t1"] > .ctx')),
+    !(await p.$('#msgs details.conv[data-conv="packs"] > .ctx:not(.near)')) &&
+      !(await p.$('#msgs details.conv[data-conv="t1"] > .ctx:not(.near)')),
     'B40: conversations that start on their own get no context line',
   );
   await convSet(p, 'packs', false);
@@ -3363,6 +3367,79 @@ async function messagesView() {
     'B39: after a threading update that adds lines above, #26 stays put (y ' + y0 + ' → ' + y3 + ')',
   );
   ok(p.errors.length === 0, 'B39: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  /* B93 (#174): a conversation whose first message has no link shows the chat's message just before it, fainter than
+     a real link, when that message came at most 5 minutes earlier in another conversation; not when it's older, not
+     when the first message has a link, and not over the chat's first conversation */
+  p = await viewPage({
+    tweak: V => {
+      V.msgs[11].t = 'Fri 9:07 AM'; /* "Boots" (t2) starts at #12, 9:12: 5 minutes after #11 */
+      V.msgs[17].t = 'Fri 9:12 AM'; /* "Permits" (t3) starts at #18, 9:18: 6 minutes after #17 */
+    },
+  });
+  await p.click('#lay-thread');
+  for (const c of ['t0', 't1', 't2', 't3', 'gap', 'lend', 'gone']) await convSet(p, c, true);
+  await p.waitForTimeout(150);
+  const nb = await p.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll('#msgs details.conv')].map(d => {
+        const c = d.querySelector(':scope > .ctx');
+        const b = c && c.querySelector('.msg .body');
+        return [
+          d.dataset.conv,
+          c && {
+            near: c.classList.contains('near'),
+            lab: c.querySelector('.lab').textContent,
+            body: [...c.querySelectorAll('.msg .body')].map(x => x.textContent).join('|'),
+            acts: [...c.querySelectorAll('.msg > .c > .acts button.rh')].map(x => x.textContent).join(),
+            color: b && getComputedStyle(b).color,
+            border: getComputedStyle(c).borderLeftStyle,
+          },
+        ];
+      }),
+    ),
+  );
+  const plain = await p.$eval('#m6 .body', b => getComputedStyle(b).color);
+  ok(
+    nb.t1 &&
+      nb.t1.near &&
+      /^Just before, in “Trail conditions”Show #5 →$/.test(nb.t1.lab) &&
+      nb.t1.body === 'message 5' &&
+      nb.gap &&
+      nb.gap.near &&
+      /Just before, in “Pack for sale”/.test(nb.gap.lab) &&
+      nb.gap.body === 'Nice pack',
+    'B93: a conversation whose unlinked first message came a minute after the chat\'s previous message shows that message as "Just before" (' +
+      JSON.stringify({ t1: nb.t1, gap: nb.gap }) +
+      ')',
+  );
+  ok(
+    nb.t2 && nb.t2.near && nb.t2.body === 'message 11' && !nb.t3 && !nb.t0,
+    "B93: at 5 minutes it shows, at 6 not, and the chat's first conversation has none (" +
+      JSON.stringify({ t2: nb.t2, t3: nb.t3, t0: nb.t0 }) +
+      ')',
+  );
+  ok(
+    nb.lend && !nb.lend.near && /^Replies to/.test(nb.lend.lab) && nb.gone && !nb.gone.near,
+    'B93: a first message with a link, or a Messenger reply to a message not stored, keeps its own context line (' +
+      JSON.stringify({ lend: nb.lend && nb.lend.lab, gone: nb.gone && nb.gone.lab }) +
+      ')',
+  );
+  ok(
+    nb.t1.acts === 'Reply here,React' && nb.t1.border === 'dashed' && nb.t1.color !== plain,
+    'B93: the "Just before" message has Reply here and React, and is drawn fainter than a real link (dashed edge, ' +
+      'muted text) (' +
+      JSON.stringify({ acts: nb.t1.acts, border: nb.t1.border, color: nb.t1.color, plain }) +
+      ')',
+  );
+  await p.click('#msgs details.conv[data-conv="t1"] > .ctx .lab button.link');
+  const at5 = await until(p, () => {
+    const r = document.getElementById('m5');
+    return r && r.closest('details.conv[data-conv="t0"]') && r.closest('details.conv').open;
+  });
+  ok(!!at5, 'B93: its Show #5 opens #5 in its own conversation');
+  ok(p.errors.length === 0, 'B93: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
 
