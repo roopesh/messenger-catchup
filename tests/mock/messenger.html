@@ -97,7 +97,7 @@
    "104-0,100-0" (those photos, message-photo, never load: their img has no src, as a lazy image off screen),
    mock_skeleton="104-0" (those photo links hold no img yet, only a placeholder box), mock_sharedaid (every photo of a
    message links to the same attachment id), mock_gif="105,110" (those messages are a GIF only: an img "GIF Image" from
-   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out), mock_gifsearch="114" (a GIF picked from Messenger's GIF search, #172: in a media link, its title as alt text, with a 216x108 GIPHY image on static.xx.fbcdn.net). Messages sent from the composer stay after a reload, below the others, as
+   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out), mock_gifsearch="114" (a GIF picked from Messenger's GIF search, #172: in a media link, its title as alt text, with a 216x108 GIPHY image on static.xx.fbcdn.net). mock_mediareply=N (replies from message N on show no "Original message:" quote, as replies to a photo or GIF do: #171), mock_first=N (the newest N messages load first, not 25). Messages sent from the composer stay after a reload, below the others, as
    in Messenger (mock_sentlog, written by the page). */
       const MODE = k => localStorage.getItem("mock_" + k);
       const lazy = (i, j) => (MODE("lazy") || "").split(",").includes(i + "-" + j);
@@ -489,8 +489,11 @@
         let lines = [];
         if (p) {
           lines.push(who + (MODE("reword") ? " answered " : " replied to ") + (p.f === "You" ? "you" : p.f));
-          lines.push("Original message:");
-          lines.push(o.photoReply || (p.photo && !p.b) ? "Photo" : p.b.length > 30 ? p.b.slice(0, 30) + "…" : p.b);
+          /* mock_mediareply=N: replies from message N on reply to a photo or GIF, which Messenger shows with no quote (#171) */
+          const media = MODE("mediareply") != null && o.i >= +MODE("mediareply");
+          if (!media) lines.push("Original message:");
+          if (!media)
+            lines.push(o.photoReply || (p.photo && !p.b) ? "Photo" : p.b.length > 30 ? p.b.slice(0, 30) + "…" : p.b);
         } else if (who !== "You" && !o.follow) lines.push(who);
         if (o.b) lines.push(o.b);
         /* mock_emojiav: a large emoji image at the left edge, avatar-sized, as Messenger draws an emoji-only message */
@@ -614,7 +617,7 @@
         sc.innerHTML = "";
         const n = total(),
           sk = skip();
-        lo = Math.max(0, n - 25);
+        lo = Math.max(0, n - (+MODE("first") || 25)); /* mock_first=N: the newest N load first (default 25) */
         for (let i = lo; i < n; i++) if (!sk.has(i)) sc.append(el(spec(i)));
         for (const o of sentLog()) sc.append(el(Object.assign({}, o, { to: o.toI == null ? null : spec(o.toI) })));
         if (MODE("stall") !== "stuck" && MODE("stall") !== "lost") spinner();

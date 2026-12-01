@@ -11,7 +11,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
-| B91 | P2 | bug | `selfcheck` reports "Messenger changed" when every reply on screen is a reply to a photo or GIF (#171) |
 | B81 | P2 | bug | A reply run stops with "several Chrome browsers connected: choose one" instead of picking a Chrome as `references/helper.md` › Which Chrome says (#137) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
@@ -27,14 +26,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
-
-### B91 · P2 · `selfcheck` stops a run when every reply on screen is a photo or GIF reply (#171)
-- **Seen (run 744, Nov 30):** `selfcheck` returned `ok:false, missing:["\"Original message:\" quotes"]` twice. The 12 messages on screen held 3 replies, all replies to photos or GIFs, which have no text quote. By `references/troubleshooting.md` that stops a run as "Messenger changed". The run scrolled up 10 ticks and `selfcheck` passed (5 replies on screen), so it went on, but a run that followed the rule exactly would have stopped. Filed by the run.
-- **Verified:** `helper.user.js` `selfcheck`: `if (replyLinks && !texts.some(t => t.includes('Original message:'))) missing.push('"Original message:" quotes')`. Any reply link with no quote anywhere on screen counts as missing.
-- **Options:**
-  - **A (recommended):** with replies but no quote on screen, `selfcheck` scrolls up a screen and checks again (up to 2 screens) before reporting the quote missing.
-  - **B:** report the missing quote only when at least 3 replies on screen have a text quote area. That's hard to tell without the marker itself.
-  - **C:** make the missing quote a `warn` that never stops a run. The scan's own `replyWarn` still flags reworded markers.
 
 ### B81 · P2 · A reply run stops when two Chromes are connected (#137)
 - **Seen (Nov 27, 02:34Z and 05:34Z, the owner's page):** a "send replies" run set `refresh/status` to `{state:"error", step:"replies", message:"several Chrome browsers connected: choose one"}` and stopped. Two Chromes were connected, and their display names swap between connections (B55). The queued replies, auto-approved, went out only with the next hourly refresh, up to 30 minutes late.

@@ -2,6 +2,17 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.80.0] - 2026-11-30
+**A screen of replies to photos or GIFs no longer reads as "Messenger changed"** (B91 #171, filed by the owner's run 744). MINOR (a helper behavior change). Helper 5.2; page 10.3 (it carries the helper).
+
+### Changed
+- **Seen on the owner's main chat (run 744, Nov 30):** `selfcheck` returned `ok:false` with `"Original message:" quotes` missing, twice. The 12 messages on screen held 3 replies, all replies to photos or GIFs, which Messenger shows with no text quote. By `references/troubleshooting.md` that stops a run as "Messenger changed". The run scrolled up on its own and went on, but a run that followed the rule would have stopped.
+- **Helper 5.2 (the owner's pick: A, look one screen further):** with replies on screen but no quote, `selfcheck` scrolls up a screen and checks again, up to 2 screens (older messages load as it goes), then puts the list back where it was. It still reports the quotes missing when none shows within those 2 screens, so a real change to Messenger's reply markup still stops a run. `counts.further` says how many screens it looked. `selfcheck` stays immediate otherwise.
+- `references/helper.md` › Commands and › Versions (with a helper older than 5.2, scroll up a screen or two and run `selfcheck` again when the quotes are all that's missing), `references/troubleshooting.md` › `selfcheck`, ARCHITECTURE › `mcSelfcheck()`. Backlog: B91 done.
+
+### Tests
+- Sim "E: selfcheck looks further for a quote (B91)", on the mock's new `mediareply` (replies from a given message on show no quote, as replies to a photo or GIF do) and `first` (how many messages load first) modes: every reply on screen replies to a photo or GIF with a quoted reply one screen up (ok after 1 screen), or two screens up (ok after 2); no quote anywhere, and the nearest quote further than 2 screens up, still report the quotes missing. Each checks that older messages loaded and the list is back at its place. All four fail on helper 5.1.
+
 ## [1.79.0] - 2026-11-30
 **A conversation that picks up from the message just before it no longer starts mid-thought** (B93 #174, the owner's comment on the main chat). MINOR (a new build warning the refresh acts on, and a page change). Page 10.2; helper unchanged (5.1).
 
