@@ -2,6 +2,18 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.77.0] - 2026-11-30
+**A message quoted above a conversation has Reply here and React** (#176, the owner's report). MINOR (page change). Page 9.9; helper unchanged (5.1).
+
+### Changed
+- **Seen on the owner's page:** a conversation's context box ("Replies to an earlier message", B40) showed the earlier message with only Reply in Messenger ↗ and Open photo ↗. To reply or react from the page, the owner had to click Show #N → and find the message's own row. The box drew its messages as read-only copies since v1.19.0.
+- **Now (the owner's pick: full actions):** every message in the box has Reply here and React, which act on the message itself, as from its own row. A composer opened there stays in that conversation's box when the page redraws.
+- README says so. Backlog: B93 (#174) and B94 (#175) added.
+
+### Tests
+- Page `messagesView`: both messages in the "lend" conversation's context box (#30 and its photo) have Reply here and React; Reply here opens the composer in the box, not on #30's own row, and Queue writes a reply to #30.
+- The update-notice tests (U2, U4, U12–U15), HP2 in `tests/sim.js` and a sync test used fixed "newer" versions (9.9, 10.0) that stopped being newer once the page reached 9.9 (8 notices checks failed). They now work out the next version from the page's and helper's own (one-digit minors: 9.9 → 10.0), so no number there goes stale.
+
 ## [1.76.1] - 2026-11-30
 **GIFs picked from Messenger's GIF search are stored** (B92 #172, from the owner's question about #18616). PATCH (a helper fix). Helper 5.1; page 9.8 (it carries the helper).
 

@@ -122,9 +122,11 @@ class TestHelperCopies(unittest.TestCase):
         """v1.35.1: the page compares each Chrome's helper with the one it shipped with, written by sync."""
         ver = re.search(r"@version\s+(\S+)", self.src).group(1)
         self.assertIn('const HELPER_VERSION = "%s";' % ver, self.page)
-        edited = self.src.replace("@version      " + ver, "@version      9.9")
+        major, minor = map(int, ver.split("."))
+        nxt = "%d.0" % (major + 1) if minor >= 9 else "%d.%d" % (major, minor + 1)
+        edited = self.src.replace("@version      " + ver, "@version      " + nxt)
         self.assertNotEqual(edited, self.src)
-        self.assertIn('const HELPER_VERSION = "9.9";', sync.generate(self.page, edited))
+        self.assertIn('const HELPER_VERSION = "%s";' % nxt, sync.generate(self.page, edited))
 
     def test_check_mode_exit_code(self):
         p = subprocess.run(

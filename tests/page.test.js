@@ -3038,6 +3038,40 @@ async function messagesView() {
       JSON.stringify(cx && { who: cx.who, len: cx.body.map(b => b.length), imgs: cx.imgs.length, ids: cx.ids }) +
       ')',
   );
+  // #176: the context copy has Reply here and React, and a reply queued from it goes to #30 itself
+  const LCX = '#msgs details.conv[data-conv="lend"] > .ctx';
+  await convSet(p, 'lend', true);
+  const cxActs = await p.$$eval(LCX + ' .msg', r =>
+    r.map(x => [...x.querySelectorAll(':scope > .c > .acts button.rh')].map(b => b.textContent).join()),
+  );
+  await p.hover(LCX + ' .msg');
+  await p.click(LCX + ' .msg button.rh:text-is("Reply here")');
+  await p.click(LCX + ' .compose textarea');
+  await p.keyboard.type('Is the rain cover included?', { delay: 5 });
+  const cxBox = await p.evaluate(s => {
+    const b = document.querySelector('.compose[data-ci="30"]');
+    return b && { inCtx: !!b.closest(s), onRow: !!b.closest('#m30') };
+  }, LCX);
+  await p.click(LCX + ' .compose button.primary');
+  const cxRow = await until(p, () => {
+    const k = [...__rt.store.keys()].find(
+      k => k.startsWith('outbox/') && __rt.get(k).text === 'Is the rain cover included?',
+    );
+    return k ? __rt.get(k) : null;
+  });
+  ok(
+    cxActs.length === 2 &&
+      cxActs.every(x => x === 'Reply here,React') &&
+      cxBox &&
+      cxBox.inCtx &&
+      !cxBox.onRow &&
+      cxRow &&
+      cxRow.i === 30,
+    "#176: a message in a conversation's context box has Reply here and React; its composer opens in the box and " +
+      'queues a reply to that message (' +
+      JSON.stringify({ cxActs, cxBox, i: cxRow && cxRow.i }) +
+      ')',
+  );
   const gone = await ctxOf('#msgs details.conv[data-conv="gone"] > .ctx');
   ok(
     gone &&
@@ -8171,6 +8205,16 @@ function olderPage() {
   }
   return null;
 }
+/* the version after v, with one-digit minors as the release rules keep them (9.8 → 9.9, 9.9 → 10.0): a newer page or
+   helper than any this page could be, worked out from its own versions so no number here goes stale */
+const nextVer = v => {
+  const [a, b] = v.split('.').map(Number);
+  return b >= 9 ? a + 1 + '.0' : a + '.' + (b + 1);
+};
+const nextMajor = v => Number(v.split('.')[0]) + 1 + '.0';
+const PV1 = nextVer(PV);
+const PV2 = nextVer(PV1);
+const HV1 = nextVer(HV);
 async function notices() {
   const none = async (seed, what, ctxOpts) => {
     const p = await open(seed, PAGE, ctxOpts);
@@ -8192,7 +8236,7 @@ async function notices() {
   delete noPv.pageVersion;
   await none(withMeta(noPv), 'U1b: meta/chat without pageVersion shows nothing');
   /* U2, U2b: an open tab older than the published page */
-  for (const m of ['9.9', '10.0']) {
+  for (const m of [...new Set([PV1, nextMajor(PV)])]) {
     p = await open(withMeta(metaWith({ pageVersion: m })));
     const n = await noticeTexts(p);
     ok(
@@ -8215,11 +8259,16 @@ async function notices() {
   await none(withMeta(metaWith({ pageVersion: '1.0' })), 'U3: pageVersion lower than PAGE_VERSION shows nothing');
   await none(withMeta(metaWith({ pageVersion: PV + '.0' })), 'U3: pageVersion "' + PV + '.0" equals ' + PV);
   /* U4: the last refresh's skill ships a newer page that isn't in place yet */
-  p = await open(withMeta(metaWith({ refreshPhrase: 'catch me up', versions: vers({ page: '9.9' }) })));
+  p = await open(withMeta(metaWith({ refreshPhrase: 'catch me up', versions: vers({ page: PV1 }) })));
   let n = await noticeTexts(p);
   ok(
-    n && n.length === 1 && /^Page 9\.9 is ready\./.test(n[0]) && n[0].includes('“catch me up”'),
-    'notices U4: versions.page newer than the page: "Page 9.9 is ready", with the refresh phrase (' +
+    n &&
+      n.length === 1 &&
+      new RegExp('^Page ' + reEsc(PV1) + ' is ready\\.').test(n[0]) &&
+      n[0].includes('“catch me up”'),
+    'notices U4: versions.page newer than the page: "Page ' +
+      PV1 +
+      ' is ready", with the refresh phrase (' +
       JSON.stringify(n) +
       ')',
   );
@@ -8329,7 +8378,7 @@ async function notices() {
     );
     await p.close();
   }
-  for (const h of [HV, HV + '.0', '9.9'])
+  for (const h of [HV, HV + '.0', HV1])
     await none(
       withMeta(metaWith({ versions: vers({ browsers: { 'Work Mac': { helper: h, at: iso(DAY) } } }) })),
       'U9: helper ' + h + ' is not behind ' + HV,
@@ -8392,7 +8441,7 @@ async function notices() {
   const all = () =>
     withMeta(
       metaWith({
-        pageVersion: '9.9',
+        pageVersion: PV1,
         versions: vers({
           browsers: { 'Work Mac': { helper: '1.9', at: iso(3600000) }, Home: { helper: '1.1', at: iso(2 * DAY) } },
         }),
@@ -8424,8 +8473,8 @@ async function notices() {
   p = await open(
     withMeta(
       metaWith({
-        pageVersion: '9.9',
-        versions: vers({ page: '9.9', browsers: { Home: { helper: '1.1', at: iso(DAY) } } }),
+        pageVersion: PV1,
+        versions: vers({ page: PV1, browsers: { Home: { helper: '1.1', at: iso(DAY) } } }),
       }),
     ),
   );
@@ -8447,21 +8496,24 @@ async function notices() {
   await p.waitForFunction(() => window.__rt && document.getElementById('window').textContent !== 'Loading the chat…');
   await p.waitForTimeout(300);
   ok((await nCount(p)) === 0, 'notices U13: still dismissed after a reload in the same browser');
-  await p.evaluate(() => {
-    const m = __rt.get('meta/chat');
-    m.pageVersion = m.versions.page = '10.0';
-    m.versions.helper = '9.9';
-    __rt.write('meta/chat', m);
-  });
+  await p.evaluate(
+    ([pv, hv]) => {
+      const m = __rt.get('meta/chat');
+      m.pageVersion = m.versions.page = pv;
+      m.versions.helper = hv;
+      __rt.write('meta/chat', m);
+    },
+    [PV2, HV1],
+  );
   await until(p, () => document.querySelectorAll('#upd p').length === 2, null, 3000);
   n = await noticeTexts(p);
   ok(
-    n && n.length === 2 && n[0].includes('the current one is 10.0') && n[1].includes('“Home” ran helper 1.1'),
+    n && n.length === 2 && n[0].includes('the current one is ' + PV2 + ')') && n[1].includes('“Home” ran helper 1.1'),
     'notices U13: a new pageVersion and a new helper bring their notices back (' + JSON.stringify(n) + ')',
   );
   await p.close();
   /* U14: storage blocked (a private window): the notices still show, and Dismiss works for this page load */
-  p = await open(withMeta(metaWith({ pageVersion: '9.9' })));
+  p = await open(withMeta(metaWith({ pageVersion: PV1 })));
   await p.context().addInitScript(() => {
     const no = () => {
       throw new DOMException('blocked', 'SecurityError');
@@ -8490,7 +8542,7 @@ async function notices() {
   );
   await p.close();
   /* U14b: with site data blocked, Chrome throws on reading window.localStorage itself, not only on its methods */
-  p = await open(withMeta(metaWith({ pageVersion: '9.9' })));
+  p = await open(withMeta(metaWith({ pageVersion: PV1 })));
   await p.context().addInitScript(() => {
     Object.defineProperty(window, 'localStorage', {
       configurable: true,
@@ -8520,7 +8572,7 @@ async function notices() {
   await p.close();
   /* U15: live: a republish elsewhere shows A without a reload, and it goes once the data matches again */
   p = await open(withMeta(metaWith({})));
-  await p.evaluate(() => __rt.write('meta/chat', Object.assign(__rt.get('meta/chat'), { pageVersion: '9.9' })));
+  await p.evaluate(pv => __rt.write('meta/chat', Object.assign(__rt.get('meta/chat'), { pageVersion: pv })), PV1);
   const live = await until(p, () => document.querySelectorAll('#upd p').length === 1, null, 3000);
   await p.evaluate(pv => __rt.write('meta/chat', Object.assign(__rt.get('meta/chat'), { pageVersion: pv })), PV);
   const gone = await until(
