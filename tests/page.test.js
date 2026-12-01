@@ -6900,6 +6900,25 @@ async function photos() {
       ')',
   );
   await p.close();
+  // OW3 (#169): a lease stop after a photo was indexed leaves photosOwed counting it; the message says the count
+  // wasn't updated and why. Whenever the heartbeat notices the steal, the count written before the uploads (6) is stale.
+  p = await openR2();
+  await setUp(p, { delayMs: 400 });
+  await pasteFirst(p, capSix());
+  await until(p, () =>
+    Object.values((__rt.get('photos/b0') || {}).byK || {}).some(s => Object.values(s).some(v => typeof v === 'string')),
+  );
+  await p.evaluate(() => __rt.steal('refresh/importLock', 'other', 60000));
+  await until(p, () => !S.importing && !S.pasting, null, 15000);
+  const note3 = await p.evaluate(() => document.getElementById('imp-note').textContent);
+  ok(
+    (await get(p, 'meta/chat')).photosOwed.n === 6 &&
+      /The count of owed photos \(meta\/chat\.photosOwed\) wasn't updated: another page tab took the import over; the next refresh still finds them\./.test(
+        note3,
+      ),
+    'OW3: a lease stop says the owed count wasn’t updated (' + note3 + ')',
+  );
+  await p.close();
   // P9: rate_limited once (waits, retries, done) and twice (partial)
   p = await openR2();
   await setUp(p, { script: { 1: 'rate_limited' } });
@@ -7561,6 +7580,55 @@ async function photos2() {
   ok(
     r && r.state === 'done' && r.stored.length === 1 && !/Import failed/.test(r.msg),
     'review 4: a refused meta/chat.photosOwed write leaves the import done, photo stored (' + (r && r.msg) + ')',
+  );
+  await p.close();
+  // OW1 (#169): every photosOwed write in the import fails: the import is done, and lastImport.owedWrite and the
+  // message say the count wasn't saved and why, so the next lag shows its cause
+  p = await openR2();
+  await p.evaluate(() => [0, 1, 2].forEach(() => __rt.fails.push({ p: 'meta/chat', op: 'update', has: 'photosOwed' })));
+  r = await paste(p, cap21(range(0, 9), [PHA(2, 0, '200')], [{ i: 5, k: 0, aid: '500', e: 'fetch' }]));
+  let li = await get(p, 'refresh/lastImport');
+  ok(
+    r &&
+      r.state === 'done' &&
+      (await get(p, 'meta/chat')).photosOwed == null &&
+      JSON.stringify(li.owedWrite) === '{"failed":"unavailable"}' &&
+      /The count of owed photos \(meta\/chat\.photosOwed\) wasn't saved \(unavailable\); the next refresh still finds the owed photos in the photo records\./.test(
+        li.msg,
+      ),
+    'OW1: photosOwed writes refused: lastImport.owedWrite says failed and why, and the message says so (' +
+      JSON.stringify(li && li.owedWrite) +
+      ' | ' +
+      (li && li.msg) +
+      ')',
+  );
+  await p.close();
+  // OW2: one write fails and a later one in the same import saves the count: recorded as repaired
+  p = await openR2();
+  await p.evaluate(() => __rt.fails.push({ p: 'meta/chat', op: 'update', has: 'photosOwed' }));
+  r = await paste(p, cap21(range(0, 9), [PHA(2, 0, '200')], [{ i: 5, k: 0, aid: '500', e: 'fetch' }]));
+  li = await get(p, 'refresh/lastImport');
+  const ow2 = (await get(p, 'meta/chat')).photosOwed;
+  ok(
+    r &&
+      r.state === 'done' &&
+      ow2 &&
+      ow2.n === 1 &&
+      ow2.fromI === 5 &&
+      JSON.stringify(li.owedWrite) === '{"failed":"unavailable","repaired":true}' &&
+      /photosOwed\) failed to save once \(unavailable\) and was saved on a second try\./.test(li.msg),
+    'OW2: a photosOwed write that failed once and was saved later says so (' +
+      JSON.stringify([ow2, li && li.owedWrite]) +
+      ' | ' +
+      (li && li.msg) +
+      ')',
+  );
+  // OW4: an import whose writes all go through records nothing
+  r = await paste(p, JSON.stringify(cap(range(10, 12))));
+  li = await get(p, 'refresh/lastImport');
+  ok(
+    r && r.state === 'done' && !('owedWrite' in li) && !/photosOwed/.test(li.msg),
+    'OW4: no owedWrite when every write goes through (' + (li && li.msg) + ')',
   );
   await p.close();
   // review 6: only store_unavailable is retried; upstream_error (maybe an unanswered call) and transform_error aren't

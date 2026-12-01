@@ -2,6 +2,20 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.78.0] - 2026-11-30
+**An owed photo is backfilled by the next run, whatever the owed count says** (B90 #169, from the owner's main chat). MINOR (the refresh's backfill and the page's import message change). Page 10.1; helper unchanged (5.1).
+
+### Changed
+- **Seen on the owner's main chat (Nov 30):** run 742 imported a GIF with its slot owed, but `meta/chat.photosOwed` didn't name it until run 743's own import, so run 743's `scan-args` scanned as usual and the GIF waited a run. Run 744 left two more owed slots that the count never included. It was the second time the count lagged, and nothing recorded why.
+- **Now (the owner's pick: both A and B):**
+  - **A:** `catchup.py scan-args` reads the `photos/b<start>` blocks covering `max(lastI − 300, 3)` to `lastI` on every run, and starts the backfill at the oldest slot they still owe (`null`), whatever `photosOwed` says. It names any block missing from SCAN, and one the page hasn't written is an empty `{}` file. When the count missed the photo, the `BACKFILL` line ends "meta/chat.photosOwed didn't count #S", and the report says so.
+  - **B:** when the import's `photosOwed` write fails or is skipped (a lease stop), the page records it in `refresh/lastImport.owedWrite` (`{failed:"<error code>", repaired}` or `{skipped:"lease"}`) and the import message says so. The next lag will show its cause.
+- `references/photos.md` (Backfill, Waiting) and `references/database.md` describe both. SKILL.md step 3 now says SCAN holds "the photos blocks it names", since scan-args names them every run. ARCHITECTURE › Importer and STATUS say so too. Backlog: B90 done; the live check (the next owed photo, and the cause if the count lags again) is in L1.
+
+### Tests
+- Python `TestScanArgs`: `test_169_owed_slots_backfill_whatever_photos_owed_says` (an owed slot with no `photosOwed`, or with one naming a later message, starts the backfill; the note says the count missed it) and `test_169_scan_args_names_the_blocks_of_the_last_300_messages` (the blocks it asks for, `{}` for one that isn't there, a slot older than 300 messages left to the page). Both fail on 1.77.1. The older backfill tests now give their blocks explicitly. `test_tools` checks photos.md's new Backfill wording.
+- Page: OW1 (every `photosOwed` write refused: `owedWrite` `{failed:"unavailable"}`, and the message), OW2 (one refused, then saved: `repaired`), OW3 (a lease stop after a photo was stored: the message says the count wasn't updated), OW4 (no `owedWrite` when the writes go through). OW1–OW3 fail on page 10.0.
+
 ## [1.77.1] - 2026-11-30
 **A backfill pasted while another chat is on screen is imported, not refused** (B94 #175, from the owner's hourly runs). PATCH (a page fix). Page 10.0; helper unchanged (5.1).
 

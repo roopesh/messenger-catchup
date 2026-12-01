@@ -3311,7 +3311,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.0";
+  const PAGE_VERSION = "10.1";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -12416,17 +12416,20 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       }
       return null;
     };
-    /* a failed photosOwed write only leaves the count stale (the slots themselves are on record): never fail the import */
+    /* a failed photosOwed write only leaves the count stale (the slots themselves are on record): never fail the import,
+       but say so in R.owedWrite (#169: the count lagged an import twice with no trace of why) */
     const writeOwed = async () => {
       remerge();
       const o = owedSummary(owedOf(M));
       const was = P.meta.photosOwed || null;
-      const key = x => (x && x.n ? [x.n, x.fromI, x.toI].join() : "");
-      if (key(o) !== key(was))
+      if (owedKey(o) !== owedKey(was))
         try {
           await S.db.doc("meta/chat").update({ photosOwed: o });
           P.meta.photosOwed = o;
-        } catch (e) {}
+          owedSaved(R);
+        } catch (e) {
+          owedFailed(R, e);
+        }
     };
     let stop = null,
       at = null;
@@ -12608,6 +12611,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const fe = await flush();
       stop = stop || fe;
       await writeOwed();
+    } else if (!P.lab) {
+      /* another tab took the import: this one writes nothing more, so a count it didn't save stays stale */
+      remerge();
+      if (owedKey(owedSummary(owedOf(M))) !== owedKey(P.meta.photosOwed)) owedSkipped(R, "lease");
     }
     remerge();
     /* what's owed now, from the blocks: noteBackfill reports it and repairs photosOwed when writeOwed's write failed */
@@ -12652,8 +12659,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     delete R.owedNow;
     delete R.owedBefore;
     const ow = now !== undefined ? now : P.meta.photosOwed;
-    const key = x => (x && x.n ? [x.n, x.fromI, x.toI].join() : "");
-    const fix = now !== undefined && key(now) !== key(P.meta.photosOwed);
+    const fix = now !== undefined && owedKey(now) !== owedKey(P.meta.photosOwed);
     const skip =
       from != null && ow && ow.n
         ? {
@@ -12686,8 +12692,40 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     try {
       await S.db.doc("meta/chat").update(up);
       P.meta.backfillSkipped = skip;
-      if (fix) P.meta.photosOwed = now;
-    } catch (e) {}
+      if (fix) {
+        P.meta.photosOwed = now;
+        owedSaved(R);
+      }
+    } catch (e) {
+      if (fix) owedFailed(R, e);
+    }
+  }
+  /* #169: meta/chat.photosOwed lagged an import behind twice, and nothing said why. The import keeps why its photosOwed
+     write failed or was skipped in R.owedWrite (refresh/lastImport.owedWrite) and the import message (owedWriteNote):
+     {failed: the error's code or message, repaired: true once a later write in the same import saved it} or
+     {skipped:"lease"} (another tab took the import over). The next refresh backfills from the photo
+     blocks whatever the count says (catchup.py scan-args), so this is only for finding the cause. */
+  function owedKey(x) {
+    return x && x.n ? [x.n, x.fromI, x.toI].join() : "";
+  }
+  function owedFailed(R, e) {
+    R.owedWrite = { failed: String((e && (e.code || e.message)) || e).slice(0, 120) };
+  }
+  function owedSaved(R) {
+    if (R.owedWrite && R.owedWrite.failed) R.owedWrite.repaired = true;
+  }
+  function owedSkipped(R, why) {
+    if (!R.owedWrite) R.owedWrite = { skipped: why };
+  }
+  function owedWriteNote(w) {
+    if (!w) return "";
+    const what = " The count of owed photos (meta/chat.photosOwed)";
+    if (w.skipped)
+      return what + " wasn't updated: another page tab took the import over; the next refresh still finds them.";
+    if (w.repaired) return what + " failed to save once (" + w.failed + ") and was saved on a second try.";
+    return (
+      what + " wasn't saved (" + w.failed + "); the next refresh still finds the owed photos in the photo records."
+    );
   }
   function photoNote(R, P, { stop, at, code }) {
     const ph = R.photos;
@@ -14540,6 +14578,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         if (!end || end.stop !== "lease") await recordUsage(R, P);
         if (end) R.msg += photoNote(R, P, end);
         if (!end || end.stop !== "lease") await noteBackfill(R, P, was);
+        R.msg += owedWriteNote(R.owedWrite);
         delete R.owedNow;
         delete R.owedBefore;
         const n = usageNote(R.usage);
