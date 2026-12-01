@@ -1311,6 +1311,72 @@ sim('E: reworded reply lines', async b => {
   );
   await ctx.close();
 });
+/* B91 (#171): replies to a photo or GIF carry no "Original message:" quote. With replies on screen and no quote,
+   selfcheck looks up to 2 screens further before reporting the quote missing, and puts the list back. */
+sim('E: selfcheck looks further for a quote (B91)', { s: 20 }, async b => {
+  const { ctx, p } = await fresh(b);
+  /* what the chat holds now: reply links, quotes, messages loaded, and the list's distance from its bottom */
+  const dom = () =>
+    p.evaluate(() => {
+      const sc = document.getElementById('sc');
+      const ms = Array.from(document.querySelectorAll('[data-message-id]'));
+      return {
+        n: ms.length,
+        replies: ms.filter(e => e.querySelector('[aria-label="Go to replied message"]')).length,
+        quotes: ms.filter(e => e.innerText.includes('Original message:')).length,
+        fromBottom: Math.round(sc.scrollHeight - sc.scrollTop),
+      };
+    });
+  /* the mock's list is 600 px and a message about 74 px: 12 loaded messages reach the top of what has loaded in one
+     screen, 19 in two; each request loads 20 older messages */
+  const run = async (m, label, want) => {
+    await mode(p, m);
+    const d0 = await dom();
+    const r = await bridge(p, 'selfcheck', {});
+    const d1 = await dom();
+    const quoteMissing = has(r && r.missing, '"Original message:" quotes');
+    ok(
+      d0.replies > 0 &&
+        d0.quotes === 0 &&
+        r &&
+        r.ok === want.ok &&
+        quoteMissing === !want.ok &&
+        r.counts.further === want.further &&
+        d1.n > d0.n &&
+        Math.abs(d1.fromBottom - d0.fromBottom) <= 2,
+      'E: ' +
+        label +
+        ' (on screen: ' +
+        JSON.stringify(d0) +
+        '; after: ' +
+        JSON.stringify(d1) +
+        '; selfcheck: ' +
+        JSON.stringify(r && [r.ok, r.missing, r.counts]) +
+        ')',
+    );
+  };
+  await run(
+    { first: '12', mediareply: '100' },
+    'every reply on screen replies to a photo or GIF, a quoted reply one screen up: selfcheck ok after 1 screen, scrolled back',
+    { ok: true, further: 1 },
+  );
+  await run(
+    { first: '19', mediareply: '100' },
+    'a quoted reply two screens up: selfcheck ok after 2 screens, scrolled back',
+    { ok: true, further: 2 },
+  );
+  await run(
+    { first: '12', mediareply: '0' },
+    'no quote anywhere: selfcheck still reports the quotes missing after 2 screens, scrolled back',
+    { ok: false, further: 2 },
+  );
+  await run(
+    { first: '12', mediareply: '88' },
+    'the nearest quote further than 2 screens up: selfcheck still reports the quotes missing',
+    { ok: false, further: 2 },
+  );
+  await ctx.close();
+});
 sim('E: one shown name, two people', async b => {
   const { ctx, p } = await fresh(b);
   let r;
