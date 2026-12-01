@@ -266,6 +266,7 @@ def _ts(tz=None):  # "Fri Nov 6, 8:41 PM" in the chat's time zone (or tz)
 
 
 LINK_TYPES = ("r", "rq", "rg", "i", "c")
+NEAR_MIN = 5  # B93: a conversation's unlinked first message this close after the chat's previous message is flagged
 NOTE_RE = r"^\d+ reply links.*?\(replies to photos\) by best match"
 
 WFILES = ("all.json", "base/threading.json", "base/summary.json", "base/layout.json", "state.json")
@@ -1256,15 +1257,31 @@ def _relink(t, sp, stored, base):  # correct the link on messages an earlier bui
     return done
 
 
+def _opens(i, p, cid):  # B93: the crossing warning's ending when #i is its conversation's first message
+    return "; #%d opens %s, so the page quotes #%d above it: keep it if %s picks up from there" % (i, cid, p, cid)
+
+
 def _cross_warn(t, ids):  # after any move: a relinked message whose parent sits in another conversation
     conv = {i: c["id"] for c in t["convs"] for i in c["members"]}
+    first = {c["id"]: min(c["members"]) for c in t["convs"] if c["members"]}
     for i in ids:
         L = t["links"].get(str(i))
         if L and conv.get(i) and conv.get(L[0]) and conv[i] != conv[L[0]]:
             print(
-                "WARN link %d -> %d crosses conversations (%s -> %s); the page shows %d as a new thread"
-                % (i, L[0], conv[i], conv[L[0]], i)
+                "WARN link %d -> %d crosses conversations (%s -> %s); the page shows %d as a new thread%s"
+                % (i, L[0], conv[i], conv[L[0]], i, _opens(i, L[0], conv[i]) if first[conv[i]] == i else "")
             )
+
+
+def _near_warn(i, m, P, cid, pc):  # B93: #i opens cid unlinked; the chat's previous message P (in pc) is minutes older
+    gap = _min(m) - _min(P)
+    if 0 <= gap <= NEAR_MIN:
+        print(
+            "WARN #%d opens %s with no link, %d min after #%d in %s | %s: %s  <=  %s: %s. If it picks up from #%d, set "
+            '"links" {"%d": [%d, "i"]} ("c" for the same person), restore WORK and build again: the page then quotes #%d above it. '
+            'A new topic: leave it ("%d": null in links says so)'
+            % (i, cid, gap, P["i"], pc, m["f"][:12], _short(m), P["f"][:12], _short(P), P["i"], i, P["i"], P["i"], i)
+        )
 
 
 def _sections(sp, C):  # B64: the spec's sub-topic headings, kept on each conversation as [[i, "title"], ...]
@@ -2403,9 +2420,13 @@ def build(work, run, specp):
             pc = joined.get(L[0]) or next((c["id"] for c in t["convs"] if L[0] in c["members"]), None)
             if pc and pc != joined[i]:
                 print(
-                    'WARN link %d -> %d crosses conversations (%s -> %s); the page shows %d as a new thread. Join them, or set "links"'
-                    % (i, L[0], joined[i], pc, i)
+                    'WARN link %d -> %d crosses conversations (%s -> %s); the page shows %d as a new thread. Join them, or set "links"%s'
+                    % (i, L[0], joined[i], pc, i, "" if prev else _opens(i, L[0], joined[i]))
                 )
+        elif not prev and not unfound and str(i) not in LS and (byi.get(i - 1) or N.get(i - 1)):
+            pc = joined.get(i - 1) or next((c["id"] for c in t["convs"] if i - 1 in c["members"]), None)
+            if pc and pc != joined[i]:
+                _near_warn(i, m, byi.get(i - 1) or N.get(i - 1), joined[i], pc)
     t["to"] = ids[-1]
     _note(t)
     seen = collections.Counter(x for cv in t["convs"] for x in cv["members"])

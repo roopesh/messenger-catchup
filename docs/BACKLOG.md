@@ -11,7 +11,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
-| B93 | P2 | bug | A conversation that picks up from the message just before it starts mid-thought: no link, so the page shows no context line (#174) |
 | B91 | P2 | bug | `selfcheck` reports "Messenger changed" when every reply on screen is a reply to a photo or GIF (#171) |
 | B81 | P2 | bug | A reply run stops with "several Chrome browsers connected: choose one" instead of picking a Chrome as `references/helper.md` › Which Chrome says (#137) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
@@ -28,15 +27,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
-
-### B93 · P2 · A conversation that picks up from the message just before it starts mid-thought (#174)
-- **Seen (Nov 30, the owner's main chat, run 747):** a conversation opens on a message that answers the one sent a minute before, which threading put in another conversation. The owner commented that it references something that isn't shown.
-- **Cause:** the opening message (#18781) isn't a Messenger reply and has no threading link. The build started the conversation there without a `links` entry to #18780. B40's context line (`page.html` › `convOfMsg`, `runAround`) quotes an earlier message only when the opening message links into another conversation. Both messages are stored.
-- **Options:**
-  - **A (recommended):** the build warns when a new conversation's first message has no link and the message just before it (within a few minutes) is in another conversation. The run sets `links` (`[prev, "i"]`) or confirms it's a new topic, and B40 shows the earlier message. No page change. **Verified:** `catchup.py` accepts `links` relinks (`RELINK`) and already warns on cross-conversation links (`_cross_warn`).
-  - **B:** the page shows the message just before as a faint context line when a conversation's first message has no link and that message is close in time. It covers past conversations too, but it adds noise above real new topics. **Verified:** `page.html` B40 draws context only from a link today.
-  - **A+B.**
-- **Next:** the owner picks an option.
 
 ### B91 · P2 · `selfcheck` stops a run when every reply on screen is a photo or GIF reply (#171)
 - **Seen (run 744, Nov 30):** `selfcheck` returned `ok:false, missing:["\"Original message:\" quotes"]` twice. The 12 messages on screen held 3 replies, all replies to photos or GIFs, which have no text quote. By `references/troubleshooting.md` that stops a run as "Messenger changed". The run scrolled up 10 ticks and `selfcheck` passed (5 replies on screen), so it went on, but a run that followed the rule exactly would have stopped. Filed by the run.
@@ -157,6 +147,7 @@ Gathered from finished items when they were removed (Nov 14). The item each came
 - **Update notices (F5):** whether an open tab reloads by itself after a republish (notice A's wording), and what `list_connected_browsers` calls a single Chrome. The claude.ai menu path "Customize › Plugins" was confirmed on Nov 14.
 - **Ask over long histories (F6, the design's L2–L7):** "include older" answers carry a note like "Read #… word for word. Older than #…: summaries only." and no "(sent a smaller set…)"; answers about things 1 to 3 weeks old cite numbers and say when they rest on summaries or digests; Views on a 5-day window; a long span before `fromI` refused with a start time; what `sample.limits()` returns in the real runtime.
 - **Replies across conversations (F23):** on the owner's page, the 27 mid-conversation Messenger replies whose parent sits in another conversation each show "↩ replying to …" above the bubble, and a few of them open their parent, one on a day Show older hasn't loaded.
+- **A conversation that opens mid-thought (B93, #174):** once the owner's page reaches this release, the conversation that opens on #18781 shows #18780 above it as "Just before"; and a refresh's build prints `WARN #i opens … with no link` when a new conversation starts that way, and the run links it or leaves it as a new topic.
 - **Helper (B41, B49, F13):** whether Messenger puts a run's avatar on its last message or its first (either works if each run shows one); whether its loading indicator is a `[role="progressbar"]` at the top of the list; whether it accepts the helper's synthetic Enter and shift+Enter for `post`.
 - **Plugin updates (F7):** settled on Nov 14. The owner's account showed the custom-marketplace plugin at 1.25.0 within hours of the merge. The skills stayed old because of an uploaded copy of the skill (Customize › Skills), not the chain.
 - **Photos and captions (R13, v1.30.0):** the owner's page reached page 3.6 on Nov 22. Still to check there: captions on hover and in the photo viewer, caption search, the Photo storage box; after the owner turns packing on, `photos/packs` growing and `assetUsage.files` falling.
