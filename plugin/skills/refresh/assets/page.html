@@ -3311,7 +3311,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "9.8";
+  const PAGE_VERSION = "9.9";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -5780,7 +5780,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       lab.append(go);
       /* the message itself: full text and photos, with the rest of its run as one block */
       const run = runAround(p.i, new Set(mem));
-      const row = (i, pos) => msgRow(S.byI.get(i), null, true, pos, { ctx: true });
+      const row = (i, pos) => msgRow(S.byI.get(i), null, true, pos, { ctx: "ctx:" + (convId || mem[0]) });
       /* when it is itself a Messenger reply, the message it answers comes first, photos included: "What is it?" is
          read with the photo it asks about */
       const gi = p.pi;
@@ -7129,7 +7129,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     c: ["… continues", "c", "Same person continuing"],
   };
   /* pos: this row is a bubble in a block (blockOf); pos.more: not the first, so no header of its own */
-  /* o.ctx: a copy shown as context in another conversation (B40): no row id, no Reply here */
+  /* o.ctx: a copy shown as context in another conversation (B40): no row id; its Reply here composer is kept by o.ctx
+     ("ctx:<conversation>"), so it reopens in that conversation's context box, not on the message's own row (#176) */
   /* o.xr: the parent of a reply across conversations (F23): a "replying to" line above the bubble stands in for the
      reply link and the quote */
   function msgRow(m, lk, showQuote, pos, o = {}) {
@@ -7196,8 +7197,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     /* a message's actions sit apart from what it says, and show when you hover, tap or tab to it, as in Messenger */
     const acts = el("div", "sub acts");
     acts.append(extLink(m));
-    if (S.db && !o.ctx) acts.append(replyHereBtn(m, c, "row"));
-    if (S.db && !o.ctx && m.m) acts.append(reactBtn(m, c));
+    const loc = o.ctx || "row";
+    if (S.db) acts.append(replyHereBtn(m, c, loc));
+    if (S.db && m.m) acts.append(reactBtn(m, c));
     sub.append(pendingTag(m));
     c.append(sub, acts);
     r.addEventListener("click", e => {
@@ -7209,7 +7211,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     /* G2c: a post in the linked group this message goes with ("Probably: Gear #p12 · …") */
     const under = !o.ctx && lkUnder(m);
     if (under) c.insertBefore(under, sub);
-    if (!o.ctx && composingAt(m.i, "row")) c.append(composer(m, "row"));
+    if (composingAt(m.i, loc)) c.append(composer(m, loc));
     r.append(c);
     return r;
   }

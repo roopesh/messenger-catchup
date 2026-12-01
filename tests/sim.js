@@ -30,6 +30,8 @@ fs.mkdirSync(D + 'tests/out', { recursive: true });
 const URL = process.env.MOCK_URL || 'http://localhost:8765/mock/messenger.html';
 const HELPER = fs.readFileSync(D + 'plugin/skills/refresh/assets/helper.user.js', 'utf8');
 const HV = HELPER.match(/@version\s+(\S+)/)[1];
+/* a newer helper than this one, with one-digit minors as the release rules keep them (5.1 → 5.2, 9.9 → 10.0) */
+const HV1 = (([a, b]) => (b >= 9 ? a + 1 + '.0' : a + '.' + (b + 1)))(HV.split('.').map(Number));
 
 /* Each case's lines go to its own buffer (printed when the case ends), found through the async context it runs in */
 const LINES = new AsyncLocalStorage();
@@ -461,15 +463,15 @@ sim('HP2: an injected helper takes over from an older one', { s: 12 }, async b =
     'HP2: ' + HV + ' injected over ' + HV + ' installs nothing (' + JSON.stringify([r, st]) + ')',
   );
   // a newer copy injected over this one (as this one is over 2.1): the newer answers, this one gives way
-  const NEXT = HELPER.replace(/@version\s+\S+/, '@version 9.9')
+  const NEXT = HELPER.replace(/@version\s+\S+/, '@version ' + HV1)
     .split("'" + HV + "'")
-    .join("'9.9'");
+    .join("'" + HV1 + "'");
   await p.evaluate(NEXT);
   r = await bridge(p, 'ping', {});
   await p.waitForTimeout(300);
   st = await p.evaluate(() => [window.__resWrites, document.documentElement.dataset.mcHelper]);
   ok(
-    r && r.v === '9.9' && st[0] === 4 && st[1] === '9.9',
+    r && r.v === HV1 && st[0] === 4 && st[1] === HV1,
     'HP2: a newer copy injected over ' + HV + ' answers alone (' + JSON.stringify([r, st]) + ')',
   );
   await ctx.close();
@@ -525,12 +527,12 @@ sim('HP2: an injected helper takes over from an older one', { s: 12 }, async b =
   ({ ctx, p } = await fresh(b, false));
   await p.goto(URL);
   await p.waitForTimeout(400);
-  await p.evaluate(() => document.documentElement.setAttribute('data-mc-helper', '9.9'));
+  await p.evaluate(v => document.documentElement.setAttribute('data-mc-helper', v), HV1);
   await countRegs(p);
   await p.evaluate(HELPER);
   st = await p.evaluate(() => [window.__regs, document.documentElement.dataset.mcHelper, window.__mcHelper || null]);
   ok(
-    st[0].length === 0 && st[1] === '9.9' && st[2] === null,
+    st[0].length === 0 && st[1] === HV1 && st[2] === null,
     'HP2: ' + HV + ' injected under a newer copy stays out (' + JSON.stringify(st) + ')',
   );
   await ctx.close();
