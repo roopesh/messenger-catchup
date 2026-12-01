@@ -665,8 +665,9 @@ class TestPhotos(unittest.TestCase):
     def test_backfill_matches_the_pages_give_up_window(self):
         backfill = self.section("Backfill")
         window = self.tune("owedWindow")
-        self.assertIn("at or after `max(fromI, meta.lastI − %d, 3)`" % window, backfill)
-        self.assertIn("the oldest slot the photos blocks still owe", backfill, "#165")
+        self.assertIn("covering `max(meta.lastI − %d, 3)` to `lastI` on every run" % window, backfill, "#169")
+        self.assertIn("so it doesn't decide the backfill: the blocks do", backfill, "#169")
+        self.assertIn("the oldest slot those blocks still owe", backfill, "#165")
         self.assertIn("`base` is `S−1`", backfill)
         py = in_skill("scripts", "catchup.py")
         self.assertIn(

@@ -1146,9 +1146,10 @@ class TestScanArgs(unittest.TestCase):
         self.t.cleanup()
 
     def scan(self, blocks=None, helper="4.8", no_backfill=False):
+        """blocks: the photos blocks in SCAN (default b0 as `{}`: the page hasn't written it)"""
         shutil.rmtree(self.run_dir, ignore_errors=True)
         w(os.path.join(self.run_dir, "meta", "chat.json"), self.meta)
-        for name, doc in (blocks or {}).items():
+        for name, doc in ({"b0": {}} if blocks is None else blocks).items():
             w(os.path.join(self.run_dir, "photos", name + ".json"), doc)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -1177,7 +1178,7 @@ class TestScanArgs(unittest.TestCase):
     def test_owed_photos_start_the_backfill_with_a_skip_list(self):
         self.meta["photosOwed"] = {"n": 2, "fromI": 6, "toI": 9, "at": "x"}
         with self.assertRaisesRegex(AssertionError, "get photos/b0 into"):
-            self.scan()
+            self.scan({})
         blk = {
             "start": 0,
             "byK": {
@@ -1202,7 +1203,8 @@ class TestScanArgs(unittest.TestCase):
         """#162: a busy chat's 300-message backfill failed its verify twice and the run left the whole chat for the next
         run; --no-backfill gives the normal scan so the new messages come in, and says the owed photos stay owed"""
         self.meta["photosOwed"] = {"n": 2, "fromI": 6, "toI": 9, "at": "x"}
-        args, rest = self.scan(no_backfill=True)
+        owing = {"b0": {"start": 0, "byK": {"6": {"0": None}, "9": {"0": None}}}}
+        args, rest = self.scan(owing, no_backfill=True)
         self.assertEqual((args["base"], args["stops"]), (10, ["mid.10", "mid.9", "mid.8"]))
         self.assertNotIn("old", args)
         self.assertNotIn("skip", args)
@@ -1213,11 +1215,12 @@ class TestScanArgs(unittest.TestCase):
         )
         self.meta.pop("photosOwed")
         self.assertEqual(self.scan(no_backfill=True), self.scan(), "with nothing owed it's the usual scan")
+        self.assertEqual(self.scan(owing, no_backfill=True), (args, rest), "#169: the blocks decide, not photosOwed")
 
     def test_an_older_helper_scans_as_usual_and_says_the_backfill_waits(self):
         # #146: helper 4.5's scan clicked every photo reply in a 265-message backfill window and ran for half an hour
         self.meta["photosOwed"] = {"n": 2, "fromI": 6, "toI": 9, "at": "x"}
-        args, rest = self.scan(helper="4.7")
+        args, rest = self.scan({"b0": {"start": 0, "byK": {"6": {"0": None}, "9": {"0": None}}}}, helper="4.7")
         self.assertEqual((args["base"], args["stops"]), (10, ["mid.10", "mid.9", "mid.8"]))
         self.assertNotIn("old", args)
         self.assertNotIn("skip", args)
@@ -1269,6 +1272,47 @@ class TestScanArgs(unittest.TestCase):
         self.assertEqual((args["base"], args["old"]), (7, 3), "from #8, the one still owed, not #4")
         self.assertNotIn("skip", args, "#4 and #6 are behind the window, so nothing to skip")
         self.assertEqual(rest, ["BACKFILL from #8: 1 photo(s) owed, #8-#8 (references/photos.md › Backfill)"])
+
+    def test_169_owed_slots_backfill_whatever_photos_owed_says(self):
+        """#169: run 742 imported a GIF with its slot owed, but meta/chat.photosOwed didn't name it until run 743's own
+        import, so run 743's scan-args scanned as usual and the photo waited another run. The blocks decide."""
+        owing = {"b0": {"start": 0, "byK": {"5": {"0": "/_blob/a"}, "7": {"0": None, "1": "/_blob/b"}}}}
+        for owed, says in [(None, "none"), ({"n": 1, "fromI": 9, "toI": 9, "at": "x"}, "#9-#9")]:
+            self.meta["photosOwed"] = owed
+            args, rest = self.scan(owing)
+            self.assertEqual((args["stops"], args["base"], args["old"]), (["mid.6", "mid.5", "mid.4"], 6, 4), owed)
+            self.assertEqual(args["skip"], {"7": [1]})
+            self.assertEqual(
+                rest,
+                [
+                    "BACKFILL from #7: 1 photo(s) owed, #7-#7 (references/photos.md › Backfill);"
+                    " meta/chat.photosOwed didn't count #7 (%s, #169)" % says
+                ],
+            )
+        self.meta["photosOwed"] = {"n": 1, "fromI": 7, "toI": 7, "at": "x"}
+        self.assertEqual(
+            self.scan(owing)[1], ["BACKFILL from #7: 1 photo(s) owed, #7-#7 (references/photos.md › Backfill)"]
+        )
+        self.meta["photosOwed"] = None
+        self.assertEqual(self.scan(owing, helper="4.7")[0]["base"], 10, "an older helper still waits")
+
+    def test_169_scan_args_names_the_blocks_of_the_last_300_messages(self):
+        """Every run gets the blocks covering max(lastI - 300, 3) to lastI, photosOwed or not; one the page hasn't
+        written is an empty file, which owes nothing."""
+        self.meta["photosOwed"] = None
+        with self.assertRaisesRegex(AssertionError, r"get photos/b0 into .*write \{\} to its file"):
+            self.scan({})
+        self.meta.update(lastI=760)
+        with self.assertRaisesRegex(AssertionError, r"#460-#760 \(#169\): get photos/b0, photos/b500 into"):
+            self.scan({})
+        with self.assertRaisesRegex(AssertionError, r"get photos/b500 into"):
+            self.scan({"b0": {}})
+        args, rest = self.scan({"b0": {}, "b500": {}})
+        self.assertEqual((args["base"], rest), (760, []), "no block owes anything: the usual scan")
+        old = {"b0": {"start": 0, "byK": {"459": {"0": None}}}, "b500": {}}
+        self.assertEqual(self.scan(old)[0]["base"], 760, "an owed slot more than 300 messages back is the page's")
+        self.meta.update(lastI=1)
+        self.assertEqual(self.scan({})[0]["base"], 1, "under 4 messages there's nothing a backfill can reach")
 
 
 class Refused(Exception):
