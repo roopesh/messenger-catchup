@@ -153,6 +153,19 @@ function runtime(seed) {
     setTimeout(() => err && err(Object.assign(new Error('injected listener failure'), { code: 'unavailable' })), 0);
     return true;
   };
+  /* opts.snapHold: ['c:<collection>']: a new listener's first snapshot waits until __rt.releaseSnap(key) (a slow load,
+     B94); later changes still reach it */
+  const held = new Map();
+  const snapHeld = (k, cb) => {
+    if (!(opts.snapHold || []).includes(k)) return false;
+    if (!held.has(k)) held.set(k, []);
+    held.get(k).push(cb);
+    return true;
+  };
+  const releaseSnap = k => {
+    opts.snapHold = (opts.snapHold || []).filter(x => x !== k);
+    (held.get(k) || []).splice(0).forEach(cb => cb(collSnap(k.slice(2), opts.snapPage)));
+  };
   function doc(p) {
     const ref = {
       get: async () => docSnap(p),
@@ -219,6 +232,7 @@ function runtime(seed) {
     onSnapshot: (cb, err) => {
       if (snapFail('c:' + c, err)) return () => {};
       const un = sub('c:' + c, cb);
+      if (snapHeld('c:' + c, cb)) return un;
       setTimeout(() => cb(collSnap(c, opts.snapPage)), 0);
       return un;
     },
@@ -514,6 +528,9 @@ function runtime(seed) {
     blobText: async id => (blobs.has(id) ? blobs.get(id).text() : null),
     /* the live listeners, by 'c:<collection>' or 'd:<path>' (F1) */
     listeners: () => Object.fromEntries([...subs].filter(([, l]) => l.length).map(([k, l]) => [k, l.length])),
+    /* opts.snapHold: lets that listener's first snapshot through (B94) */
+    releaseSnap,
+    held: k => (held.get(k) || []).length,
   };
   /* user.can("data.write") (user.d.ts): opts.canWrite true/false, or null (not told) by default (F1) */
   const user = { can: async n => (n === 'data.write' ? (opts.canWrite ?? null) : null) };
@@ -21467,7 +21484,128 @@ async function settingsF43() {
   ok(!p.errors.length, 'F43 phone: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* B94 (#175): a backfill pasted while another chat is on screen. The paste opens the capture's chat (#161), which
+   empties the page's messages until that chat's chunks load. Camera Club's messages are split over two chunks (#0-#3,
+   #4-#7), so a capture of #2-#8 repeats stored messages older than the newest chunk, as a backfill's does. */
+async function importSwitch() {
+  const seed = opts => ({
+    opts,
+    extra: {
+      'cam_chunks/c0000': { start: 0, msgs: mcMsgs('cam', 4) },
+      'cam_chunks/c0004': { start: 4, msgs: mcMsgs('cam', 8).slice(4) },
+    },
+  });
+  const camCap = () => Object.assign(cap(mcMsgs('cam', 9).slice(2)), { thread: '5151' });
+  const camWrites = (p, n) => p.evaluate(n => __rt.writes.slice(n).filter(w => /^cam_chunks\//.test(w.p)).length, n);
+  const pasteOnly = (p, c) =>
+    p.evaluate(t => {
+      const dt = new DataTransfer();
+      dt.setData('text/plain', t);
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, JSON.stringify(c));
+
+  // IS1: pasted from Book Club, the backfill opens Camera Club and imports (it was refused: "#2 doesn't match")
+  let p = await mcOpen(seed());
+  await mcPick(p, 'book');
+  let r = await mcPaste(p, camCap(), 'cam');
+  ok(
+    r &&
+      r.ok === true &&
+      /IMPORT OK: 1 new messages, #8/.test(r.msg) &&
+      (await get(p, 'meta/chat-cam')).lastI === 8 &&
+      (await get(p, 'cam_chunks/c0004')).msgs.length === 5 &&
+      (await mcText(p, '#h1')).startsWith('Camera Club'),
+    'B94 IS1 (#175): a backfill (#2-#8, over two chunks) pasted while Book Club is on screen opens Camera Club and imports (' +
+      (r && r.msg) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B94 IS1: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  // IS2: the check alone (A): with Camera Club open but its chunks not loaded (the page's copy empty), the stored
+  // messages are read from the store
+  p = await mcOpen(seed({ snapHold: ['c:cam_chunks'] }));
+  await mcPick(p, 'cam');
+  const emptyBefore = await p.evaluate(
+    () => __rt.held('c:cam_chunks') > 0 && !/cam message/.test(document.body.textContent),
+  );
+  r = await mcPaste(p, camCap(), 'cam');
+  ok(
+    emptyBefore &&
+      r &&
+      r.ok === true &&
+      /IMPORT OK: 1 new messages, #8/.test(r.msg) &&
+      (await get(p, 'meta/chat-cam')).lastI === 8,
+    "B94 IS2: with the chat's messages not loaded on the page, a backfill's stored messages are checked against the store and it imports (" +
+      emptyBefore +
+      ' ' +
+      (r && r.msg) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B94 IS2: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  // IS3: the wait (B): after the paste opens Camera Club, the import waits for its chunks to load; nothing is read or
+  // written for it until they arrive
+  p = await mcOpen(seed({ snapHold: ['c:cam_chunks'] }));
+  await mcPick(p, 'book');
+  const w0 = await mcNWrites(p);
+  await pasteOnly(p, camCap());
+  const waiting = await until(p, () => /Opening Camera Club/.test(document.getElementById('imp-note').textContent));
+  const gets0 = await p.evaluate(() => __rt.colGets.length);
+  const before = {
+    waiting: !!waiting,
+    reads: await p.evaluate(() => __rt.colGets.filter(c => c === 'cam_chunks').length),
+    writes: await camWrites(p, w0),
+    log: await get(p, 'refresh/lastImport-cam'),
+  };
+  await p.evaluate(() => __rt.releaseSnap('c:cam_chunks'));
+  r = await until(p, () => {
+    const v = __rt.get('refresh/lastImport-cam');
+    return v && v.state !== 'uploading' ? v : null;
+  });
+  const readAfter = await p.evaluate(n => __rt.colGets.slice(n).includes('cam_chunks'), gets0);
+  ok(
+    before.waiting &&
+      before.reads === 0 &&
+      before.writes === 0 &&
+      before.log === null &&
+      readAfter &&
+      r &&
+      r.ok === true &&
+      /IMPORT OK: 1 new messages, #8/.test(r.msg),
+    'B94 IS3: once the paste opens Camera Club, the import waits for its messages to load, then imports (' +
+      JSON.stringify(before) +
+      ' ' +
+      (r && r.msg) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B94 IS3: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  // IS4: the wait is bounded: messages that never load end it with a clear message, nothing saved
+  p = await mcOpen(seed({ snapHold: ['c:cam_chunks'], tune: { chunkWaitMs: 200 } }));
+  await mcPick(p, 'book');
+  const w1 = await mcNWrites(p);
+  r = await mcPaste(p, camCap(), 'cam');
+  ok(
+    r &&
+      r.ok === false &&
+      r.state === 'refused' &&
+      /Camera Club's messages didn't load \(waited 1 s\)\. Nothing saved\. Reload the page, then paste again\./.test(
+        r.msg,
+      ) &&
+      (await camWrites(p, w1)) === 0 &&
+      (await get(p, 'meta/chat-cam')).lastI === 7,
+    'B94 IS4: a chat whose messages never load ends the wait with a clear message and saves nothing (' +
+      (r && r.msg) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B94 IS4: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 const SECTIONS = {
+  importSwitch,
   groupsLinked,
   reactions,
   lateReactions,

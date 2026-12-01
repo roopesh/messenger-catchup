@@ -2,6 +2,18 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.77.1] - 2026-11-30
+**A backfill pasted while another chat is on screen is imported, not refused** (B94 #175, from the owner's hourly runs). PATCH (a page fix). Page 10.0; helper unchanged (5.1).
+
+### Fixed
+- **Seen on the owner's main chat (Nov 30, six hourly runs in a row):** the backfill for an owed GIF captured fine, but the page refused it: "#N doesn't match the stored message. Nothing saved." Each run fell back to `--no-backfill`, so the owed slot could never be fetched and would age out.
+- **Cause:** since v1.73.0 (#161) a paste opens the chat its capture names, which empties the page's copy of the messages until that chat's chunks load. The import read stored messages older than the newest chunk from that copy, so a backfill (which repeats stored messages) found them missing. A normal capture repeats none, so it passed. The page is left on the last run's last chat or group, so the main chat's import always switched.
+- **Now (the owner's pick: A+B):** the import reads the chunks holding the stored messages it checks fresh from the store (newest first, down to the capture's first message), never from the page's copy. And after a paste opens another chat, the import waits for that chat's messages to load ("Opening Camera Club… the import starts once its messages load"); if they don't load in 30 seconds, it says so and saves nothing.
+- ARCHITECTURE › Importer says so. Backlog: B94 done.
+
+### Tests
+- New page section `importSwitch`, with Camera Club's messages split over two chunks (#0–#3, #4–#7) and a capture of #2–#8: IS1, pasted from Book Club, opens Camera Club and imports; IS2, with Camera Club open but its chunks not loaded, imports (the store read alone); IS3, the import waits for the chunks snapshot, reading and writing nothing for Camera Club until it arrives; IS4, a snapshot that never comes ends the wait with a clear message and nothing saved. All four fail on page 9.9 with "#2 doesn't match the stored message". The stand-in runtime gains `snapHold` (a listener's first snapshot waits for `__rt.releaseSnap`), so the wait is tested by event, never by a sleep.
+
 ## [1.77.0] - 2026-11-30
 **A message quoted above a conversation has Reply here and React** (#176, the owner's report). MINOR (page change). Page 9.9; helper unchanged (5.1).
 
