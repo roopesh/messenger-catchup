@@ -1231,7 +1231,7 @@ class TestHelper2(unittest.TestCase):
         """G3a (#131): groupComment posts only with the opt-in, checks the group and post before typing, and outbox.md ›
         Group comments says what to do with each of its results (only unconfirmed may have posted, and stops posting)."""
         doc = section(in_skill("references", "outbox.md"), "Group comments")
-        code = self.src[self.src.index("async function mcGroupComment(") : self.src.index("/* notifs{since")]
+        code = self.src[self.src.index("async function mcGroupComment(") : self.src.index("/* notifs{")]
         errs = set(re.findall(r"err: '([\w-]+)'", code)) | set(re.findall(r"^\s+return \{ err: '([\w-]+)'", code))
         self.assertTrue(
             {"not-opted-in", "wrong-group", "wrong-post", "wrong-reply-target", "unconfirmed"} <= errs, errs

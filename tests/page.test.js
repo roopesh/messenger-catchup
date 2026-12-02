@@ -19414,6 +19414,36 @@ async function groupsImport() {
       JSON.stringify({ st1, st2 }) +
       ')',
   );
+  /* B97 (#185): the same notification id with new text (Facebook re-tops an aggregated one: "and 2 others") updates
+     the stored item and moves it to the top; the same text with another age or read state changes nothing */
+  const n0 = (await get(p, 'meta/chat-gear')).notifs;
+  const other = Object.assign({}, mention, { id: '7000000000000002', text: 'Ben Brooks replied to your comment.' });
+  await mcPaste(p, gcap(G, [], {}, [other]), 'gear');
+  const mention2 = Object.assign({}, mention, {
+    text: 'Cy Chen and 2 others mentioned you in a comment in Gear Swap. 1m',
+    age: '1m',
+  });
+  await mcPaste(p, gcap(G, [], {}, [mention2]), 'gear');
+  const n1 = (await get(p, 'meta/chat-gear')).notifs;
+  await mcPaste(
+    p,
+    gcap(G, [], {}, [
+      Object.assign({}, mention2, { age: '9m', text: mention2.text.replace(/1m$/, '9m'), unread: false }),
+    ]),
+    'gear',
+  );
+  const n2 = (await get(p, 'meta/chat-gear')).notifs;
+  ok(
+    n0.length === 1 &&
+      n1.length === 2 &&
+      n1[0].id === mention.id &&
+      n1[0].text === mention2.text &&
+      n1[1].id === other.id &&
+      JSON.stringify(n2) === JSON.stringify(n1),
+    'B97: a notification back with new text under its id replaces the stored one, now on top; the same text with another age or read state changes nothing (' +
+      JSON.stringify(n1.map(x => [x.id.slice(-2), x.text])) +
+      ')',
+  );
   // a capture from another group is refused
   await mcPaste(p, gcap('999', [post(5, 0)], {}), 'gear').catch(() => null);
   ok(!(await get(p, 'gear_posts/p' + post(5).pid)), 'G1: a capture from another group is refused, nothing stored');

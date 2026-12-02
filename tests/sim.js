@@ -2205,6 +2205,63 @@ sim('G1: groupPost', { s: 20 }, async b => {
   );
   await ctx.close();
 });
+/* B96 (#184): with stored comments known, groupPost used to stop at the first one on screen, so a reply under an older
+   comment, and older comments an earlier read missed, weren't read. It reads to the end of the comments whatever is
+   stored (A), and with want (the notification's comment and reply ids) checks it read them, answering missing (C). */
+sim('B96: groupPost reads past stored comments and checks the ids it was sent for', { s: 45 }, async b => {
+  const { ctx, p } = await fresh(b);
+  const M = { g_posts: '10', g_bump: '4:12' };
+  await gOpen(p, 'posts/2000000000000004/', '', M);
+  const all = await bridge(p, 'groupPost', {});
+  const cs = (all && all.comments) || [];
+  const tops = cs.filter(c => !c.rid).map(c => c.cid);
+  const target = '5000000000004001'; /* reply 1 to comment 0, the oldest top-level comment */
+  ok(
+    cs.length === 22 && cs.some(c => c.rid === target),
+    'B96 control: a read with nothing known has all 22, the reply under the oldest comment among them (' +
+      cs.length +
+      ')',
+  );
+  await gOpen(p, 'posts/2000000000000004/', '', M);
+  let r = await bridge(p, 'groupPost', { known: tops });
+  let got = (r && r.comments) || [];
+  ok(
+    got.length === 22 && got.some(c => c.rid === target),
+    'B96: every top-level comment stored, the reply under the oldest is still read (read ' + got.length + ')',
+  );
+  await gOpen(p, 'posts/2000000000000004/', '', M);
+  r = await bridge(p, 'groupPost', { known: [tops[0]] });
+  got = (r && r.comments) || [];
+  ok(
+    got.length === 22,
+    'B96: only the newest comment stored (an earlier partial read): all 22 read (read ' + got.length + ')',
+  );
+  const none = '5999999999999999';
+  await gOpen(p, 'posts/2000000000000004/', '', M);
+  r = await bridge(p, 'groupPost', { want: ['4000000000000400', target, none] });
+  ok(
+    r && JSON.stringify(r.missing) === JSON.stringify([none]) && r.comments.length === 22,
+    'B96: want with the oldest comment, a reply under it and an id not on the post answers missing: only the last (' +
+      JSON.stringify(r && r.missing) +
+      ')',
+  );
+  await gOpen(p, 'posts/2000000000000004/', '', M);
+  r = await bridge(p, 'groupPost', { run: 'b96', want: [target] });
+  ok(
+    r && JSON.stringify(r.missing) === '[]' && r.read === 22,
+    'B96: with run, the summary answer carries missing too (' + JSON.stringify(r && [r.read, r.missing]) + ')',
+  );
+  /* comments that load slowly (1.6 s after the scroll): want keeps it going until the oldest comment is read */
+  await gOpen(p, 'posts/2000000000000004/', '', Object.assign({ g_slow: '1600' }, M));
+  r = await bridge(p, 'groupPost', { want: ['4000000000000400'] });
+  ok(
+    r && JSON.stringify(r.missing) === '[]' && r.comments.some(c => c.cid === '4000000000000400' && !c.rid),
+    'B96: comments that load slowly: want keeps scrolling until the oldest comment it was sent for is read (' +
+      JSON.stringify(r && [r.comments.length, r.missing]) +
+      ')',
+  );
+  await ctx.close();
+});
 /* B77 (#128): a post known only from its comments or a notification is stored without author or text; opening it with
    groupPost fills it. The capture carries the open post's body (from the dialog's title when the profile_name marker
    isn't there), and a card this run's feed pass read wins over the dialog's read. */
@@ -2533,6 +2590,142 @@ sim('G1: notifs', { s: 12 }, async b => {
     r && r.reachedSince && r.items.length === 9 && !opened,
     'G1: notifs presses "See previous notifications" until the last one seen (9 newer), and never opens an item (' +
       JSON.stringify(r && [r.items.length, r.reachedSince, opened]) +
+      ')',
+  );
+  await ctx.close();
+});
+/* B97 (#185): Facebook moves an updated, aggregated notification back to the top with its old notif_id, so one cursor
+   (`since`) flipped between items, re-read old ones and cut off new ones under a re-topped cursor. notifs keeps a set
+   of seen keys (the id and the text without "Unread" and the age): an item is new when its key isn't in the set. */
+sim('B97: notifs keeps a set of seen keys', { s: 20 }, async b => {
+  const { ctx, p } = await fresh(b);
+  const NU = URL.replace(/messenger\.html$/, 'notifications/');
+  await p.goto(NU);
+  await p.waitForTimeout(400);
+  const id = n => String(7000000000000000 - n);
+  /* a re-top: the item moves to the top of the list, keeping its notif_id (and, with text, saying something new) */
+  const retop = (n, text) =>
+    p.evaluate(
+      ([i, text]) => {
+        const li = Array.from(document.querySelectorAll('[role="listitem"]')).find(x =>
+          x.innerHTML.includes('notif_id=' + i + '&'),
+        );
+        if (text) Array.from(li.querySelector('a').childNodes).find(x => x.nodeType === 3).textContent = text + ' ';
+        li.parentNode.prepend(li);
+      },
+      [id(n), text || ''],
+    );
+  /* a brand-new notification arrives on top */
+  const arrive = (nid, text) =>
+    p.evaluate(
+      ([nid, text]) => {
+        const li = document.createElement('div');
+        li.setAttribute('role', 'listitem');
+        const a = document.createElement('a');
+        a.setAttribute(
+          'href',
+          '/groups/1000000000000001/?post_id=2000000000000099&comment_id=4000000000009900&notif_id=' +
+            nid +
+            '&notif_t=group_post_comment&ref=notif',
+        );
+        a.append(document.createTextNode(text + ' '));
+        const t = document.createElement('span');
+        t.textContent = '1m';
+        a.append(t);
+        li.append(a);
+        document.getElementById('list').prepend(li);
+      },
+      [nid, text],
+    );
+  const ids = r => ((r && r.items) || []).map(x => x.id.slice(-2)).join(',');
+  /* the first run after the update: no set yet, no since: all six are new, and the answer seeds the set */
+  const r1 = await bridge(p, 'notifs', { more: 0 });
+  ok(
+    r1 && r1.items.length === 6 && Array.isArray(r1.seen) && r1.seen.length === 6 && r1.seen[0].startsWith(id(0) + ':'),
+    'B97: with no seen set, notifs reads as before and answers the keys it read as seen (' +
+      JSON.stringify(r1 && [r1.items.length, r1.seen]) +
+      ')',
+  );
+  let seen = r1.seen;
+  const run = async () => {
+    const r = await bridge(p, 'notifs', { seen, more: 3 });
+    if (r && r.seen) seen = r.seen;
+    return r;
+  };
+  await retop(4);
+  const r2 = await run();
+  await retop(2);
+  const r3 = await run();
+  await retop(4);
+  const r4 = await run();
+  ok(
+    r2 && r3 && r4 && !r2.items.length && !r3.items.length && !r4.items.length && r4.reachedSince === true,
+    'B97: an item already read and re-topped with the same text is never new again (the live flip) (' +
+      [ids(r2), ids(r3), ids(r4)].join(' / ') +
+      ')',
+  );
+  await arrive(id(-1), 'Ana Alvarez commented on a post in Gear Swap.');
+  await retop(4);
+  const r5 = await run();
+  ok(
+    r5 && ids(r5) === '01' && r5.seen.some(k => k.startsWith(id(-1) + ':')) && seen.length === 7,
+    'B97: a new item under a re-topped one is read, and joins the set (' + ids(r5) + ', ' + seen.length + ')',
+  );
+  /* B: a re-top that says something new ("and 2 others") is new; reading it (Unread gone) changes nothing */
+  await retop(3, 'Dee Diaz and 2 others sent you a friend request.');
+  const r6 = await run();
+  await p.evaluate(() =>
+    document.querySelectorAll('[role="listitem"] a span').forEach(s => s.textContent === 'Unread' && s.remove()),
+  );
+  const r7 = await run();
+  ok(
+    r6 && ids(r6) === '97' && /and 2 others/.test(r6.items[0].text) && r7 && !r7.items.length,
+    'B97: an item re-topped with new text is new once; the same items read (no "Unread") are not (' +
+      [ids(r6), ids(r7)].join(' / ') +
+      ')',
+  );
+  /* paging: keeps pressing "See previous notifications" while the last item loaded isn't in the set */
+  await p.goto(NU);
+  await p.waitForTimeout(400);
+  const full = await bridge(p, 'notifs', { more: 2 });
+  await p.goto(NU);
+  await p.waitForTimeout(400);
+  const r8 = await bridge(p, 'notifs', { seen: full.seen.slice(6), more: 3 });
+  const shown = await p.evaluate(() => document.querySelectorAll('[role="listitem"]').length);
+  ok(
+    full &&
+      full.items.length === 18 &&
+      r8 &&
+      r8.items.length === 6 &&
+      shown === 12 &&
+      r8.reachedSince === true &&
+      r8.seen.length === 18,
+    'B97: with the first six unseen, notifs pages once to reach a seen item, answers the six, and keeps the old keys (' +
+      JSON.stringify(r8 && [r8.items.length, shown, r8.seen.length]) +
+      ')',
+  );
+  /* the set keeps the newest 50: this read's keys first */
+  const old = Array.from({ length: 60 }, (_, k) => '1' + k + ':x');
+  await p.goto(NU);
+  await p.waitForTimeout(400);
+  const r9 = await bridge(p, 'notifs', { seen: old.concat(full.seen), more: 0, run: 'b97' });
+  ok(
+    r9 && r9.read === 0 && r9.seen.length === 50 && r9.seen[0] === full.seen[0] && r9.seen[6] === old[0],
+    'B97: the set answered keeps 50 keys, this read first (' + JSON.stringify(r9 && [r9.read, r9.seen.length]) + ')',
+  );
+  /* seeding from since (the first run after the update, with notifSeenTo stored): since cuts as before, every key
+     read seeds the set; with run, want lists each post's comment and reply ids */
+  await p.goto(NU);
+  await p.waitForTimeout(400);
+  const r10 = await bridge(p, 'notifs', { since: id(3), more: 3, run: 'b97b' });
+  ok(
+    r10 &&
+      r10.read === 3 &&
+      r10.reachedSince === true &&
+      r10.seen.length === 6 &&
+      JSON.stringify(r10.want['2000000000000002']) === JSON.stringify(['4000000000000002', '5000000000000002']),
+    'B97: since still cuts when there is no set, and seeds it with every key read; want gives the ids per post (' +
+      JSON.stringify(r10 && [r10.read, r10.seen.length, r10.want]) +
       ')',
   );
   await ctx.close();

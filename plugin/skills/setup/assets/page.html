@@ -3318,7 +3318,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.3";
+  const PAGE_VERSION = "10.4";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -12109,13 +12109,21 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       newCmts += add.length;
       if (add.length) await cref.set({ pid, comments: have.concat(add) });
     }
-    /* this group's notifications (newest first, by id; the last 50 kept): Needs you lists the mentions and replies */
-    const seenN = new Set((meta.notifs || []).map(x => x.id));
-    const notifs = cap.notifs
-      .filter(x => x && x.id && !seenN.has(x.id))
-      .map(x => Object.assign({}, x, { at: now }))
-      .concat(meta.notifs || [])
-      .slice(0, 50);
+    /* this group's notifications (newest first, by id; the last 50 kept): Needs you lists the mentions and replies.
+       B97 (#185): a known id back with new text (Facebook re-tops an aggregated one: "and 2 others") replaces the
+       stored item, on top; the same text with another age or read state changes nothing */
+    const nText = x =>
+      String(x.text || "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/^Unread\s*/, "")
+        .replace(/\s*\d+[mhdwy]$/, "");
+    const oldN = new Map((meta.notifs || []).map(x => [x.id, nText(x)]));
+    const fresh = cap.notifs
+      .filter(x => x && x.id && (!oldN.has(x.id) || oldN.get(x.id) !== nText(x)))
+      .map(x => Object.assign({}, x, { at: now }));
+    const freshIds = new Set(fresh.map(x => x.id));
+    const notifs = fresh.concat((meta.notifs || []).filter(x => !freshIds.has(x.id))).slice(0, 50);
     await S.db
       .doc("meta/chat")
       .set(
@@ -14699,7 +14707,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* the helper this page shipped with: npm run sync writes it from assets/helper.user.js's @version. A Chrome is
      behind when its helper is older than this or than versions.helper, whichever is higher: versions.helper is
      written by Claude, and a stale one (v1.35.0 refreshes wrote 2.1 while shipping 2.3) hid every notice. */
-  const HELPER_VERSION = "5.2";
+  const HELPER_VERSION = "5.3";
   const VERSIONS_FRESH_DAYS = 30; /* a Chrome not used for a refresh in 30 days is left out */
   const NO_NAME = "Chrome"; /* the key a run writes when list_connected_browsers gives no name: any of the named ones */
   const INSTALL_DOCS = "https://github.com/roopesh/messenger-catchup#install";
