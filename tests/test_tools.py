@@ -410,6 +410,7 @@ class TestSkillReferences(unittest.TestCase):
                 "restore",
                 "restore-summary",
                 "run-plan",
+                "rx-sync",
                 "scan-args",
                 "versions",
             ],
@@ -423,6 +424,7 @@ class TestSkillReferences(unittest.TestCase):
             "run-plan": "chats.md",
             "allchats": "chats.md",
             "versions": "database.md",
+            "rx-sync": "reactions.md",
         }
         for c in cmds:
             where = in_skill("references", rare[c]) if c in rare else in_skill("SKILL.md")

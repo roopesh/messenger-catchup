@@ -1193,9 +1193,17 @@ class TestLateReactions(unittest.TestCase):
         # open question #8 (Ana) and the mention #1 (Ben), newest first; back to the marker, else the last refresh
         self.assertEqual(
             self.recheck(10, 4, None, "0123456789abcdef"),
-            {"rxBack": 6, "rxIds": ["mid.8", "mid.1"], "rxSum": "0123456789abcdef"},
+            {
+                "rxBack": 6,
+                "rxIds": ["mid.8", "mid.1"],
+                "rxSum": "0123456789abcdef",
+                "rxHave": {"mid.8": {}, "mid.1": {}},
+            },
         )
-        self.assertEqual(self.recheck(10, None, 7, None), {"rxBack": 4, "rxIds": ["mid.8", "mid.1"]})
+        self.assertEqual(
+            self.recheck(10, None, 7, None),
+            {"rxBack": 4, "rxIds": ["mid.8", "mid.1"], "rxHave": {"mid.8": {}, "mid.1": {}}, "rxFrom": "last"},
+        )
         self.assertEqual(self.recheck(10, -1, None, None)["rxBack"], 0, "no marker, no last refresh: none")
         self.assertEqual(self.recheck(10, 10, 3, None)["rxBack"], 0, "caught up through the newest")
 
@@ -1215,6 +1223,38 @@ class TestLateReactions(unittest.TestCase):
         many = ["mid.w%d" % k for k in range(25)]
         self.assertEqual(self.recheck(10, None, None, None, many)["rxIds"], many[: catchup.RX_IDS])
         self.assertEqual(self.recheck(10, None, None, None, None)["rxIds"], ["mid.8", "mid.1"])
+
+    def test_b95_the_stored_reactions_of_each_message_read_by_id(self):
+        """B95 (#183): the helper compares each message it reads by id with what's stored (rxHave), instead of a digest
+        that changed with which of them a run got to; an rxWant message gets none, so reading it always captures"""
+        al = r(os.path.join(self.e.work, "all.json"))
+        al[8] = dict(al[8], x="2 👍", xw=[["Cy", "👍"], ["You", "👍"]])
+        al[1] = dict(al[1], x="1 😂")
+        w(os.path.join(self.e.work, "all.json"), al)
+        out = self.recheck(10, 4, None, "6:0123456789abcdef", ["mid.1"])
+        self.assertEqual(out["rxIds"], ["mid.1", "mid.8"])
+        self.assertEqual(out["rxHave"], {"mid.8": {"x": "2 👍", "xw": [["Cy", "👍"], ["You", "👍"]]}})
+        self.assertNotIn("rxFrom", out, "a catch-up marker: the next run reads this run's range again too")
+        self.assertEqual(self.recheck(10, None, 7, None)["rxFrom"], "last", "no marker: back to the last refresh only")
+        self.assertEqual(self.recheck(10, -1, None, None)["rxFrom"], "last")
+
+    def test_b95_rx_sync_brings_work_up_to_the_page(self):
+        """B95: a reactions-only import changed #8 on the page; WORK's copy follows, so the next scan-args hands the
+        helper what the page stores (else every quiet run would paste again)"""
+        al = r(os.path.join(self.e.work, "all.json"))
+        run = os.path.join(self.t.name, "rxrun")
+        w(os.path.join(run, "chunks", "c0000.json"), {"start": 0, "msgs": [dict(al[8], x="1 👍", xw=[["You", "👍"]])]})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            catchup.rx_sync(self.e.work, run)
+        self.assertIn("reactions updated on #8", buf.getvalue())
+        self.assertEqual(self.recheck(10, 4, None, None)["rxHave"]["mid.8"], {"x": "1 👍", "xw": [["You", "👍"]]})
+        with contextlib.redirect_stdout(io.StringIO()) as again:
+            catchup.rx_sync(self.e.work, run)
+        self.assertIn("WORK already matched", again.getvalue())
+        w(os.path.join(run, "chunks", "c0000.json"), {"start": 0, "msgs": [dict(al[8], t="edited")]})
+        with self.assertRaisesRegex(AssertionError, "stored copy differs"):
+            catchup.rx_sync(self.e.work, run)
 
 
 class TestScanArgs(unittest.TestCase):
@@ -1254,6 +1294,8 @@ class TestScanArgs(unittest.TestCase):
                 "rxBack": 4,
                 "rxIds": ["mid.8", "mid.1"],
                 "rxSum": "3:abc",
+                "rxHave": {"mid.8": {}, "mid.1": {}},
+                "rxFrom": "last",
             },
         )
         self.assertEqual(rest, [])
