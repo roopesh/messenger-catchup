@@ -2417,7 +2417,8 @@
       scroll-behavior: auto !important;
     }
   }
-  /* Several chats (F1): the title names the chat on screen (F51: Chats lists them), Settings ⚙ is a bottom sheet, All chats shows a card per chat.
+  /* Several chats (F1): the title names the chat on screen (F51: Chats lists them), Settings ⚙ is a bottom sheet,
+     All chats shows a card per chat.
      A chat's colour (--c1 to --c4, readable in both themes) only helps scanning: its tag text carries the meaning. */
   .titlebar {
     display: flex;
@@ -2451,10 +2452,8 @@
   /* F51: the chats in a column on the left from 960 px (the board's #177 layout: sticky, never taller than the window,
      scrolling on its own, beside the content and never over it); under 960 px a folded "Chats (N)" list at the top,
      in the page's flow, which a pick folds again. Shown with two or more chats or groups; a one-chat page has its
-     title and a small Add a chat beside it. The body carries .cols while Chats shows. */
-  body:not(.cols) > .chatnav {
-    display: none;
-  }
+     title and a small Add a chat beside it. Their parent (the body) carries .chats-cols while Chats shows; hidden,
+     Chats takes no room. */
   .chatnav {
     padding-top: 16px;
   }
@@ -2499,25 +2498,25 @@
     }
   }
   @media (min-width: 960px) {
-    /* the body is the grid, so the page's markup keeps its place: Chats and the content in one row, anything else
+    /* the parent is the grid, so the page's markup keeps its place: Chats and the content in one row, anything else
        in the flow (none today: the sheet and the notes are fixed) under both */
-    body.cols {
+    .chats-cols {
       display: grid;
       grid-template-columns: 260px minmax(0, 880px);
       column-gap: 24px;
       justify-content: center;
       align-items: start;
     }
-    body.cols > .chatnav {
+    .chats-cols > .chatnav {
       grid-area: 1 / 1;
     }
-    body.cols > .wrap {
+    .chats-cols > .wrap {
       grid-area: 1 / 2;
       margin: 0;
       width: 100%;
       min-width: 0;
     }
-    body.cols > :not(.chatnav, .wrap) {
+    .chats-cols > :not(.chatnav, .wrap) {
       grid-column: 1 / -1;
     }
     .chatnav {
@@ -19840,7 +19839,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (!nav) return;
     const shown = (S.chats || []).filter(isShown);
     const cols = shown.length > 1;
-    document.body.classList.toggle("cols", cols);
+    /* the element holding Chats and the content (the body, unless the host wraps the page) is the grid */
+    nav.parentElement.classList.toggle("chats-cols", cols);
     nav.hidden = !cols;
     const one = $("#add-one");
     one.hidden = cols || !shown.length;
