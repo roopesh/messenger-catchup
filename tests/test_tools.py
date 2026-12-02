@@ -1344,7 +1344,7 @@ class TestHelper2(unittest.TestCase):
         helper = in_skill("references", "helper.md")
         for s in (
             "never pick one yourself",
-            "names the browser used",
+            "names the Chrome used, by its name",
             "page language",
             "24-hour clock",
             "go backwards",
@@ -2631,7 +2631,7 @@ class TestSendReplies(unittest.TestCase):
     def test_finds_the_tab_as_a_refresh_does(self):
         s4 = self.step("Find the Messenger tab")
         for must in (
-            "`tabs_context_mcp` (more than one Chrome connected: `references/helper.md` › Which Chrome)",
+            "The Chrome by `references/helper.md` › Which Chrome (`meta/chat.runChrome` first), then `tabs_context_mcp`.",
             "If it's open on a chat not on the page (`meta/chat.chats`), the user is using it: don't take it over",
             "Navigate it to `meta/chat.chatUrl`",
             "`document.visibilityState`",
@@ -3103,6 +3103,71 @@ class TestNoUnclosedFiles(unittest.TestCase):
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
             self.assertEqual(unclosed_files(root), [".github/c.py:1", "tools/a.py:1", "tools/b.py:2"])
+
+
+class TestChromeNames(unittest.TestCase):
+    """B100 (#193): a Chrome is named only by the name the user gave it on the page (meta/chat.chromeNames), never by
+    Claude in Chrome's label ("Browser 1", which swaps on reconnect). B81 (#137): every run that uses Chrome selects
+    the Chrome the user chose on the page (meta/chat.runChrome) and stops when it isn't connected."""
+
+    def skill_texts(self):
+        out = {}
+        for root, _, files in os.walk(os.path.join(ROOT, "plugin", "skills")):
+            for f in files:
+                if f.endswith(".md"):
+                    p = os.path.join(root, f)
+                    with open(p, encoding="utf-8") as fh:
+                        out[os.path.relpath(p, ROOT)] = fh.read()
+        self.assertGreater(len(out), 20)
+        return out
+
+    def test_no_skill_text_quotes_or_stores_the_extensions_label(self):
+        for name, text in self.skill_texts().items():
+            self.assertNotRegex(text, r"(?i)\bBrowser ?(\d|N)\b", name + " quotes one of the extension's labels")
+            self.assertNotIn("{name, helper, at}", text, name + " tells runs to store the label")
+            self.assertNotRegex(text, r'"name":\s*"', name + " shows a stored name in an example")
+            self.assertNotIn("display name", text, name + " tells Claude to use the extension's display name")
+        db = in_skill("references", "database.md")
+        versions = section(db, "Versions")
+        self.assertIn("never write the extension's label (a `name`) into an entry or anywhere else", versions)
+        self.assertIn('`"name": {"__delete__": true}` inside that entry', versions)
+        self.assertIn('browsers:{"<deviceId>":{helper, at}}', versions)
+        which = section(in_skill("references", "helper.md"), "Which Chrome")
+        self.assertIn("Never quote, store or repeat Claude in Chrome's own label for a Chrome", which)
+        self.assertIn('`meta/chat.chromeNames["<deviceId>"]`', which)
+        self.assertIn('"an unnamed Chrome (6c1d2e3f)"', which)
+        self.assertIn("list each connected Chrome by its name (Naming a Chrome)", which)
+
+    def test_no_label_check_catches_a_label(self):
+        bad = "Every report names the browser, for example \"Chrome 'Browser 2', helper 2.1\"."
+        self.assertRegex(bad, r"(?i)\bBrowser ?(\d|N)\b")
+
+    def test_runs_select_the_users_chrome(self):
+        which = section(in_skill("references", "helper.md"), "Which Chrome")
+        for s in (
+            "`meta/chat.runChrome` is a `deviceId` the user chose on the page",
+            "`select_browser` it (unless it's already `inUse`)",
+            "never use another Chrome instead",
+            '`{state:"error",step:"chrome",chrome:"<deviceId>",message:"<its name> isn\'t connected"}`',
+            "**Why choosing it is allowed:**",
+            "must never pick one itself",
+            "never write `runChrome`",
+            "never pick one yourself",
+        ):
+            self.assertIn(s, which)
+        self.assertIn("`meta/chat.runChrome`", step(in_skill("SKILL.md"), 2))
+        self.assertIn("`meta/chat.runChrome`", read(REPLIES, "SKILL.md"))
+        self.assertIn("It checks approval, the lock and `runChrome`", read(REPLY_CHECK, "SKILL.md"))
+
+    def test_page_names_chromes_by_chromenames_only(self):
+        page = in_skill("assets", "page.html")
+        body = re.search(r"function updateNotices\(.*?\n  \}\n", page, re.S).group(0)
+        self.assertIn("chromeName(meta, key)", body)
+        self.assertNotRegex(body, r"\bb\.name\b")
+        self.assertNotRegex(page, r"browsers\[[^\]]+\]\.name\b")
+        db = in_skill("references", "database.md")
+        for f in ("chromeNames", "runChrome"):
+            self.assertRegex(db, r"(?m)^- `meta/chat\.%s` \([^)]*written only by the page, never by Claude\)" % f)
 
 
 if __name__ == "__main__":

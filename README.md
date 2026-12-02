@@ -37,6 +37,7 @@ You can ask in plain words; each also runs as a slash command.
 - **Chrome** with the **Claude in Chrome** extension, signed in to the same Claude account.
 - Keep the **Claude Desktop app** open on that computer, signed in to the same account (Claude in Chrome needs it when Claude runs from claude.ai, the phone, Cowork or a scheduled run).
 - **Facebook signed in**, language set to **English**.
+- **Several Chromes?** Settings › For all chats › **Your Chromes** lists the Chromes your refreshes ran in. Name each one (the page and Claude's reports use your names, never Claude in Chrome's own labels, which change when it reconnects) and choose the Chrome for runs: refreshes and reply runs then use it, and stop with a note when it isn't connected. With no choice, Claude asks when several are connected, and a scheduled run stops.
 - Keep the Messenger tab Claude opens **open and in front** in its window.
 - Missed runs are skipped; the next run catches up.
 

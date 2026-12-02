@@ -3798,7 +3798,7 @@ async function refreshRun({ db, chrome, log, order = x => x }) {
       },
     ],
     [
-      '2. `tabs_context_mcp`',
+      '2. **The Chrome:**',
       async () => {
         await chrome.tabs();
         await chrome.navigate(R.meta.chatUrl);

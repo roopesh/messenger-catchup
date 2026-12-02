@@ -2,6 +2,28 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.86.0] - 2026-12-02
+**Your Chromes: name each Chrome, and choose the one runs use** (B100 #193, the owner's pick: option B; B81 #137, the owner's pick: option A). MINOR (page features, skill procedure). Page 10.9; helper 5.4 (unchanged).
+
+### Fixed
+- **B100, seen (owner, Dec 2):** the page and run reports named Chromes by Claude in Chrome's labels ("Browser 1", "Browser 2"), which swap when the extension reconnects, so the helper-behind notice named the wrong Chrome; nothing stored a name the user chose.
+- **B81, seen (Nov 27):** a "send replies" run with two Chromes connected stopped with "several Chrome browsers connected: choose one", and auto-approved replies waited up to 30 minutes for the next refresh.
+
+### Added
+- **Settings › For all chats › Your Chromes (page):** each Chrome a refresh recorded (`meta/chat.versions.browsers`, by `deviceId`), newest first, with its short id, last helper and last refresh, and a name field ("Name it" until named). A name is trimmed, its spaces folded, capped at 40 characters, shown as text, and saved on Enter or on leaving the field as one field, `meta/chat.chromeNames.<deviceId>` (a cleared one writes `null`).
+- **Chrome for runs (page):** a select of No choice and each Chrome by its name, saved as `meta/chat.runChrome` (a `deviceId`, or `null`). The chosen row is marked "runs use it" and says whether the last refresh ran in it, or that the last run stopped because it wasn't connected.
+- **Runs use the chosen Chrome (skills):** `references/helper.md` › Which Chrome, read by refresh step 2 and replies step 4 (and so by a reply check that hands over): with `runChrome` set, `list_connected_browsers`, `select_browser` that `deviceId`, and when it isn't connected stop with `refresh/status` `{state:"error",step:"chrome",chrome,message:"<its name> isn't connected"}`, never using another Chrome. It explains why this is allowed: Claude in Chrome says never to pick a Chrome yourself, and here the user made the choice on their page. With no choice, runs behave as before; a scheduled run's stop now points at Your Chromes.
+
+### Changed
+- **The page names a Chrome only by the user's name:** the helper-behind notices (D and E) say "Chrome “Work Mac”", or "an unnamed Chrome (last used Dec 1)" with a Name it button that opens Your Chromes at its field. A label a run stored (an entry's `name`, or the key of an entry from before v1.56) never reaches the page, its notice's dismissal key included.
+- **Runs never store or quote the extension's label:** `references/database.md` › Versions writes `browsers.<deviceId>` as `{helper, at}`, drops a stored `name` (`{"__delete__": true}`) and drops old keys that aren't a `deviceId`; reports, questions and status messages name a Chrome by `chromeNames`, else "an unnamed Chrome (6c1d2e3f)" with a pointer to Your Chromes, and asking which Chrome lists them by those names. The "Browser 1" example is gone. Copies in replies and setup by `npm run sync`.
+- `references/database.md` documents `meta/chat.chromeNames` and `meta/chat.runChrome` (page-only). README (Requirements), STATUS, DECISIONS (a Chromes table), ARCHITECTURE. Backlog: B100 and B81 done; their live checks go to L1. The one-time seed of the owner's two names (option B) is done by hand on their page after the release, not by the plugin.
+
+### Tests
+- Page: notices name Chromes by `chromeNames` and never show a stored "Browser 1"/"Browser 2" anywhere on the page (markup, text, field values), after a swap of labels too; an unnamed Chrome reads "an unnamed Chrome (last used <day>)" with Name it, which opens Settings at its "Name it" field; an old label-keyed entry is unnamed, has no Name it and its key is nowhere on the page; a blank or non-text name is no name; a dismissal follows the `deviceId` through a rename. New section `chromes`: the list (newest first, not the `"Chrome"` key or an old key), saving writes exactly `{chromeNames:{<id>: name}}` (trimmed, capped at 40, markup as text, cleared to `null`) and `{runChrome}`; a run's write pinned before the page's is refused, and sent again keeps both; the choice round-trips through a reload; the chosen row shows a run that found it missing and a refresh that ran in it; no sideways scroll at 390 px; the empty list. The notice tests' Chromes "Home" and "Work Mac" are named in `chromeNames`.
+- Python (`test_tools.py`): no skill text quotes the extension's labels, tells runs to store `name`, or uses its display name; Which Chrome has the `runChrome` rules, the reasoning and the naming rule; refresh, replies and reply-check name `runChrome`; the page reads no stored `name`; both fields documented as page-only.
+- Sim: the refresh steps' marker for step 2 follows its new start.
+
 ## [1.85.0] - 2026-12-02
 **The chats in a column on the left on a wide window, and a folded Chats list on a phone** (F51 #187, the owner's pick: option B). MINOR (page features). Page 10.8; helper 5.4 (unchanged).
 

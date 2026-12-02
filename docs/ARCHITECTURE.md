@@ -227,11 +227,12 @@ SKILL.md lists the core schema; this is the full set the code touches.
 |---|---|---|
 | `meta/chat` | Claude at setup | `kind`, `pageVersion`, `thread`, `chatUrl`, `threadName`, `shortName`, `ownerName`, `ownerAliases`, `topic`, `outboxAuto`, `refreshPhrase`, `tz`, `helper`, `chunkSize`, `schedule` (`{mode, every, hours, tz}`, `mode` chain/recurring/manual), `replyCheck`, `helperPost` (only when the user asks), initial `lastI:-1`, `anchorMids:[]`, `markerMode`, `markerFrom` |
 | | Page Settings (F1) | `chats` (every chat and group on the page), `outboxAuto`, `chatEvery`, `photoPack` |
+| | Page Settings › Your Chromes (B100, B81; v1.86.0) | `chromeNames` `{"<deviceId>": "<the user's name>" \| null}` (one field per `update`), `runChrome` (a `deviceId` or `null`): the page names each Chrome by `chromeNames` only, and every run that uses Chrome selects `runChrome` and stops when it isn't connected |
 | | Page importer | `lastI`, `lastMid`, `lastT`*, `anchorMids`, `ownLastI`, `ownLastMid`* |
 | | Page importer (v1.22.0) | `photosOwed` `{n,fromI,toI,at}` or `null`, `assetUsage` `{files,bytes,maxFiles,maxBytes,at}` |
 | | Page UI | `markerMode`, `markerSetAt`*, `markerFrom`, `markerTo`*, `caughtUpI`, `caughtUpAt`* |
 | `meta/marks` | Page UI (B99, v1.84.0) | one field per Mark caught up press, the newest 20: `{at, chat (a key or "all"), i (a message number or "group"), run, kept?, marks?, skipped?}` |
-| | Claude per refresh | `lastRefresh`, `coverage`, `ideasSeenAt`, `versions` (with every `lastRefresh`: `{page, helper, refresh, browsers{"<deviceId>":{name, helper, at}}}`, what that refresh's skill ships and the helper each Chrome ran, keyed by Claude in Chrome's device id since v1.56.0 (B55; older entries keyed by the Chrome's name are still read); the page's update notices read it and name the Chrome by `name`) |
+| | Claude per refresh | `lastRefresh`, `coverage`, `ideasSeenAt`, `versions` (with every `lastRefresh`: `{page, helper, refresh, browsers{"<deviceId>":{helper, at}}}`, what that refresh's skill ships and the helper each Chrome ran, keyed by Claude in Chrome's device id since v1.56.0 (B55); since v1.86.0 (B100) runs store no label and drop a stored `name`, and the page's update notices name the Chrome by `chromeNames`, else "an unnamed Chrome" with Name it, never by the extension's label) |
 | | (no longer read) | `dates` (left in old pages; the page stopped reading it in v1.7.3) |
 | `chunks/cNNNN` | Page importer | `{start, msgs}` |
 | `threading/*` | Claude (from catchup.py's manifest) | `current` + blocks (layout above); merged: `convs[{id,title,members}]`, `links{i:[parent,type]}`, `to`, `note`, `builtAt`* |
