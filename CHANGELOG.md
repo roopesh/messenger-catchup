@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.85.0] - 2026-12-02
+**The chats in a column on the left on a wide window, and a folded Chats list on a phone** (F51 #187, the owner's pick: option B). MINOR (page features). Page 10.8; helper 5.4 (unchanged).
+
+### Added
+- **Chats, a column on the left from 960 px wide:** All chats (with its total "need you"), each chat and group with its tag, "need you" count and its state line when paused or waiting for its first refresh, then Add a chat, as the title menu listed them. One click switches, from anywhere on the page, and the chat opens at its top. The board's #177 layout: 260 px, sticky, never taller than the window, scrolling on its own, beside the content and never over it. While this tab stores photos or packs, the other chats are disabled, with the note the menu showed.
+- **Under 960 px, a folded "Chats (N)" list** at the top of the page (with All chats' "need you" total), in the page's flow so it pushes the page down rather than covering it. A pick folds it again; so does Escape.
+- The title names the chat on screen and is no longer a menu. A page with one chat has no Chats: its title, and a small Add a chat beside it (Settings ⚙ › Add a chat as before).
+
+### Changed
+- "Pick … in the title" in the page's notes now says "in Chats". Setup's `SKILL.md` says where Add a chat is now (Add a chat beside the title, or in Chats); `references/chats.md`, `references/database.md` and `references/reactions.md` say Chats for the title's list. README, STATUS, ARCHITECTURE, DECISIONS. Backlog: F51 done.
+
+### Tests
+- Page section `chatColumn`: at 1440 and 1000 px and at phone width (390), with 2 and 12 chats: no sideways scroll; the column sits beside the content and no point on the content's edge hits it, at the top and scrolled far down; sticky and no taller than the window, and at 420 px tall it scrolls on its own and an entry scrolled into it opens with one click; one click switches (and All chats goes back), the title naming the chat; on a phone the folded list opens, switches, folds again and folds on Escape, above the title and in the flow; each entry's name, tag, count, state line and disabled state read exactly as the last release's title menu read them from the same database; narrowing to 700 px folds the column and widening brings it back; a one-chat page's Add a chat opens Settings at Add a chat. Every step waits for the state it needs, with no fixed waits.
+- The tests that used the title menu pick in Chats (`mcPick` opens the folded list first under 960 px, and waits for the view it picked). BD12 measured from the first `nav` on the page, which is now Chats; it measures from the tabs (`nav.tabs`), as it meant to.
+
 ## [1.84.0] - 2026-12-02
 **Mark caught up sticks: All chats folds what you've caught up on, a marker never goes back, a log of presses, and groups get a marker** (B99 #191, the owner's pick: A + B + C). MINOR (page features, a refresh step). Page 10.7; helper unchanged.
 
