@@ -14,7 +14,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | B95 | P2 | bug | A quiet chat pastes a reactions-only capture on every run: the reactions digest (`rxSum`) includes the messages read by id, which differ from run to run (#183) |
 | B81 | P2 | bug | A reply run stops with "several Chrome browsers connected: choose one" instead of picking a Chrome as `references/helper.md` › Which Chrome says (#137) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
-| B98 | P3 | bug | Decision board: the Decide box asks for a yes before showing the option, and deciding takes the options fold plus a separate Decided switch (#188; the board isn't in the repo) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -46,11 +45,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 ### B66 · P3 · A refresh note about a hidden box on All chats
 - **Seen (Nov 26, B56's scratch check on claude.ai):** under All chats, `renderRefresh` still ends the note with "The choice above only filters what's shown; it doesn't fetch anything.", but the Show messages box is hidden there (`body.allchats` hides the window, marker and strip). To do: leave that sentence out under All chats, or hide the note's second half there, with a page test.
-
-### B98 · P3 · Decision board: deciding takes two places and three steps (#188)
-- **Seen (owner, Dec 2):** "What I need from you: Decide" recommends an option by name with Go with X and See all options; the owner can't agree without seeing the option, and has to open the options to decide anyway.
-- **Cause (the board's `needBlock` and `renderItem`):** the box shows no option's content; the Options fold is closed, its radios save only the choice, and Decided is a separate switch below the recommendation.
-- **Fix (the owner's stated design):** a Go with button on each option card (choice and Decided in one click), Need more info and Park as small buttons there, the fold open while a decision is needed, the top box a pointer to it, the overview cards listing each option's one line with its own Go. Board only; no plugin release. (Being built on the board now; if it's live before your PR merges, leave this row out and say so in your report.)
 
 ---
 
