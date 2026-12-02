@@ -40,7 +40,11 @@
                                      refresh's messages start, else none), rxIds (Messenger ids: first the messages of
                                      the user's reactions Claude couldn't confirm, meta/chat.rxWant (#168), then the
                                      open questions and Needs you messages of the last 3 days, newest first, at most
-                                     20 in all, never the user's own) and rxSum (meta/chat.rxSum, passed through).
+                                     20 in all, never the user's own), rxSum (meta/chat.rxSum, passed through),
+                                     rxHave (B95: WORK's stored x/xw for each rxIds message, none for rxWant's) and
+                                     rxFrom "last" when there's no catch-up marker.
+  catchup.py rx-sync WORK RUNDIR     B95: after a reactions-only import that changed stored messages, bring WORK's copy
+                                     of their reactions up to the chunks in RUNDIR (the ones the toast names).
   catchup.py restore-summary WORK RUNDIR BACKUPDIR [DECISIONS] [--dry-run] [--backup=NAME]
                                      Put back what sessions before v1.17 dropped from the summary, from the copy they saved
                                      in the page's `backups` collection (BACKUPDIR = out_dir with backups/*.json; its parts,
@@ -1967,7 +1971,46 @@ def recheck(work, last, caught, frm, rxsum, want=None):
     out = {"rxBack": max(0, back), "rxIds": ids}
     if rxsum:
         out["rxSum"] = rxsum
+    # B95: what WORK stores for each message read by id, so the helper compares the reads one by one; none for an
+    # rxWant message (a reaction Claude couldn't confirm), so reading one always captures
+    bym = {m["m"]: m for m in al if m.get("m")}
+    have = {}
+    for mid in ids:
+        if mid in (want or []) or mid not in bym:
+            continue
+        m = bym[mid]
+        have[mid] = {k: m[k] for k in ("x", "xw") if m.get(k)}
+    if have:
+        out["rxHave"] = have
+    if caught is None or caught < 0:
+        out["rxFrom"] = "last"  # no catch-up marker: the next run reads back only to this run's new messages
     return out
+
+
+def rx_sync(work, run):
+    """`catchup.py rx-sync WORK RUNDIR` (B95): after a reactions-only import that changed stored messages, WORK's copy
+    of their reactions (x, xw) is brought up to the chunks in RUNDIR, so the next scan-args hands the helper what the page
+    stores. Changes nothing else; a chunk message that differs in more than its reactions stops it."""
+    al = _load(work + "/all.json")
+    byi = {m["i"]: m for m in al}
+    ms = []
+    for f in sorted(glob.glob(_in(run, "chunks") + "/*.json")):
+        ms += _load(f)["msgs"]
+    assert ms, "no chunks in %s: get the chunks the import toast names into it with out_dir" % run
+    got = _rx_merge(al, byi, ms)
+    _dump(al, work + "/all.json")
+    print("rx-sync ok: %s" % ("reactions updated on #" + ", #".join(map(str, got)) if got else "WORK already matched"))
+
+
+def _rx_merge(al, byi, ms):
+    """Stored messages in `ms` whose reactions differ from WORK's copy (al, byi): updated in place; returns their i."""
+    got = []
+    for m in ms:
+        if m["i"] in byi and byi[m["i"]] != m:
+            assert _no_rx(byi[m["i"]]) == _no_rx(m), ("stored copy differs", m["i"])
+            al[m["i"]] = byi[m["i"]] = m
+            got.append(m["i"])
+    return got
 
 
 BACKFILL_BEHIND = 300  # the page gives up owed photos further behind the newest than this (references/photos.md)
@@ -2309,12 +2352,7 @@ def build(work, run, specp):
     al = _load(work + "/all.json")
     byi = {m["i"]: m for m in al}
     assert (al[-1]["i"] if al else -1) == base == len(al) - 1, (len(al), base)
-    rxnew = []  # B69: stored messages whose reactions the page updated since WORK read them
-    for m in ms:
-        if m["i"] in byi and byi[m["i"]] != m:
-            assert _no_rx(byi[m["i"]]) == _no_rx(m), ("stored copy differs", m["i"])
-            al[m["i"]] = byi[m["i"]] = m
-            rxnew.append(m["i"])
+    rxnew = _rx_merge(al, byi, ms)  # B69: stored messages whose reactions the page updated since WORK read them
     new = sorted({m["i"]: m for m in ms if m["i"] > base}.values(), key=lambda m: m["i"])
     N = {m["i"]: m for m in new}
     if not new and ms:
@@ -3893,6 +3931,8 @@ if __name__ == "__main__":
         if len(a) != 3 or len(sys.argv) - 2 - len(a) > 1:
             sys.exit(__doc__)
         scan_args(a[0].rstrip("/"), a[1].rstrip("/"), a[2], "--no-backfill" in sys.argv)
+    elif cmd == "rx-sync":
+        rx_sync(sys.argv[2].rstrip("/"), sys.argv[3].rstrip("/"))
     elif cmd == "restore-summary":
         a = [x for x in sys.argv[2:] if not x.startswith("--")]
         bk = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--backup=")]

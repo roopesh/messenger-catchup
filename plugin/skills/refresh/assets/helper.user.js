@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.3
+// @version      5.4
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.3';
+  window.__mcHelper = '5.4';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.3');
+  root.setAttribute('data-mc-helper', '5.4');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -1177,7 +1177,17 @@
             (Array.isArray(OPT.rxIds) ? OPT.rxIds : []).filter(m => typeof m === 'string' && m && !inWin.has(m)),
           ),
         ].slice(0, RXID_MAX);
-        const RI = (R.rx.ids = { want: IDS.length, read: 0, none: 0, noopen: 0, empty: 0, notfound: 0, cap: false });
+        const RI = (R.rx.ids = {
+          want: IDS.length,
+          read: 0,
+          none: 0,
+          noopen: 0,
+          empty: 0,
+          notfound: 0,
+          cap: false,
+          changed: 0,
+          unknown: 0,
+        });
         const rxWho = {};
         if (IDS.length && !FIRST) {
           const t0 = Date.now();
@@ -1241,24 +1251,45 @@
           });
         R.rxl = rxl;
         R.rx.n = rxl.length;
-        /* the digest, "N:hex": over the newest N stored messages read (x only) and the messages read by id (x, xw).
-           A run that stopped short of last time's N (time, a stall) can't compare and captures; one that read at least
-           N compares the newest N, so a recheck capped by time doesn't capture on every quiet run. A change older
-           than N waits for the next run with new messages, which always carries the whole read. */
+        /* the digest, "N:hex" (B95): x only, over the newest N of the messages the next run will read again: the
+           stored messages read (rxRange) and this run's new ones (NEW), as Messenger shows them now. With a catch-up
+           marker the next run reads both (rxBack grows by NEW); without one (rxFrom "last": back to where the last
+           refresh's messages start) only NEW, unless there's none. At most RX_MAX, the next run's cap. A later run that
+           reads at least N compares its newest N, so a recheck capped by time doesn't capture on every quiet run; one
+           that reads fewer captures; a change older than N waits for the next run with new messages. A run asked for
+           nothing back (rxBack 0: just after Mark caught up) has no range to compare. The messages read by id aren't
+           in the digest: each is compared with what the page stores (OPT.rxHave, {id: {x?, xw?}} from scan-args), and
+           one with nothing given (rxWant, #168: a reaction Claude couldn't confirm) always differs. Ones it didn't get
+           to don't count. */
         const hex = async v =>
           [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(v))))]
             .slice(0, 8)
             .map(x => x.toString(16).padStart(2, '0'))
             .join('');
-        const byIdPart = Object.keys(rxWho)
-          .sort((a, b) => posOf(a) - posOf(b))
-          .map(id => Object.assign(rxEnt(id), rxWho[id] ? { xw: rxWho[id] } : {}));
-        const sumOf = n => hex([rxRange.slice(rxRange.length - n).map(rxEnt), byIdPart]);
-        if (rxl.length) {
-          R.rxsum = rxRange.length + ':' + (await sumOf(rxRange.length));
+        const sumOf = (L, n) => hex(L.slice(L.length - n).map(rxEnt));
+        const have = OPT.rxHave && typeof OPT.rxHave === 'object' && !Array.isArray(OPT.rxHave) ? OPT.rxHave : {};
+        for (const id of Object.keys(rxWho)) {
+          const h = Object.prototype.hasOwnProperty.call(have, id) ? have[id] : null;
+          if (!h || typeof h !== 'object') {
+            RI.unknown++;
+            continue;
+          }
+          const e = rxEnt(id);
+          const same =
+            (e.x || '') === (typeof h.x === 'string' ? h.x : '') &&
+            (!rxWho[id] || JSON.stringify(rxWho[id]) === JSON.stringify(Array.isArray(h.xw) ? h.xw : null));
+          if (!same) RI.changed++;
+        }
+        if (!FIRST) {
+          const next = rxRange.concat(NEW);
+          const keep = OPT.rxFrom === 'last' && NEW.length ? 0 : rxRange.length;
+          const D = Math.min(RX_MAX, keep + NEW.length);
+          R.rxsum = D + ':' + (await sumOf(next, D));
           R.rx.sum = R.rxsum;
           const was = typeof OPT.rxSum === 'string' ? OPT.rxSum.match(/^(\d{1,4}):([0-9a-f]{16})$/) : null;
-          R.rx.same = !!was && +was[1] <= rxRange.length && (await sumOf(+was[1])) === was[2];
+          const rangeSame =
+            !RXASK || (!!was && +was[1] <= rxRange.length && (await sumOf(rxRange, +was[1])) === was[2]);
+          R.rx.same = rangeSame && !RI.changed && !RI.unknown;
         }
         R.tRechecks = Date.now() - R.t0;
         /* Warnings: what the reader may have read wrong, for the refresh report (R3). */
@@ -1794,8 +1825,8 @@
       };
       /* B69: reactions read again on stored messages, by Messenger id, for the page to update in place; rxsum, the
          helper's digest of them, which the page keeps (meta/chat.rxSum) so a run with nothing new can tell nothing changed */
-      if (Array.isArray(R.rx) && R.rx.length) {
-        cap.rx = R.rx;
+      if (Array.isArray(R.rx) && (R.rx.length || R.rxsum)) {
+        cap.rx = R.rx; /* B95: even none, so the page keeps the digest of this run's new messages */
         cap.rxsum = R.rxsum;
       }
       if (OPT && typeof OPT.run === 'string' && OPT.run) cap.run = OPT.run.slice(0, 64);
@@ -2460,6 +2491,7 @@
   /* Full refresh pipeline: scan, reload, verify after the reload, then capture. State rides in sessionStorage across the reload. */
   /* the scan's options from a command's args: me (the user's names) and rxw, rxwMs (B67: who reacted) since 4.0;
      rxBack, rxIds, rxSum and the caps rxMax, rxMs, rxIdMax, rxIdMs (B69: reactions read again on stored messages) since 4.1;
+     rxHave (the stored reactions of the rxIds messages) and rxFrom (B95) since 5.4;
      old, repMax, repMs (#146: a backfill's stored messages, the photo-reply clicks' caps) since 4.8 */
   const scanOpt = a => ({
     base: a.base,
@@ -2474,6 +2506,8 @@
     rxBack: a.rxBack,
     rxIds: a.rxIds,
     rxSum: a.rxSum,
+    rxHave: a.rxHave,
+    rxFrom: a.rxFrom,
     rxMax: a.rxMax,
     rxMs: a.rxMs,
     rxIdMax: a.rxIdMax,
@@ -3621,7 +3655,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.3' }),
+    ping: () => ({ v: '5.4' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

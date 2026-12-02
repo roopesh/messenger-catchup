@@ -2,6 +2,25 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.83.0] - 2026-12-02
+**A quiet chat no longer pastes a reactions-only capture that changes nothing** (B95 #183, from the owner's runs). MINOR (helper and refresh behavior changes). Helper 5.4; page 10.6 (it carries the helper).
+
+### Fixed
+- **Seen on the owner's added chats (Nov 30 to Dec 2, helper 5.1 to 5.3):** with no new messages and no reaction changes, runs came back `same:false` and pasted a capture whose import said "Reactions on N stored messages: no changes". Three triggers, each now reproduced by a test:
+  1. **The messages read by id were in the digest.** Which of them a run got to varied with its 45 s time cap and as `rxIds` changed, so the digest rarely matched.
+  2. **After Mark caught up**, `rxBack` was 0 while the stored digest named the 104 messages read before, so it couldn't match, and the next run pasted once (Dec 1).
+  3. **The run after one with new messages.** The digest covered the stored messages read before that run's new ones. At the next run the newest N included those new messages, so it never matched: the mod chat's stored count of 39 against 43 read on Dec 2 was the 4 messages imported the run before. Without a catch-up marker, the next run read only those new messages, so that couldn't match either. Every quiet run after an active one pasted once.
+- **Helper 5.4 (the owner's pick: B):** each message read by id is compared with what the page stores for it (`rxHave`, which `scan-args` takes from WORK). Ones the helper didn't get to don't count. One with nothing stored given always captures: an `rxWant` message, a reaction Claude couldn't confirm. The digest no longer holds the by-id reads. It covers the newest N of what the next run reads again: the stored messages read plus this run's new ones, or with `rxFrom:"last"` (no catch-up marker) the new ones alone, at most 400. A run asked for nothing back (`rxBack` 0) has no range to compare. A capture with new messages carries `rx` (even empty) and `rxsum`, so the page keeps that digest. The scan's `rx.ids` adds `changed` and `unknown`. The first quiet run after the update may paste once, since the stored digest is in the old form.
+- **`catchup.py`:** `scan-args` adds `rxHave` (each `rxIds` message's stored `x`/`xw`, none for `rxWant`'s) and `rxFrom:"last"` when there's no marker. New `rx-sync WORK RUN` brings WORK's copy of the reactions up to the chunks a reactions-only import changed, so the next `rxHave` matches the page. `build` shares its merge.
+- `references/reactions.md` › Late reactions: the new args, what counts as nothing changed, `rx-sync` after an `rxOnly` paste that changed messages, and a fresh bootstrap when the scan saw a by-id change the page says isn't one. `references/helper.md` (args, older helpers), ARCHITECTURE, DECISIONS, STATUS. Backlog: B95 done; B100 (#193) taken in.
+- **Not B95:** a run that pasted an added chat's 7 new messages a second time is SKILL.md step 4's confirmation paste ("No photos: paste once more for 'Nothing new'"), which is by design.
+
+### Tests
+- Sim "B95: messages read by id are compared one by one": #60 (2 👍, who reacted) and #20 (none) match what's stored, so a quiet run is `same` whether it reads both again, only one (`rxIdMax:1`, as a time cap does) or #20 is no longer asked for; a 👍 since stored, or #60 with nothing stored (rxWant), captures.
+- Sim "B95: the run after Mark caught up pastes nothing": `full` with `rxBack` 0 and a stored "104:…" digest captures nothing; the next run's new messages carry `rx` [] and a "20:…" digest.
+- Sim "B95: the quiet run after new messages pastes nothing": with a marker (digest 50: #70–#99 read plus 20 new) and without (`rxFrom:"last"`: 20), the next quiet run matches, and a 👍 on one of last run's new messages still captures.
+- On helper 5.3 the cases above fail (11 of 14 checks). The B69 sims follow the new digest. Python: `scan-args`/`recheck` give `rxHave` and `rxFrom`; `rx-sync` updates WORK, says when it already matched, and stops on a message that differs in more than its reactions.
+
 ## [1.82.0] - 2026-12-02
 **Mark caught up at the bottom of Summary and on Messages, and Mark read per conversation** (F50 #186, the owner's pick: option B, read conversations folded into "Read (N)"). MINOR (page features). Page 10.5; helper 5.3 (unchanged).
 

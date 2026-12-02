@@ -3066,7 +3066,7 @@ sim('B69: a late reaction on a stored message', { s: 30 }, async b => {
       r.rx.cap === '' &&
       r.rx.n === 30 &&
       r.rx.same === false &&
-      /^30:[0-9a-f]{16}$/.test(sum0) &&
+      /^50:[0-9a-f]{16}$/.test(sum0) /* B95: #70-#99 read again and the 20 new: the next run reads all 50 again */ &&
       JSON.stringify(rxIds(cap)) === JSON.stringify(range(70, 99)) &&
       cap.rx.every(e => !e.x && !e.xw) &&
       cap.rxsum === sum0 &&
@@ -3119,8 +3119,12 @@ sim('B69: a late reaction on a stored message', { s: 30 }, async b => {
       ')',
   );
   await mode(p, { myrx: '90:👍', rx: '95:😂' }); /* the capture blanked the page */
-  r = await bridge(p, 'scan', { stops: STOPS99, base: 99, rxBack: 30, rxSum: sum1 });
-  ok(r && !r.err && r.rx.same === true, 'B69: the same reactions again: same:true (' + JSON.stringify(r && r.rx) + ')');
+  // B95: the next run (#100-#119 now stored, rxBack 50 back to the same marker) reads the same 50 again
+  r = await bridge(p, 'scan', { stops: STOPS119, base: 119, rxBack: 50, rxSum: sum1 });
+  ok(
+    r && !r.err && r.rx.same === true,
+    'B69: the same reactions on the next run: same:true (' + JSON.stringify(r && r.rx) + ')',
+  );
   // nothing new: with reactions that differ from the last stored ones, full captures them at once (no reload)
   await mode(p, { myrx: '110:👍' });
   r = await bridge(p, 'full', { stops: STOPS119, base: 119, rxBack: 30, rxSum: sum0, run: 'b69a' });
@@ -3265,7 +3269,17 @@ const rxIdCase = helper => async b => {
     r &&
       !r.err &&
       JSON.stringify(r.rx.ids) ===
-        JSON.stringify({ want: 3, read: 1, none: 1, noopen: 0, empty: 0, notfound: 1, cap: false }) &&
+        JSON.stringify({
+          want: 3,
+          read: 1,
+          none: 1,
+          noopen: 0,
+          empty: 0,
+          notfound: 1,
+          cap: false,
+          changed: 0,
+          unknown: 2 /* no rxHave given: each read differs (B95) */,
+        }) &&
       JSON.stringify(rxIds(cap)) === JSON.stringify(range(90, 99).concat([20, 60])) &&
       JSON.stringify(rxOf(cap, 60)) ===
         JSON.stringify({
@@ -3296,6 +3310,131 @@ const rxIdCase = helper => async b => {
 };
 sim('B69: rechecks by id read who reacted', { s: 30 }, rxIdCase(true));
 sim('B69: rechecks by id in Tampermonkey’s sandbox', { s: 30 }, rxIdCase('sandbox'));
+/* B95 (#183): a quiet chat pasted a reactions-only capture on every run. Three triggers, each a run where nothing
+   changed: 1, the messages read by id varied from run to run (a time cap, rxIds changing) and were in the digest;
+   2, after Mark caught up (rxBack 0) the stored digest named more messages than were read; 3, the run after one with
+   new messages: the digest left them out, so the next run's newest N were other messages (with a marker), or the
+   next run read only them (without one). */
+const STORED60 = {
+  'mid.$mock60': {
+    x: '2 👍',
+    xw: [
+      ['Cy Chen', '👍'],
+      ['You', '👍'],
+    ],
+  },
+  'mid.$mock20': {},
+};
+sim('B95: messages read by id are compared one by one', { s: 40 }, async b => {
+  const { ctx, p } = await fresh(b);
+  const Q = { stops: STOPS119, base: 119, rxBack: 10, rxIdMs: 30000, rxHave: STORED60 };
+  const IDS2 = ['mid.$mock60', 'mid.$mock20'];
+  await mode(p, RXID_MODE);
+  let r = await bridge(p, 'scan', Object.assign({ rxIds: IDS2 }, Q));
+  const sum = r && r.rx && r.rx.sum;
+  ok(
+    r && !r.err && r.rx.ids.read === 1 && r.rx.ids.none === 1 && r.rx.ids.changed === 0 && r.rx.ids.unknown === 0,
+    'B95: #60 and #20 read by id match what’s stored (' + JSON.stringify(r && r.rx) + ')',
+  );
+  const quiet = [
+    ['both read again', { rxIds: IDS2 }],
+    ['one of the two read (a cap)', { rxIds: IDS2, rxIdMax: 1 }],
+    ['#20 no longer asked for', { rxIds: ['mid.$mock60'] }],
+  ];
+  for (const [what, o] of quiet) {
+    await mode(p, RXID_MODE);
+    r = await bridge(p, 'scan', Object.assign({ rxSum: sum, rxIds: IDS2 }, Q, o));
+    ok(
+      r && !r.err && r.rx.same === true,
+      'B95: ' + what + ': same, nothing to paste (' + JSON.stringify(r && r.rx) + ')',
+    );
+  }
+  await mode(p, RXID_MODE);
+  const before = { 'mid.$mock60': { x: '1 👍', xw: [['Cy Chen', '👍']] } };
+  r = await bridge(p, 'scan', Object.assign({ rxSum: sum, rxIds: IDS2 }, Q, { rxHave: before }));
+  ok(
+    r && !r.err && r.rx.same === false && r.rx.ids.changed === 1 && r.rx.ids.unknown === 1,
+    'B95: your 👍 on #60 since it was stored differs; #20 with nothing stored given differs too (' +
+      JSON.stringify(r && r.rx) +
+      ')',
+  );
+  await mode(p, RXID_MODE);
+  r = await bridge(p, 'scan', Object.assign({ rxSum: sum, rxIds: IDS2 }, Q, { rxHave: { 'mid.$mock20': {} } }));
+  ok(
+    r && !r.err && r.rx.same === false && r.rx.ids.unknown === 1,
+    'B95: #60 in rxWant (your reaction not confirmed: no stored value given) always captures (' +
+      JSON.stringify(r && r.rx) +
+      ')',
+  );
+  await ctx.close();
+});
+sim('B95: the run after Mark caught up pastes nothing', { s: 30 }, async b => {
+  const { ctx, p, capOf } = await fresh(b);
+  await mode(p, RXID_MODE);
+  const r = await bridge(p, 'full', {
+    stops: STOPS119,
+    base: 119,
+    rxBack: 0,
+    rxSum: '104:0123456789abcdef',
+    rxIds: ['mid.$mock60'],
+    rxHave: STORED60,
+    rxIdMs: 30000,
+    run: 'b95c',
+  });
+  ok(
+    r && r.stage === 'scan' && !r.err && r.win === 0 && r.rx.read === 0 && r.rx.same === true && !(await capOf()).rx,
+    'B95: rxBack 0 with a stored digest of 104: no range to compare, #60 matches, no capture (' +
+      JSON.stringify(r && [r.stage, r.rx]) +
+      ')',
+  );
+  // the next run with new messages: nothing back, none by id, but the capture still carries the digest of the new ones
+  await mode(p, {});
+  const s = await bridge(p, 'scan', { stops: STOPS99, base: 99, rxBack: 0 });
+  await bridge(p, 'capture', { base: 99 });
+  const cap = await capOf();
+  ok(
+    s && !s.err && s.win === 20 && Array.isArray(cap.rx) && !cap.rx.length && /^20:[0-9a-f]{16}$/.test(cap.rxsum),
+    'B95: new messages after Mark caught up: rx [] and the digest of the 20 new (' +
+      JSON.stringify([s && s.rx, cap.rxsum]) +
+      ')',
+  );
+  await ctx.close();
+});
+sim('B95: the quiet run after new messages pastes nothing', { s: 40 }, async b => {
+  const { ctx, p } = await fresh(b);
+  const M = { rx: '50:👍,98:👍,105:❤' };
+  for (const [what, from, back, next] of [
+    ['with a catch-up marker', undefined, 30, 50],
+    ['without one (rxFrom "last")', 'last', 30, 20],
+  ]) {
+    await mode(p, M);
+    let r = await bridge(p, 'scan', { stops: STOPS99, base: 99, rxBack: back, rxFrom: from });
+    const sum = r && r.rx && r.rx.sum;
+    ok(
+      r && !r.err && r.win === 20 && sum && +sum.split(':')[0] === next,
+      'B95 ' + what + ': the digest covers what the next run reads again, ' + next + ' (' + sum + ')',
+    );
+    await mode(p, M);
+    r = await bridge(p, 'scan', { stops: STOPS119, base: 119, rxBack: next, rxFrom: from, rxSum: sum });
+    ok(
+      r && !r.err && r.win === 0 && r.rx.same === true && r.rx.sum === sum,
+      'B95 ' +
+        what +
+        ': the next quiet run reads #' +
+        (120 - next) +
+        '-#119 and matches (' +
+        JSON.stringify(r && r.rx) +
+        ')',
+    );
+    await mode(p, Object.assign({ myrx: '110:👍' }, M));
+    r = await bridge(p, 'scan', { stops: STOPS119, base: 119, rxBack: next, rxFrom: from, rxSum: sum });
+    ok(
+      r && !r.err && r.rx.same === false,
+      'B95 ' + what + ': a 👍 since on #110, new last run, still captures (' + JSON.stringify(r && r.rx) + ')',
+    );
+  }
+  await ctx.close();
+});
 sim('F: Enter or line breaks not accepted', { s: 25 }, async b => {
   const { ctx, p, state, waitTip, row } = await freshF(b);
   let s, r;
