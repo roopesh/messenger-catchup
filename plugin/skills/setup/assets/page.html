@@ -2417,7 +2417,7 @@
       scroll-behavior: auto !important;
     }
   }
-  /* Several chats (F1): the title is the chat picker, Settings ⚙ is a bottom sheet, All chats shows a card per chat.
+  /* Several chats (F1): the title names the chat on screen (F51: Chats lists them), Settings ⚙ is a bottom sheet, All chats shows a card per chat.
      A chat's colour (--c1 to --c4, readable in both themes) only helps scanning: its tag text carries the meaning. */
   .titlebar {
     display: flex;
@@ -2428,28 +2428,6 @@
   .titlebar h1 {
     flex: 1 1 auto;
     min-width: 0;
-  }
-  button.picker {
-    position: relative;
-    font: inherit;
-    color: inherit;
-    background: none;
-    border: 0;
-    padding: 0 0.75em 0 0;
-    cursor: pointer;
-    text-align: left;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  button.picker::after {
-    content: "▾";
-    position: absolute;
-    right: 0;
-    bottom: 0.35em;
-    font-size: 0.6em;
-    color: var(--muted);
   }
   button.gear {
     flex: none;
@@ -2463,28 +2441,111 @@
     color: var(--fg);
     cursor: pointer;
   }
-  button.picker:focus-visible,
   button.gear:focus-visible,
-  .picker-list button:focus-visible,
+  button.add-one:focus-visible,
+  .chatnav button:focus-visible,
   .sheet :is(input, select, button):focus-visible {
     outline: 3px solid var(--accent);
     outline-offset: 2px;
   }
-  .picker-list {
+  /* F51: the chats in a column on the left from 960 px (the board's #177 layout: sticky, never taller than the window,
+     scrolling on its own, beside the content and never over it); under 960 px a folded "Chats (N)" list at the top,
+     in the page's flow, which a pick folds again. Shown with two or more chats or groups; a one-chat page has its
+     title and a small Add a chat beside it. The body carries .cols while Chats shows. */
+  body:not(.cols) > .chatnav {
+    display: none;
+  }
+  .chatnav {
+    padding-top: 16px;
+  }
+  .chatnav-fold {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  .chatnav-fold::before {
+    content: "▸";
+    color: var(--muted);
+  }
+  .chatnav-fold[aria-expanded="true"]::before {
+    content: "▾";
+  }
+  .chatnav-fold .cnt {
+    margin-left: auto;
+    font-weight: 400;
+  }
+  .chatnav-h {
+    display: none;
+  }
+  .chat-list {
     display: grid;
     gap: 2px;
-    max-width: 420px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 6px;
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+    padding: 6px 0 0;
   }
-  .picker-list button {
+  @media (max-width: 959.98px) {
+    .chatnav:not(.open) .chat-list {
+      display: none;
+    }
+  }
+  @media (min-width: 960px) {
+    /* the body is the grid, so the page's markup keeps its place: Chats and the content in one row, anything else
+       in the flow (none today: the sheet and the notes are fixed) under both */
+    body.cols {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 880px);
+      column-gap: 24px;
+      justify-content: center;
+      align-items: start;
+    }
+    body.cols > .chatnav {
+      grid-area: 1 / 1;
+    }
+    body.cols > .wrap {
+      grid-area: 1 / 2;
+      margin: 0;
+      width: 100%;
+      min-width: 0;
+    }
+    body.cols > :not(.chatnav, .wrap) {
+      grid-column: 1 / -1;
+    }
+    .chatnav {
+      position: sticky;
+      top: env(safe-area-inset-top, 0px);
+      max-height: calc(100vh - env(safe-area-inset-top, 0px));
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-block: 24px;
+      box-sizing: border-box;
+    }
+    .chatnav-fold {
+      display: none;
+    }
+    .chatnav-h {
+      display: block;
+      margin: 0 10px 6px;
+    }
+    .chat-list {
+      padding: 0;
+    }
+  }
+  .chat-list button {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: 6px;
+    width: 100%;
     min-height: 44px;
     padding: 8px 10px;
     border: 0;
@@ -2495,24 +2556,41 @@
     text-align: left;
     cursor: pointer;
   }
-  .picker-list button.on {
+  .chat-list button.on {
     background: var(--accent-soft);
   }
-  .picker-list button[disabled] {
+  .chat-list button[disabled] {
     color: var(--muted);
     cursor: default;
   }
-  .picker-list .nm {
+  .chat-list .nm {
     font-weight: 600;
     overflow-wrap: anywhere;
+    min-width: 0;
   }
-  .picker-list .cnt {
+  .chat-list .cnt,
+  .chatnav-fold .cnt {
     color: var(--warn);
     font-size: 0.85rem;
   }
-  .picker-list .flag {
+  .chat-list .flag {
     flex-basis: 100%;
     color: var(--muted);
+  }
+  .chat-list .note {
+    margin: 0 10px 6px;
+  }
+  button.add-one {
+    flex: none;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    font-size: 0.9rem;
+    cursor: pointer;
   }
   .ctag {
     display: inline-block;
@@ -3021,23 +3099,19 @@
   }
 </style>
 
+<nav class="chatnav" id="chatnav" aria-label="Chats" hidden>
+  <button type="button" class="chatnav-fold" id="chats-fold" aria-expanded="false" aria-controls="chat-list">
+    Chats
+  </button>
+  <div class="eyebrow chatnav-h" aria-hidden="true">Chats</div>
+  <div class="chat-list" id="chat-list"></div>
+</nav>
 <div class="wrap">
   <header>
     <div class="eyebrow" id="eyebrow">Messenger group</div>
     <div class="titlebar">
-      <h1>
-        <button
-          type="button"
-          id="h1"
-          class="picker"
-          aria-haspopup="true"
-          aria-expanded="false"
-          aria-controls="picker-list"
-          title="Switch chats"
-        >
-          Messenger Catch-up
-        </button>
-      </h1>
+      <h1 id="h1">Messenger Catch-up</h1>
+      <button type="button" class="add-one" id="add-one" hidden>Add a chat</button>
       <button
         type="button"
         id="settings-open"
@@ -3049,7 +3123,6 @@
         ⚙
       </button>
     </div>
-    <div class="picker-list" id="picker-list" role="menu" aria-label="Chats" hidden></div>
     <div class="window muted" id="window">Loading the chat…</div>
     <div class="marker" id="marker" role="radiogroup" aria-label="Catch up from"></div>
     <div class="refresh">
@@ -3406,7 +3479,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.7";
+  const PAGE_VERSION = "10.8";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -12494,7 +12567,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           ", not " +
           CUR.name +
           ". Nothing saved." +
-          (from ? " Pick " + from.name + " in the title, then paste it again." : ""),
+          (from ? " Pick " + from.name + " in Chats, then paste it again." : ""),
       );
     }
     const L = await importLease();
@@ -14292,6 +14365,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     PK.timer = null;
     if (PK.busy || !packWanted()) return renderPack();
     PK.busy = true;
+    renderChatNav();
     let next = PACK_TUNE.idleMs;
     try {
       const assets = await claude.use("assets");
@@ -14350,6 +14424,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       await packRecord(() => ({ err })).catch(() => {});
     } finally {
       PK.busy = false;
+      renderChatNav();
       PK.day = null;
       /* the work stops (no next step soon): refresh/packing goes, once */
       if (PK.busyAt && (next !== PACK_TUNE.gapMs || !packWanted())) {
@@ -14698,7 +14773,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           ", not " +
           CUR.name +
           ". Nothing saved." +
-          (from && isLive(from) ? " Pick " + from.name + " in the title, then paste it again." : ""),
+          (from && isLive(from) ? " Pick " + from.name + " in Chats, then paste it again." : ""),
       );
     }
     if (!dry) {
@@ -15035,6 +15110,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const switched = !!to && to.key !== CUR.key;
     if (switched) openChat(to.key);
     S.importing = true;
+    renderChatNav();
     btn.disabled = true;
     let R;
     try {
@@ -15083,6 +15159,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       btn.disabled = false;
       S.photoProgress = null;
       S.importing = false;
+      renderChatNav();
       /* let the import lease lapse now (renew it for the 1 s minimum) so another tab, or this one after a reload, needn't wait 2 minutes */
       if (S.db) {
         const ref = S.db.doc("refresh/importLock");
@@ -19717,13 +19794,14 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     }
   }
   function renderChats() {
-    renderPicker();
+    renderChatNav();
     renderAll();
     renderSettings();
   }
 
-  /* the title is the picker */
-  function pickerItems() {
+  /* F51: the chats in a column on the left (from 960 px) or a folded "Chats (N)" list (under it), with two or more
+     chats or groups shown; one chat keeps its plain title and an Add a chat button beside it */
+  function chatNavItems() {
     const out = [];
     if (multi())
       out.push({
@@ -19742,72 +19820,82 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     out.push({ key: "add", label: groups.length ? "Add a chat or group" : "Add a chat" });
     return out;
   }
-  function renderPicker() {
-    const box = $("#picker-list");
-    if (!box || box.hidden) return;
+  const needText = n => n + " need" + (n === 1 ? "s" : "") + " you";
+  function pickChat(key) {
+    if (key === "add") return openSettings("add");
+    if (key === "all") {
+      if (!multi()) return;
+      S.viewPicked = true;
+      S.view = "all";
+      return showView();
+    }
+    openChat(key);
+  }
+  function foldChats(open) {
+    $("#chatnav").classList.toggle("open", open);
+    $("#chats-fold").setAttribute("aria-expanded", String(open));
+  }
+  function renderChatNav() {
+    const nav = $("#chatnav");
+    if (!nav) return;
+    const shown = (S.chats || []).filter(isShown);
+    const cols = shown.length > 1;
+    document.body.classList.toggle("cols", cols);
+    nav.hidden = !cols;
+    const one = $("#add-one");
+    one.hidden = cols || !shown.length;
+    one.textContent = shown.some(isGroup) ? "Add a chat or group" : "Add a chat";
+    if (!cols) return foldChats(false);
+    const items = chatNavItems();
+    const all = items.find(it => it.key === "all");
+    const fold = $("#chats-fold");
+    fold.textContent = "Chats (" + shown.length + ")";
+    if (all && all.n) fold.append(el("span", "cnt", needText(all.n)));
+    /* a rebuild keeps the focus on the same chat's button */
+    const box = $("#chat-list");
+    const had = box.contains(document.activeElement) ? document.activeElement.dataset.key : null;
     box.textContent = "";
-    if (switchBusy())
+    const busy = switchBusy();
+    if (busy)
       box.append(
         el("p", "note", "Storing photos or packing in this chat: switch chats once it's done (keep this tab open)."),
       );
-    pickerItems().forEach(it => {
+    items.forEach(it => {
       if (it.head) {
         box.append(el("p", "pick-head", it.head));
         return;
       }
       const b = el("button", "pick" + (it.key === S.view ? " on" : ""));
       b.type = "button";
-      b.setAttribute("role", "menuitem");
       b.dataset.key = it.key;
       if (it.c) b.append(tagChip(it.c));
       b.append(el("span", "nm", it.label));
-      if (it.n) b.append(el("span", "cnt", it.n + " need" + (it.n === 1 ? "s" : "") + " you"));
+      if (it.n) b.append(el("span", "cnt", needText(it.n)));
       if (it.c && (it.c.state !== "active" || oldSkill(it.c))) b.append(el("small", "flag", chatLine(it.c)));
-      if (it.c && it.c.key !== CUR.key && switchBusy()) b.disabled = true;
-      if (it.key === S.view) b.setAttribute("aria-current", "true");
+      if (it.c && it.c.key !== CUR.key && busy) b.disabled = true;
+      if (it.key === S.view) b.setAttribute("aria-current", "page");
       b.onclick = () => {
-        closePicker();
-        if (it.key === "add") openSettings("add");
-        else if (it.key === "all") {
-          S.viewPicked = true;
-          S.view = "all";
-          showView();
-        } else openChat(it.key);
+        /* a pick folds the list again (under 960 px); a chat picked further down the page opens at its top */
+        const folded = nav.classList.contains("open");
+        const was = S.view;
+        foldChats(false);
+        pickChat(it.key);
+        if (S.view !== was && window.scrollY > 0) window.scrollTo(0, 0);
+        if (folded && it.key !== "add") fold.focus();
       };
       box.append(b);
     });
+    const again = had && box.querySelector('button[data-key="' + had + '"]:not([disabled])');
+    if (again) again.focus();
   }
-  function closePicker(focus = true) {
-    const box = $("#picker-list");
-    if (box.hidden) return;
-    box.hidden = true;
-    $("#h1").setAttribute("aria-expanded", "false");
-    if (focus) $("#h1").focus();
-  }
-  $("#h1").onclick = () => {
-    const box = $("#picker-list");
-    if (!box.hidden) return closePicker();
-    box.hidden = false;
-    $("#h1").setAttribute("aria-expanded", "true");
-    renderPicker();
-    const first = box.querySelector("button:not([disabled])");
-    if (first) first.focus();
-  };
-  $("#picker-list").addEventListener("keydown", e => {
-    const bs = [...$("#picker-list").querySelectorAll("button:not([disabled])")];
-    const k = bs.indexOf(document.activeElement);
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closePicker();
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      const n = bs.length;
-      (bs[(k + (e.key === "ArrowDown" ? 1 : n - 1)) % n] || bs[0]).focus();
-    }
+  $("#chats-fold").onclick = () => foldChats(!$("#chatnav").classList.contains("open"));
+  $("#chatnav").addEventListener("keydown", e => {
+    if (e.key !== "Escape" || !$("#chatnav").classList.contains("open")) return;
+    e.preventDefault();
+    foldChats(false);
+    $("#chats-fold").focus();
   });
-  document.addEventListener("pointerdown", e => {
-    if (!e.target.closest || !e.target.closest("#picker-list, #h1")) closePicker(false);
-  });
+  $("#add-one").onclick = () => openSettings("add");
 
   const showIn = c => (S.allShow || "all") === "all" || (S.allShow === "groups") === isGroup(c);
   /* All chats: each chat's new messages, Needs you and queued replies, and Mark all caught up */
@@ -19817,7 +19905,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     v.textContent = "";
     const top = block(
       "All chats",
-      "What's new in each chat since you last caught up there. Pick a chat in the title for its messages, By day, Stats and Views; Ask here covers every chat.",
+      "What's new in each chat since you last caught up there. Pick a chat in Chats for its messages, By day, Stats and Views; Ask here covers every chat.",
     );
     const bt = el("div", "btns");
     const b = el("button", "secondary", "Mark all caught up");
@@ -20870,6 +20958,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (!L.ok)
       return setNote(c.key, "Another open copy of the page is importing or packing: try again in a minute.", true);
     S.importing = true;
+    renderChatNav();
     S.rmOpen = null;
     setNote(c.key, "Deleting " + c.name + "… keep this page open.");
     try {
@@ -20913,6 +21002,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       setNote(c.key, "Deleting stopped: " + ((e && e.message) || e) + ". It stays hidden; try Remove again.", true);
     } finally {
       S.importing = false;
+      renderChatNav();
       try {
         await S.rawDb.doc("refresh/importLock").acquire({ holder: TAB, ttlMs: 1000 });
       } catch (e) {}
@@ -20960,7 +21050,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const go = el("button", "primary", "Add chat");
     go.type = "submit";
     go.id = "add-go";
-    /* the title's "Add a chat or group" opens this screen: a group's link goes to Add a group */
+    /* Chats' "Add a chat or group" (or the button beside a one-chat page's title) opens this screen: a group's link goes to Add a group */
     const sw = el("button", "secondary", "Add a group instead");
     sw.type = "button";
     sw.id = "add-to-grp";

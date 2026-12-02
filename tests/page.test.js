@@ -5073,7 +5073,7 @@ async function byDay() {
     await p.click('nav a[data-tab="days"]');
     await p.waitForTimeout(150);
     const r = await p.evaluate(() => {
-      const nav = document.querySelector('nav').getBoundingClientRect().bottom;
+      const nav = document.querySelector('nav.tabs').getBoundingClientRect().bottom;
       const top = document.getElementById('v-days').getBoundingClientRect().top;
       return { gap: Math.round(top - nav), y: Math.round(scrollY) };
     });
@@ -16505,11 +16505,22 @@ const sumText = p =>
     x.querySelectorAll('.rd-row, .caught-bot').forEach(b => b.remove());
     return x.textContent;
   });
+/* F51: picks a chat in Chats: the column on the left from 960 px, the folded "Chats (N)" list under it (opened first) */
 async function mcPick(p, key) {
-  await p.click('#h1');
-  await p.click('#picker-list button[data-key="' + key + '"]');
+  if (await p.isVisible('#chats-fold')) await p.click('#chats-fold');
+  await p.click('#chat-list button[data-key="' + key + '"]');
+  if (key !== 'add') await until(p, k => S.view === k, key);
   await p.waitForTimeout(300);
 }
+/* F51: Chats' entries as [key, its "need you" count, its name] (rendered at every width, folded or not) */
+const mcNav = p =>
+  p.$$eval('#chat-list button', bs =>
+    bs.map(b => [
+      b.dataset.key,
+      +((b.querySelector('.cnt') || {}).textContent || '0').split(' ')[0],
+      b.querySelector('.nm').textContent,
+    ]),
+  );
 const mcWrites = (p, from = 0) => p.evaluate(n => __rt.writes.slice(n).map(w => w.p), from);
 const mcNWrites = p => p.evaluate(() => __rt.writes.length);
 /* paste() for a chat: its import record is refresh/lastImport-<key> (the first chat's is refresh/lastImport) */
@@ -16558,23 +16569,17 @@ async function multiChat() {
     'F1 MIG5/PG1: a page with no chats list opens on its one chat, titled as before',
   );
   ok((await mcText(p, '#v-summary')).includes('Trail Crew: someone asked you'), 'F1 MIG5: its Needs you shows');
-  await p.click('#h1');
-  let items = await p.$$eval('#picker-list button', bs =>
-    bs.map(b => b.dataset.key + ':' + b.querySelector('.nm').textContent),
-  );
+  // F51: one chat has no Chats column or list: its plain title, and Add a chat beside it
   ok(
-    JSON.stringify(items) === JSON.stringify(['trail:Trail Crew', 'add:Add a chat']),
-    'F1 MIG5: the picker offers only the chat and Add a chat (' + items + ')',
+    (await p.isHidden('#chatnav')) &&
+      (await p.isHidden('#chats-fold')) &&
+      (await p.evaluate(
+        () => document.querySelector('#h1').tagName === 'H1' && !document.querySelector('#h1 button'),
+      )) &&
+      (await mcText(p, '#add-one')) === 'Add a chat' &&
+      (await p.isVisible('#add-one')),
+    'F51: a one-chat page has no Chats column, a plain title and Add a chat beside it',
   );
-  // PH2: Escape closes it, focus back on the title
-  await p.keyboard.press('Escape');
-  ok(
-    (await p.isHidden('#picker-list')) && (await p.evaluate(() => document.activeElement.id)) === 'h1',
-    'F1 PH2: Escape closes the picker and keeps focus on the title',
-  );
-  await p.click('#h1');
-  await p.mouse.click(5, 880);
-  ok(await p.isHidden('#picker-list'), 'F1 PH2: a tap outside closes the picker');
   const oneText = {
     summary: await sumText(p),
     strip: await mcText(p, '#strip'),
@@ -16641,16 +16646,12 @@ async function multiChat() {
       cards.map(c => c.slice(0, 60)) +
       ')',
   );
-  await p.click('#h1');
-  const counts = await p.$$eval('#picker-list button', bs =>
-    bs.map(b => [b.dataset.key, +((b.querySelector('.cnt') || {}).textContent || '0').split(' ')[0]]),
-  );
+  const counts = await mcNav(p);
   const tot = counts.find(c => c[0] === 'all')[1];
   ok(
     tot === 3 && counts.filter(c => !['all', 'add'].includes(c[0])).reduce((a, c) => a + c[1], 0) === tot,
-    'F1 PG3: the picker counts each chat and they add up to All chats (' + JSON.stringify(counts) + ')',
+    'F1 PG3: Chats counts each chat and they add up to All chats (' + JSON.stringify(counts) + ')',
   );
-  await p.keyboard.press('Escape');
   // DM9: under All chats, the first chat is loaded (its chunks), the others only by meta, summary and outbox (B56)
   let L = await p.evaluate(() => __rt.listeners());
   ok(
@@ -16708,9 +16709,7 @@ async function multiChat() {
     "F1 HP7: a chat's reply links open its own thread (" + camLink.slice(0, 80) + ')',
   );
   // CT4: the same number in two chats never cross-links: All chats › Book #3 opens Book's #3
-  await p.click('#h1');
-  await p.click('#picker-list button[data-key="all"]');
-  await p.waitForTimeout(200);
+  await mcPick(p, 'all');
   await flashReset(p);
   await p.click('#v-all .chatcard[data-chat="book"] button.cite');
   await until(p, () => document.querySelector('#m3[data-flashed]'), null, 3000);
@@ -17372,24 +17371,30 @@ async function multiChat2() {
   );
   // 2: no chat switch while this tab imports, stores photos or packs
   for (const busy of ['S.importing = true', 'PK.busy = true']) {
+    /* the import and the pack step redraw Chats as they start and end (renderChatNav); set by hand here, so draw it */
     await p.evaluate(b => {
       openChat('trail');
       eval(b);
+      renderChatNav();
     }, busy);
     await p.evaluate(() => openChat('cam'));
-    await p.waitForTimeout(200);
-    await p.click('#h1');
-    const dis = await p.$eval('#picker-list button[data-key="cam"]', b => b.disabled);
-    const note = await mcText(p, '#picker-list');
-    await p.keyboard.press('Escape');
+    await p.click('#chat-list button[data-key="cam"]', { force: true });
+    const dis = await p.$eval('#chat-list button[data-key="cam"]', b => b.disabled);
+    const note = await mcText(p, '#chat-list');
     ok(
       (await p.evaluate(() => CUR.key)) === 'trail' && dis && /switch chats once/.test(note),
-      'F1 review 2: with ' + busy + " the chat can't change and the picker says why (" + note.slice(-80) + ')',
+      'F1 review 2 (F51): with ' + busy + " the chat can't change and Chats says why (" + note.slice(0, 80) + ')',
     );
     await p.evaluate(() => {
       S.importing = false;
       PK.busy = false;
+      renderChatNav();
     });
+    ok(
+      !(await p.$eval('#chat-list button[data-key="cam"]', b => b.disabled)) &&
+        !/switch chats once/.test(await mcText(p, '#chat-list')),
+      'F51: once that ends, Chats can switch again',
+    );
   }
   // 10: the schedule line names the first chat's phrase, whichever chat is open
   await p.evaluate(() => {
@@ -17885,14 +17890,12 @@ async function multiChat3() {
   );
   // the title's chat list and All chats follow the order; the first chat stays first
   await p.click('#settings-close');
-  await p.click('#h1');
-  const picks = await p.$$eval('#picker-list button', bs => bs.map(b => b.dataset.key));
-  await p.keyboard.press('Escape');
+  const picks = (await mcNav(p)).map(x => x[0]);
   const cards = await p.$$eval('#v-all .chatcard', cs => cs.map(c => c.dataset.chat));
   ok(
     JSON.stringify(picks) === JSON.stringify(['all', 'trail', 'cam', 'chess', 'book', 'add']) &&
       JSON.stringify(cards) === JSON.stringify(['trail', 'cam', 'chess', 'book']),
-    "F1 q6: the title's chat list and All chats follow the new order (" + JSON.stringify([picks, cards]) + ')',
+    'F1 q6: Chats and All chats follow the new order (' + JSON.stringify([picks, cards]) + ')',
   );
   // How often: the page default and each chat's own, with plain labels
   await mcSet(p, 'all');
@@ -18198,9 +18201,7 @@ async function multiChat3() {
   const sH = mcSeed({ chats: { chess: { name: 'Chess Club', tag: 'Chess', color: 4, order: 3, state: 'hidden' } } });
   delete sH['meta/chat'].chats.book.order;
   p = await open(sH);
-  await p.click('#h1');
-  const picksH = await p.$$eval('#picker-list button', bs => bs.map(b => b.dataset.key));
-  await p.keyboard.press('Escape');
+  const picksH = (await mcNav(p)).map(x => x[0]);
   await mcSet(p, 'order');
   const idsH = await p.$$eval('[id^="mv-"]', bs => bs.map(b => b.id));
   ok(
@@ -18283,20 +18284,14 @@ async function multiChatB56() {
     Object.values(want),
   );
   const cards = await cardN();
-  await p.click('#h1');
-  const pick = await p.$$eval('#picker-list button', bs =>
-    Object.fromEntries(
-      bs.map(b => [b.dataset.key, +((b.querySelector('.cnt') || {}).textContent || '0').split(' ')[0]]),
-    ),
-  );
-  await p.keyboard.press('Escape');
+  const pick = Object.fromEntries((await mcNav(p)).map(x => [x[0], x[1]]));
   ok(
     JSON.stringify(cards) === JSON.stringify(want) &&
       pick.all === 6 &&
       pick.trail === 3 &&
       pick.cam === 2 &&
       pick.book === 1,
-    'B56: All chats counts the mentions in older summary blocks too: cards 3, 2 and 1, and the picker says 6 for All chats, the sum of its rows (' +
+    'B56: All chats counts the mentions in older summary blocks too: cards 3, 2 and 1, and Chats says 6 for All chats, the sum of its rows (' +
       JSON.stringify({ cards, pick }) +
       ')',
   );
@@ -19188,8 +19183,7 @@ async function groupsAdd() {
   );
   await p.keyboard.press('Escape');
   await p.keyboard.press('Escape');
-  await p.click('#h1');
-  const items = await p.$$eval('#picker-list > *', xs =>
+  const items = await p.$$eval('#chat-list > *', xs =>
     xs.map(x => (x.classList.contains('pick-head') ? '#' + x.textContent : x.dataset.key)),
   );
   ok(
@@ -19199,8 +19193,8 @@ async function groupsAdd() {
       items.indexOf('trail') > items.indexOf('#Chats') &&
       items.indexOf('trail') < items.indexOf('#Groups') &&
       items[items.length - 1] === 'add' &&
-      /Add a chat or group/.test(await mcText(p, '#picker-list')),
-    'G1-17: the picker lists chats, then groups, under headings, and offers "Add a chat or group" (' + items + ')',
+      /Add a chat or group/.test(await mcText(p, '#chat-list')),
+    'G1-17: Chats lists chats, then groups, under headings, and offers "Add a chat or group" (' + items + ')',
   );
   ok(p.errors.length === 0, 'G1: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
@@ -21609,14 +21603,13 @@ async function settingsF43() {
     ),
     'F43: when the entry on screen is deleted elsewhere, Settings falls back to the list, focus on its heading',
   );
-  // the title's "Add a chat or group" opens Settings at Add a chat; Add a group is a click away
+  // Chats' "Add a chat or group" opens Settings at Add a chat; Add a group is a click away
   await p.click('#settings-close');
-  await p.click('#h1');
-  await p.click('#picker-list button[data-key="add"]');
+  await mcPick(p, 'add');
   await until(p, () => (document.getElementById('set-scr-h') || {}).textContent === 'Add a chat');
   ok(
     (await p.isVisible('#add-link')) && (await f43Focus(p)) === 'set-scr-h',
-    'F43: the picker\'s "Add a chat or group" opens Settings at the Add a chat screen, focus on its heading',
+    'F43: Chats\' "Add a chat or group" opens Settings at the Add a chat screen, focus on its heading',
   );
   await p.click('#add-to-grp');
   await until(p, () => (document.getElementById('set-scr-h') || {}).dataset.scr === 'addg');
@@ -22415,7 +22408,293 @@ async function markRead() {
   ok(p.errors.length === 0, 'F50: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* ---------- F51: the chats in a column on the left (from 960 px) or a folded "Chats (N)" list (under it) ----------
+   At 1440 and 1000 px wide and at phone width (390), with 2 and 12 chats: no sideways scroll, nothing covers the
+   content, one click switches, the folded list opens, switches and folds again, and each entry's state and count read
+   as the last release's title menu read them. No fixed waits: every step waits for the state it needs. */
+function f51Seed(n) {
+  if (n === 2)
+    return mcSeed({
+      chats: { book: { name: 'Book Club', tag: 'Book', color: 3, order: 2, state: 'hidden', thread: '6161' } },
+    });
+  const more = {};
+  for (let i = 4; i <= n; i++)
+    more['w' + i] = {
+      name: i === 9 ? 'A very long chat name that has to wrap inside the column, number ' + i : 'Weekend Club ' + i,
+      tag: 'W' + i,
+      color: (i % 4) + 1,
+      order: i,
+      state: i % 3 === 0 ? 'paused' : 'pending',
+      thread: String(7000 + i),
+      url: MC_URL('cam').replace('5151', String(7000 + i)),
+    };
+  return mcSeed({ chats: more });
+}
+/* each entry as the old menu and the new list show it: key, name, "need you" text, its state line, disabled */
+const f51Rows = (p, sel) =>
+  p.$$eval(sel + ' button', bs =>
+    bs.map(b =>
+      [
+        b.dataset.key,
+        (b.querySelector('.nm') || {}).textContent,
+        (b.querySelector('.cnt') || {}).textContent || '',
+        (b.querySelector('.flag') || {}).textContent || '',
+        (b.querySelector('.ctag') || {}).textContent || '',
+        b.disabled,
+      ].join('|'),
+    ),
+  );
+/* the page's geometry: sideways scroll, the column's box and the content's, and whether a point on the content's
+   left edge, at several heights, hits the column */
+const f51Geo = p =>
+  p.evaluate(() => {
+    const nav = document.getElementById('chatnav');
+    const wrap = document.querySelector('.wrap');
+    const n = nav.getBoundingClientRect();
+    const w = wrap.getBoundingClientRect();
+    const cs = getComputedStyle(nav);
+    const hits = [];
+    for (let y = 5; y < innerHeight; y += 60) {
+      const e = document.elementFromPoint(Math.max(w.left, 0) + 2, y);
+      if (e && nav.contains(e) && w.left > 0) hits.push(y);
+    }
+    return {
+      sideways: document.documentElement.scrollWidth - innerWidth,
+      nav: { l: n.left, r: n.right, t: n.top, b: n.bottom, h: n.height },
+      wrap: { l: w.left, r: w.right },
+      hits,
+      pos: cs.position,
+      oy: cs.overflowY,
+      inner: innerHeight,
+      own: nav.scrollHeight > nav.clientHeight,
+    };
+  });
+async function chatColumn() {
+  let relPage = null;
+  try {
+    const tag = execFileSync('git', ['tag', '--list', 'v*', '--sort=-v:refname'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+    }).split('\n')[0];
+    const rel = execFileSync('git', ['show', tag + ':plugin/skills/refresh/assets/page.html'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    if (/id="picker-list"/.test(rel)) relPage = /^<!doctype/i.test(rel) ? rel : SKELETON + rel + '</body></html>';
+  } catch (e) {}
+  for (const n of [2, 12]) {
+    const shown = n === 2 ? 2 : n;
+    // the old title menu, as the last release drew it from the same database
+    let old = null;
+    if (relPage) {
+      const po = await open(f51Seed(n), relPage);
+      await po.click('#h1');
+      await until(po, () => !document.getElementById('picker-list').hidden);
+      old = await f51Rows(po, '#picker-list');
+      await po.context().close();
+    }
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 1000, height: 900 },
+      { width: 390, height: 844, phone: true },
+    ]) {
+      const ctx = vp.phone
+        ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }
+        : { viewport: { width: vp.width, height: vp.height } };
+      const p = await open(f51Seed(n), PAGE, ctx);
+      const at = n + ' chats at ' + vp.width + ' px';
+      const rows = await f51Rows(p, '#chat-list');
+      if (old)
+        ok(
+          JSON.stringify(rows) === JSON.stringify(old),
+          'F51 (' +
+            at +
+            "): every entry's name, tag, need-you count and state read as the last release's title menu (" +
+            JSON.stringify(rows.length === old.length ? rows.filter((r, i) => r !== old[i]) : [rows, old]) +
+            ')',
+        );
+      else console.log('NOTE F51: no release with the title menu in this clone; the comparison with it is skipped');
+      ok(
+        rows.length === shown + 2 && rows[0].startsWith('all|All chats|') && rows[rows.length - 1].startsWith('add|'),
+        'F51 (' + at + '): Chats lists All chats, the ' + shown + ' chats and Add a chat (' + rows.length + ')',
+      );
+      let g = await f51Geo(p);
+      ok(g.sideways <= 0, 'F51 (' + at + '): no sideways scroll (' + g.sideways + ')');
+      if (!vp.phone) {
+        ok(
+          (await p.isVisible('#chat-list')) &&
+            (await p.isHidden('#chats-fold')) &&
+            g.nav.r <= g.wrap.l &&
+            !g.hits.length &&
+            g.pos === 'sticky' &&
+            g.oy === 'auto' &&
+            g.nav.h <= g.inner,
+          'F51 (' +
+            at +
+            '): the column sits beside the content, never over it, sticky, no taller than the window (' +
+            JSON.stringify(g) +
+            ')',
+        );
+        // far down the page the column is still in view and still beside the content
+        await p.evaluate(() => {
+          document
+            .getElementById('v-all')
+            .append(Object.assign(document.createElement('div'), { id: 'f51-tall', style: 'height:3000px' }));
+          scrollTo(0, document.body.scrollHeight);
+        });
+        await until(p, () => scrollY > 1000);
+        g = await f51Geo(p);
+        ok(
+          g.nav.t >= 0 && g.nav.b <= g.inner && g.nav.r <= g.wrap.l && !g.hits.length && g.sideways <= 0,
+          'F51 (' +
+            at +
+            '): scrolled down, the column stays in view beside the content (' +
+            JSON.stringify(g.nav) +
+            ')',
+        );
+        // one click switches, from down the page, and the chat opens at its top; the title names it
+        await p.click('#chat-list button[data-key="cam"]');
+        const sw = await until(
+          p,
+          () =>
+            S.view === 'cam' &&
+            document.querySelector('#h1').textContent === 'Camera Club' &&
+            document.querySelector('#chat-list button[data-key="cam"]').getAttribute('aria-current') === 'page' &&
+            scrollY === 0,
+        );
+        ok(!!sw, 'F51 (' + at + '): one click in the column opens Camera Club at its top, named in the title');
+        await p.click('#chat-list button[data-key="all"]');
+        ok(
+          !!(await until(p, () => S.view === 'all' && document.querySelector('#h1').textContent === 'All chats')),
+          'F51 (' + at + '): one click on All chats goes back',
+        );
+        if (n === 12) {
+          // a short window: the list scrolls on its own, inside the window's height
+          await p.setViewportSize({ width: vp.width, height: 420 });
+          await until(p, () => innerHeight === 420);
+          g = await f51Geo(p);
+          const own = await p.evaluate(() => {
+            const nav = document.getElementById('chatnav');
+            nav.scrollTop = nav.scrollHeight;
+            return nav.scrollTop > 0;
+          });
+          ok(
+            g.own && own && g.nav.h <= 420 && !g.hits.length,
+            'F51 (' +
+              at +
+              ', 420 px tall): the column scrolls on its own and stays inside the window (' +
+              JSON.stringify(g.nav) +
+              ')',
+          );
+          await p.click('#chat-list button[data-key="w9"]');
+          ok(
+            !!(await until(
+              p,
+              () => S.view === 'w9' && /^A very long chat name/.test(document.querySelector('#h1').textContent),
+            )),
+            'F51 (' + at + '): an entry scrolled into the column opens with one click',
+          );
+        }
+      } else {
+        // phone: a folded "Chats (N)" at the top, in the page's flow, above the title
+        const fold = await p.evaluate(() => {
+          const f = document.getElementById('chats-fold').getBoundingClientRect();
+          return {
+            h: f.height,
+            b: f.bottom,
+            head: document.querySelector('header').getBoundingClientRect().top,
+            text: document.getElementById('chats-fold').textContent,
+            ex: document.getElementById('chats-fold').getAttribute('aria-expanded'),
+          };
+        });
+        ok(
+          (await p.isVisible('#chats-fold')) &&
+            (await p.isHidden('#chat-list')) &&
+            fold.text.startsWith('Chats (' + shown + ')') &&
+            fold.ex === 'false' &&
+            fold.h <= 48 &&
+            fold.b <= fold.head,
+          'F51 (' +
+            at +
+            '): a folded "Chats (' +
+            shown +
+            ')" sits above the title, in the flow (' +
+            JSON.stringify(fold) +
+            ')',
+        );
+        await p.click('#chats-fold');
+        await until(p, () => document.getElementById('chats-fold').getAttribute('aria-expanded') === 'true');
+        g = await f51Geo(p);
+        const listBox = await p.evaluate(() => [
+          document.getElementById('chat-list').getBoundingClientRect().bottom,
+          document.querySelector('header').getBoundingClientRect().top,
+        ]);
+        ok(
+          (await p.isVisible('#chat-list')) && g.sideways <= 0 && listBox[0] <= listBox[1],
+          'F51 (' +
+            at +
+            '): the list opens in the flow, pushing the page down rather than covering it (' +
+            listBox +
+            ')',
+        );
+        await p.click('#chat-list button[data-key="cam"]');
+        const sw = await until(
+          p,
+          () =>
+            S.view === 'cam' &&
+            document.querySelector('#h1').textContent === 'Camera Club' &&
+            document.getElementById('chats-fold').getAttribute('aria-expanded') === 'false',
+        );
+        ok(
+          !!sw && (await p.isHidden('#chat-list')),
+          'F51 (' + at + '): a pick opens Camera Club, named in the title, and folds the list again',
+        );
+        await p.click('#chats-fold');
+        await until(p, () => document.getElementById('chats-fold').getAttribute('aria-expanded') === 'true');
+        await p.keyboard.press('Escape');
+        ok(
+          !!(await until(
+            p,
+            () =>
+              document.getElementById('chats-fold').getAttribute('aria-expanded') === 'false' &&
+              document.activeElement.id === 'chats-fold',
+          )) && (await p.isHidden('#chat-list')),
+          'F51 (' + at + '): Escape folds the list, focus on Chats',
+        );
+        g = await f51Geo(p);
+        ok(g.sideways <= 0, 'F51 (' + at + '): still no sideways scroll after switching (' + g.sideways + ')');
+      }
+      ok(p.errors.length === 0, 'F51 (' + at + '): no page errors ' + JSON.stringify(p.errors));
+      await p.context().close();
+    }
+  }
+  // from 1000 px to a phone and back, one page: the column folds into the list and comes back
+  const p = await open(f51Seed(12), PAGE, { viewport: { width: 1000, height: 900 } });
+  await p.setViewportSize({ width: 700, height: 900 });
+  await until(p, () => innerWidth === 700);
+  ok(
+    (await p.isVisible('#chats-fold')) && (await p.isHidden('#chat-list')) && (await f51Geo(p)).sideways <= 0,
+    'F51: narrowed to 700 px, the column becomes the folded list',
+  );
+  await p.setViewportSize({ width: 1000, height: 900 });
+  await until(p, () => innerWidth === 1000);
+  ok(
+    (await p.isVisible('#chat-list')) && (await p.isHidden('#chats-fold')),
+    'F51: widened to 1000 px, the column is back',
+  );
+  // one chat: Add a chat beside the title opens Settings at Add a chat
+  await p.context().close();
+  const p1 = await mcOpen({ one: true });
+  await p1.click('#add-one');
+  ok(
+    !!(await until(p1, () => (document.getElementById('set-scr-h') || {}).textContent === 'Add a chat')),
+    "F51: a one-chat page's Add a chat opens Settings at the Add a chat screen",
+  );
+  await p1.context().close();
+}
 const SECTIONS = {
+  chatColumn,
   caughtUp,
   markRead,
   importSwitch,
