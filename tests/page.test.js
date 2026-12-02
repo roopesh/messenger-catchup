@@ -22536,7 +22536,9 @@ async function chatColumn() {
             JSON.stringify(g) +
             ')',
         );
-        // far down the page the column is still in view and still beside the content
+        /* far down the page the column is still in view and still beside the content. At the very bottom a column as
+           tall as the window ends with the body, whose height can be fractional while the scroll stops at a whole pixel:
+           CI's fonts left it 0.14 px above the top (it's the same column, not a cover), so under a pixel counts as in view */
         await p.evaluate(() => {
           document
             .getElementById('v-all')
@@ -22546,7 +22548,7 @@ async function chatColumn() {
         await until(p, () => scrollY > 1000);
         g = await f51Geo(p);
         ok(
-          g.nav.t >= 0 && g.nav.b <= g.inner && g.nav.r <= g.wrap.l && !g.hits.length && g.sideways <= 0,
+          g.nav.t > -1 && g.nav.b < g.inner + 1 && g.nav.r <= g.wrap.l && !g.hits.length && g.sideways <= 0,
           'F51 (' +
             at +
             '): scrolled down, the column stays in view beside the content (' +
