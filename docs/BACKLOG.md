@@ -11,6 +11,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
+| B99 | P2 | bug | Mark caught up seems not to stick: All chats › Across your chats ignores each chat's marker (a run's end brings points back after a mid-run click), groups have no marker, and clicks aren't recorded (#191) |
 | B95 | P2 | bug | A quiet chat pastes a reactions-only capture on every run: the reactions digest (`rxSum`) includes the messages read by id, which differ from run to run (#183) |
 | B81 | P2 | bug | A reply run stops with "several Chrome browsers connected: choose one" instead of picking a Chrome as `references/helper.md` › Which Chrome says (#137) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
@@ -30,6 +31,15 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
+
+### B99 · P2 · Mark caught up seems not to stick (#191)
+- **Seen (owner, Dec 2):** after Mark caught up, the same messages and threads keep coming back, maybe more after a click during a refresh.
+- **Not the cause:** the marker sticks. Runs only merge named fields into `meta/chat` / `meta/chat-KEY` (SKILL.md step 7, `references/chats.md`), a refused pinned write is resent with the same fields (`references/writing-the-build.md`), and catchup.py never writes meta docs. Live: a click at 6:57 AM survived the 7:00 run's 8 `meta/chat` writes. The page writes `caughtUpI` only on a click (`markCaughtUp`, `markAllCaughtUp`).
+- **Cause 1 (bug, page `allSumBlock`):** All chats › Across your chats shows every point until every chat's `caughtUpAt` is later than the summary's `at`; it never compares a point's `[KEY#n]` with that chat's marker. A per-chat click hides none of its points there, and a click during a run is undone when the run's last write brings a summary with a later `at`, drafted from the markers read at the run's start (`references/chats.md` › The summary across chats).
+- **Cause 2 (gap):** groups have no marker; Mark all caught up skips them yet says "All caught up."; a stored notification's `unread` never changes (the B97 merge keeps it), so a group's need-you count never clears.
+- **Also:** a conversation with one new message comes back whole (F50, #186); the header shows the marked message's time, not the click's. Risk, unproven: `markCaughtUp` writes the newest message the tab has loaded without comparing with the stored marker, so a stale tab or second device could lower it; only the latest marker is stored, so there's no record to check.
+- **Repro (page tests, not committed, kept for the fix):** mock Trail, Cam, Book; a summary across chats citing [trail#4, cam#2]; Mark caught up in Trail through #11: the point still shows; Mark all caught up, then the summary written again with a later `at`: both show again.
+- **Options:** A (page): fold Across your chats points whose citations are all at or before their chat's marker ("N points you've caught up on"), replacing the time rule; Mark caught up never lowers the marker (max of a fresh read and the newest loaded); a click log (`meta/marks`: the last 20 clicks, each with time, chat, message, and whether a run was going) and the header says when you clicked; Mark all names what it skipped. Page MINOR, `references/database.md`. B (with A): `references/chats.md` re-reads each chat's marker just before drafting the summary across chats. C (with A): a marker for groups: Mark all (and the group's own button) set `caughtUpAt` on the group, and its counts and Needs you leave out what came before.
 
 ### B95 · P2 · A quiet chat pastes a reactions-only capture every run (#183)
 - **Seen (Nov 30–Dec 1, runs 756–761, the owner's added chat; plugin 1.80.0, page 10.3, helper 5.1):** with no new messages and no reaction changes, every scan came back `same:false`, so `full` captured `rxOnly` and the run pasted a capture whose import said "Reactions on N stored messages: no changes". The stored `rxSum` changed after each such import, and the next run's digest differed again. The by-id read was capped by time every run (`ids:{want:10, read:1–2, none:3–6, cap:true}`).
