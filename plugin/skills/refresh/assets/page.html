@@ -984,6 +984,63 @@
   .conv summary .note {
     font-size: 0.84rem;
   }
+  /* F50: Mark read on a conversation, "N new since you read it", the Read (N) group, Mark caught up at a tab's bottom */
+  .rd-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    align-items: center;
+  }
+  button.mread {
+    font: 600 0.8rem var(--body);
+    padding: 3px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--accent);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button.mread:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .chip.since {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  details.readgrp {
+    border: 1px dashed var(--line);
+    border-radius: 6px;
+    padding: 11px 14px;
+    min-width: 0;
+  }
+  details.readgrp > summary {
+    cursor: pointer;
+    list-style: none;
+    display: grid;
+    gap: 4px;
+  }
+  details.readgrp > summary::-webkit-details-marker {
+    display: none;
+  }
+  details.readgrp > summary h3::after {
+    content: " +";
+    color: var(--muted);
+    font-weight: 500;
+  }
+  details.readgrp[open] > summary h3::after {
+    content: " –";
+  }
+  details.readgrp > .list {
+    margin-top: 10px;
+  }
+  .btns.caught-bot {
+    margin-top: 14px;
+  }
+  .btns.msg-head {
+    justify-content: space-between;
+  }
   .lk {
     font-family: var(--mono);
     font-size: 0.68rem;
@@ -3044,8 +3101,14 @@
         <label class="note"><input type="checkbox" id="msg-all" /> Show older messages</label>
       </div>
       <p class="rangebox" id="msg-older" role="status" hidden></p>
-      <p class="note" id="msg-note"></p>
+      <div class="btns msg-head">
+        <p class="note" id="msg-note"></p>
+        <button type="button" class="secondary" id="caught-msgs-top" hidden>Mark caught up</button>
+      </div>
       <div class="msgs" id="msgs"></div>
+      <div class="btns caught-row caught-bot" hidden>
+        <button type="button" class="secondary" id="caught-msgs-bot">Mark caught up</button>
+      </div>
     </div>
   </section>
 
@@ -3318,7 +3381,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.4";
+  const PAGE_VERSION = "10.5";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -6059,6 +6122,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           (who.length > 5 ? " +" + (who.length - 5) + " more" : ""),
       ),
     );
+    const rr = readRow(c.id, convTitle(c.id));
+    if (rr) h.append(rr);
     /* B62: no reply row in the head: the actions stay with each message, in the thread */
     d.append(h);
     /* what the conversation replies to: above the summary while the thread is closed; the open thread starts with it */
@@ -6240,9 +6305,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const after = i => inWin(i);
     const mt = S.meta || {};
     const top = el("div", "btns");
-    const cu = el("button", "secondary", "Mark caught up");
-    cu.id = "caught";
-    cu.onclick = markCaughtUp;
+    const cu = caughtBtn("caught");
     const wsm = S.byI.get(ws);
     const mode = mt.markerMode === "time" ? "time" : mt.markerMode === "own" && mt.ownLastI === ws ? "own" : "caught";
     const what =
@@ -6342,9 +6405,19 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     );
     const lc = el("div", "list");
     const shown = convs.filter(has[f]);
-    shown.forEach(c => lc.append(convCard(c, ctx)));
+    /* F50: a conversation marked read waits in Read (N) at the bottom */
+    const read = shown.filter(c => isRead(c.id));
+    shown.filter(c => !isRead(c.id)).forEach(c => lc.append(convCard(c, ctx)));
     if (!shown.length) lc.append(el("p", "note", "Nothing here."));
+    else if (read.length === shown.length) lc.append(el("p", "note", "You've marked all of these read."));
     bc.append(lc);
+    if (read.length)
+      bc.append(
+        readGroup(
+          "sum",
+          read.map(c => convCard(c, ctx)),
+        ),
+      );
     v.append(bc);
     /* links (derived), collapsed */
     const rows = [];
@@ -6378,6 +6451,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       dl.append(tw);
       v.append(dl);
     }
+    /* F50: Mark caught up again at the bottom, for a reader who got there */
+    const bot = el("div", "btns caught-bot");
+    bot.append(caughtBtn("caught-sum-bot"));
+    v.append(bot);
   }
 
   /* Rewinding before the saved summary: the page writes a summary for that stretch itself (Claude via this page), saved for next time. */
@@ -7103,10 +7180,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       paintRange();
     }
   }
-  async function markCaughtUp() {
+  /* F50: every Mark caught up button (Summary's top and bottom, Messages' top and bottom) runs this; b is the one clicked */
+  async function markCaughtUp(e) {
     if (!S.db || !S.msgs.length) return;
     const last = S.msgs[S.msgs.length - 1].i;
-    const b = $("#caught");
+    const b = (e && e.currentTarget) || $("#caught");
     b.disabled = true;
     try {
       await S.db
@@ -7119,8 +7197,140 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       b.disabled = false;
     }
   }
+  /* F50: a Mark caught up button; id names it for tests and the place it's in */
+  function caughtBtn(id) {
+    const b = el("button", "secondary", "Mark caught up");
+    b.type = "button";
+    b.id = id;
+    b.onclick = markCaughtUp;
+    return b;
+  }
+
+  /* ---------- Mark read (F50) ----------
+     A conversation (threading/* convs, whose id lasts across runs while new messages join it) marked read waits in a
+     "Read (N)" group at the bottom of Threaded and of Summary until a newer message joins it; it then comes back to its
+     place, marked "N new since you read it", until it's marked read again or you catch up past it. The page alone
+     keeps meta/read (meta/read-KEY for an added chat): {convId: the conversation's newest message number when marked
+     read}, from every device. An entry at or below caughtUpI counts for nothing and is dropped at the next write. Never
+     meta/chat, which Claude writes pinned. */
+  const DEL = () => ({ __delete__: true });
+  function readAt(id) {
+    const v = (S.read || {})[id];
+    const cu = (S.meta || {}).caughtUpI ?? -1;
+    return Number.isInteger(v) && v > cu ? v : null;
+  }
+  function convNewest(id) {
+    const c = convById(id);
+    return c && c.members && c.members.length ? Math.max(...c.members) : null;
+  }
+  /* null: not marked read; {n: 0}: read, nothing new; {n}: n messages joined it since */
+  function readState(id) {
+    const r = readAt(id);
+    const c = r == null ? null : convById(id);
+    return c ? { n: c.members.filter(i => i > r).length } : null;
+  }
+  const isRead = id => (st => !!st && !st.n)(readState(id));
+  /* Mark read is offered only while it would count: the conversation has a message after the catch-up marker */
+  const canRead = id => !!S.db && (n => n != null && n > ((S.meta || {}).caughtUpI ?? -1))(convNewest(id));
+  let readQ = Promise.resolve(); /* one write at a time to the document */
+  function setRead(id, on, btn) {
+    if (!S.db) return;
+    if (btn) btn.disabled = true;
+    const db = S.db,
+      g = GEN;
+    readQ = readQ.then(async () => {
+      const cu = (S.meta || {}).caughtUpI ?? -1;
+      const up = {};
+      Object.entries(S.read || {}).forEach(([k, v]) => {
+        if (Number.isInteger(v) && v <= cu) up[k] = DEL();
+      });
+      const nw = convNewest(id);
+      if (on && nw != null) up[id] = nw;
+      else if (!on) up[id] = DEL();
+      if (!Object.keys(up).length) return;
+      try {
+        const ref = db.doc("meta/read");
+        const cur = await ref.get();
+        if (cur.exists) await ref.update(up);
+        else {
+          const d = Object.fromEntries(Object.entries(up).filter(([, v]) => Number.isInteger(v)));
+          if (Object.keys(d).length) await ref.set(d);
+        }
+        if (g !== GEN) return;
+        const next = Object.assign({}, S.read);
+        Object.entries(up).forEach(([k, v]) => (Number.isInteger(v) ? (next[k] = v) : delete next[k]));
+        S.read = next;
+        readRedraw(id);
+      } catch (e) {
+        if (g !== GEN || !btn) return;
+        btn.textContent = "Couldn't save";
+        btn.disabled = false;
+      }
+    });
+    return readQ;
+  }
+  /* redraw both views; the conversation that moved doesn't anchor the reader's place, the one after it takes its spot */
+  function readRedraw(id) {
+    const a = placeOf();
+    if (a && a.key && a.key.includes('[data-conv="' + CSS.escape(id) + '"]')) a.key = null;
+    renderMessages();
+    renderSummary();
+    restorePlace(a);
+  }
+  function readBtn(id, title) {
+    const on = !isRead(id);
+    const b = el("button", "mread", on ? "Mark read" : "Mark unread");
+    b.type = "button";
+    b.setAttribute("aria-label", (on ? "Mark read: " : "Mark unread: ") + title);
+    b.addEventListener("click", e => {
+      /* inside a conversation's summary line: the click marks it, it doesn't fold it */
+      e.preventDefault();
+      e.stopPropagation();
+      setRead(id, on, b);
+    });
+    return b;
+  }
+  /* the row under a conversation's title: "N new since you read it" and Mark read (or Mark unread in the group) */
+  function readRow(id, title) {
+    const st = readState(id);
+    const r = el("div", "rd-row");
+    if (st && st.n) r.append(el("span", "chip since", st.n + " new since you read it"));
+    if (canRead(id) || isRead(id)) r.append(readBtn(id, title));
+    return r.childNodes.length ? r : null;
+  }
+  /* "Read (N)" at the bottom of a view, folded unless the reader opened it (k: "msgs" or "sum") */
+  function readGroup(k, els) {
+    const d = el("details", "readgrp");
+    d.dataset.read = k;
+    const s = el("summary");
+    s.append(
+      el("h3", null, "Read (" + els.length + ")"),
+      el("div", "note", "Conversations you marked read. One comes back up when a new message joins it."),
+    );
+    d.append(s);
+    const l = el("div", "list");
+    els.forEach(x => l.append(x));
+    d.append(l);
+    if (!S.readOpen) S.readOpen = new Set();
+    d.open = S.readOpen.has(k);
+    d.addEventListener("toggle", () => (d.open ? S.readOpen.add(k) : S.readOpen.delete(k)));
+    return d;
+  }
 
   /* ---------- messages ---------- */
+  /* F50: Mark caught up at the top and the bottom of Messages too */
+  $("#caught-msgs-top").onclick = markCaughtUp;
+  $("#caught-msgs-bot").onclick = markCaughtUp;
+  function msgCaughtBtns() {
+    const ok = !!S.db && S.msgs.length > 0;
+    ["#caught-msgs-top", "#caught-msgs-bot"].forEach(s => {
+      const b = $(s);
+      b.disabled = false;
+      b.textContent = "Mark caught up";
+    });
+    $("#caught-msgs-top").hidden = !ok;
+    $("#caught-msgs-bot").parentElement.hidden = !ok;
+  }
   let layout = "flat";
   $("#lay-flat").onclick = () => {
     layout = "flat";
@@ -7613,7 +7823,27 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const r = olderSpan();
     const lo = S.msgs[r.a].i,
       hi = S.msgs[r.b].i;
-    const find = id => box.querySelector(':scope > details.conv[data-conv="' + CSS.escape(id) + '"]');
+    /* F50: a conversation marked read is drawn again inside Read (N), not in the list */
+    const find = id => {
+      const k = '[data-conv="' + CSS.escape(id) + '"]';
+      return box.querySelector(":scope > details.conv" + k + ", :scope > details.readgrp > .list > details.conv" + k);
+    };
+    const grp = () => box.querySelector(":scope > details.readgrp");
+    const toGroup = (ds, first) => {
+      if (!ds.length) return;
+      let g = grp();
+      if (!g) {
+        g = readGroup("msgs", []);
+        const b = box.querySelector(":scope > .edge.bot");
+        if (b) b.before(g);
+        else box.append(g);
+      }
+      const l = g.querySelector(":scope > .list");
+      if (first) l.prepend(...ds);
+      else l.append(...ds);
+      g.querySelector(":scope > summary h3").textContent =
+        "Read (" + l.querySelectorAll(":scope > details.conv").length + ")";
+    };
     const op = winOpen();
     const cvs = new Set(),
       loose = [];
@@ -7630,24 +7860,29 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const bot = box.querySelector(":scope > .edge.bot");
     if (dir < 0) {
       const f = document.createDocumentFragment();
+      const rd = [];
       built.forEach(({ cv, mem }) => {
         const o = find(cv.id);
         if (o) o.remove();
-        f.append(convEl(cv, mem, op.has(cv.id)));
+        if (isRead(cv.id)) rd.push(convEl(cv, mem, false));
+        else f.append(convEl(cv, mem, op.has(cv.id)));
       });
       (box.querySelector(":scope > .legend") || box.querySelector(":scope > .edge.top")).after(f);
+      toGroup(rd, true);
     } else
       built.forEach(({ cv, mem }) => {
-        const d = convEl(cv, mem, op.has(cv.id));
+        const rd = isRead(cv.id);
+        const d = convEl(cv, mem, rd ? false : op.has(cv.id));
         const o = find(cv.id);
         if (o) o.replaceWith(d);
-        else if (rest || bot) (rest || bot).before(d);
+        else if (rd) toGroup([d]);
+        else if (rest || grp() || bot) (rest || grp() || bot).before(d);
         else box.append(d);
       });
     if (!loose.length) return;
     if (!rest) {
       const d = restEl(loose);
-      if (bot) bot.before(d);
+      if (grp() || bot) (grp() || bot).before(d);
       else box.append(d);
       return;
     }
@@ -7662,6 +7897,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function renderMessages() {
     const box = $("#msgs");
     box.textContent = "";
+    msgCaughtBtns();
     const all = $("#msg-all").checked;
     const q = $("#msg-q").value.trim().toLowerCase();
     const ob = $("#msg-older");
@@ -7786,6 +8022,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     box.append(lg);
     const assigned = new Set();
     const op = paged ? winOpen() : null;
+    const read = []; /* F50: conversations marked read, folded into Read (N) at the bottom */
     let n = 0,
       shown = 0;
     convs
@@ -7793,13 +8030,24 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       .forEach(({ cv, mem }) => {
         mem.forEach(i => assigned.add(i));
         if (!mem.some(i => match(S.byI.get(i)))) return;
-        box.append(convEl(cv, mem, op ? op.has(cv.id) : n < 4));
-        n++;
+        if (isRead(cv.id)) read.push(convEl(cv, mem, false));
+        else {
+          box.append(convEl(cv, mem, op ? op.has(cv.id) : n < 4));
+          n++;
+        }
         shown += mem.length;
       });
     const rest = list.filter(m => !assigned.has(m.i) && match(m));
     if (rest.length) box.append(restEl(rest));
-    $("#msg-note").textContent = n + " conversations covering " + shown + " messages" + (T.note ? ". " + T.note : ".");
+    if (read.length) box.append(readGroup("msgs", read));
+    $("#msg-note").textContent =
+      n +
+      read.length +
+      " conversations covering " +
+      shown +
+      " messages" +
+      (read.length ? " (" + read.length + " marked read)" : "") +
+      (T.note ? ". " + T.note : ".");
     return true;
   }
   /* one conversation of the threaded layout: mem, its shown members in order; open, its default */
@@ -7827,6 +8075,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           (who.length > 6 ? " +" + (who.length - 6) + " more" : ""),
       ),
     );
+    const rr = readRow(cv.id, cv.title);
+    if (rr) s.append(rr);
     d.append(s);
     const cx = ctxLine(mem, cv.id);
     if (cx) d.append(cx);
@@ -18717,6 +18967,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function chatPath(c, p) {
     if (!c || c.home) return p;
     if (p === "meta/chat") return "meta/chat-" + c.key;
+    if (p === "meta/read") return "meta/read-" + c.key;
     if (p === "refresh/lastImport") return "refresh/lastImport-" + c.key;
     const seg = p.split("/");
     if (CHAT_COLLS.includes(seg[0])) seg[0] = c.key + "_" + seg[0];
@@ -18944,6 +19195,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       _layoutSet: false,
       rangeSaveErr: null,
       rangeUnsaved: null,
+      read: {},
+      readOpen: new Set(),
     });
     S.stats = Object.assign({}, S.stats, { zoom: null, day: null, person: null, rets: [], focus: null });
     WR = STB = RF = RJ = null;
@@ -19067,6 +19320,15 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       });
       renderStats();
     });
+    /* F50: the conversations marked read (meta/read, meta/read-KEY), from any device */
+    if (!isGroup(CUR))
+      on(db.doc("meta/read"), s => {
+        S.read = (s.exists && s.data()) || {};
+        keepPlace(() => {
+          renderMessages();
+          renderSummary();
+        });
+      });
     /* B94: an import waiting on this chat goes ahead once its chunks are in, or once the listener fails (the import
        reads what it checks from the store anyway) */
     const chunksIn = () => {
@@ -19447,6 +19709,14 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         }
         v.append(card);
       });
+    /* F50: Mark all caught up again at the bottom */
+    const bb = el("div", "btns caught-bot");
+    const b2 = el("button", "secondary", "Mark all caught up");
+    b2.type = "button";
+    b2.id = "caught-all-bot";
+    b2.onclick = markAllCaughtUp;
+    bb.append(b2, el("span", "note", S.allNote || ""));
+    v.append(bb);
   }
   async function markAllCaughtUp() {
     const bad = [],

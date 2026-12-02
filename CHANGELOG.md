@@ -2,6 +2,18 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.82.0] - 2026-12-02
+**Mark caught up at the bottom of Summary and on Messages, and Mark read per conversation** (F50 #186, the owner's pick: option B, read conversations folded into "Read (N)"). MINOR (page features). Page 10.5; helper 5.3 (unchanged).
+
+### Added
+- **Mark caught up** at the top and bottom of Messages and at the bottom of Summary, beside the one at Summary's top; all run the same `markCaughtUp` (`meta/chat.caughtUpI`). All chats has Mark all caught up at its bottom too.
+- **Mark read** on each conversation in Messages › Threaded and on each Summary card. A read conversation folds into a closed **Read (N)** at the bottom of both views, where it can still be opened, and **Mark unread** puts it back. When a later run adds a message newer than the one it was read at, it comes back to its place marked "N new since you read it", until it's marked read again or you catch up past it.
+- **`meta/read`** (`meta/read-KEY` for an added chat), written only by the page: `{convId: the conversation's newest message number when read}`. One field per `update` (a `set` only to create it), `{"__delete__": true}` to drop one, and entries at or below `caughtUpI` dropped at each write; never `meta/chat`, which Claude writes pinned. It's in the db, so it follows the owner to the phone. `references/database.md` (and the copies setup and replies carry), README, STATUS, ARCHITECTURE, DECISIONS. Backlog: F50 done; B99 (#191, Mark caught up seems not to stick) taken in with its options.
+
+### Tests
+- Page `markRead`: Mark read in Threaded and on a Summary card folds the conversation into a closed Read (N), last in Threaded and at the bottom of Summary's conversations, in both views; the first write creates `meta/read`, the next updates one field, and `meta/chat` is never written; Read (N) opens and its conversation's thread is there; Mark unread drops the entry; a second device (a phone at 390 px, opened on the same database) shows the same Read (1), and its Mark read reaches the open page live; at 390 px Messages and Summary with Read (N) open scroll no wider than the screen; a later message brings the conversation back "2 new since you read it"; Mark caught up at Messages' bottom, Summary's bottom and Messages' top each save `caughtUpI` and write nothing to `meta/read`; a later Mark read drops the entries at or below `caughtUpI` in the same update; an added chat's document is `meta/read-KEY`. All fail on page 10.4 (no Mark read, no buttons).
+- Page `multiChatAll` SD7 clicks the new Mark all caught up at the bottom of All chats.
+
 ## [1.81.0] - 2026-12-02
 **A group's mention is read in the run that sees it, and a re-topped notification no longer flips the notifications cursor** (B96 #184, B97 #185, from the owner's group runs). MINOR (helper and refresh behavior changes). Helper 5.3; page 10.4.
 

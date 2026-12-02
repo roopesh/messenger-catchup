@@ -2223,8 +2223,13 @@ async function texts(p) {
   await p.waitForTimeout(300);
   t.summary = await p.$eval('#v-summary', e => e.innerText);
   sig.summaryCards = await p.$eval('#v-summary', e => {
-    /* .thr-close: new in v1.27.0; Needs you threads new and the card heads' reply row gone in v1.51.0 (B62) */
-    const hid = [...e.querySelectorAll('.msgs, .ctx, .thr-close, .item.mention details.thr, .cv-head .cv-act')];
+    /* .thr-close: new in v1.27.0; Needs you threads new and the card heads' reply row gone in v1.51.0 (B62); Mark read
+       under each card's title and Mark caught up at the bottom new in v1.82.0 (F50) */
+    const hid = [
+      ...e.querySelectorAll(
+        '.msgs, .ctx, .thr-close, .item.mention details.thr, .cv-head .cv-act, .rd-row, .caught-bot',
+      ),
+    ];
     hid.forEach(x => (x.style.display = 'none'));
     const s = e.innerText;
     hid.forEach(x => (x.style.display = ''));
@@ -16480,13 +16485,24 @@ function mcSeed(o = {}) {
 }
 const mcOpen = (o, ctx) => open(Object.assign(mcSeed(o), o && o.opts ? { __opts: o.opts } : {}), PAGE, ctx);
 const mcText = (p, sel) => p.evaluate(s => (document.querySelector(s) || {}).textContent || '', sel);
-/* Messages' text without the React buttons (new in F37), so MIG4 compares what the messages read */
+/* Messages' text without the React buttons (new in F37) and the Mark read rows (new in F50), so MIG4 compares what
+   the messages read */
 const msgsText = p =>
   p.evaluate(() => {
     const c = document.querySelector('#msgs');
     if (!c) return '';
     const x = c.cloneNode(true);
     x.querySelectorAll('button.rh').forEach(b => b.textContent === 'React' && b.remove());
+    x.querySelectorAll('.rd-row').forEach(b => b.remove());
+    return x.textContent;
+  });
+/* Summary's text without what F50 added (Mark read under each card's title, Mark caught up at the bottom) */
+const sumText = p =>
+  p.evaluate(() => {
+    const c = document.querySelector('#v-summary');
+    if (!c) return '';
+    const x = c.cloneNode(true);
+    x.querySelectorAll('.rd-row, .caught-bot').forEach(b => b.remove());
     return x.textContent;
   });
 async function mcPick(p, key) {
@@ -16560,7 +16576,7 @@ async function multiChat() {
   await p.mouse.click(5, 880);
   ok(await p.isHidden('#picker-list'), 'F1 PH2: a tap outside closes the picker');
   const oneText = {
-    summary: await mcText(p, '#v-summary'),
+    summary: await sumText(p),
     strip: await mcText(p, '#strip'),
     window: await mcText(p, '#window'),
     msgs: await msgsText(p),
@@ -16588,7 +16604,7 @@ async function multiChat() {
   else {
     p = await open(mcSeed({ one: true }), last);
     const was = {
-      summary: await mcText(p, '#v-summary'),
+      summary: await sumText(p),
       strip: await mcText(p, '#strip'),
       window: await mcText(p, '#window'),
       msgs: await msgsText(p),
@@ -18898,14 +18914,15 @@ async function multiChatAll() {
     "F1 PH: at 390 px All chats' Summary, By day and Stats fit the screen " + JSON.stringify(wide),
   );
   await p.setViewportSize({ width: 1000, height: 900 });
-  // SD7: once every chat is marked caught up after it was written, it says so instead of the points
-  await p.click('#caught-all');
+  // SD7: once every chat is marked caught up after it was written, it says so instead of the points (F50: with the
+  // Mark all caught up at the bottom of All chats, which does what the top one does)
+  await p.click('#caught-all-bot');
   await until(p, () =>
     /caught up in every chat since/.test((document.querySelector('#v-all .xsum') || {}).textContent || ''),
   );
   ok(
     !(await p.$('#v-all .xsum .xsum-points')),
-    'F1 SD7: after Mark all caught up, the summary across chats says you are caught up everywhere since it was written',
+    'F1 SD7, F50: after Mark all caught up (the one at the bottom), the summary across chats says you are caught up everywhere since it was written',
   );
   ok(p.errors.length === 0, 'F1 All chats Stats, By day and summary: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
@@ -21779,7 +21796,275 @@ async function importSwitch() {
   ok(p.errors.length === 0, 'B94 IS4: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* F50 (#186): Mark caught up at the top and bottom of Messages and the bottom of Summary; Mark read on a conversation,
+   kept in meta/read (never meta/chat), folded into "Read (N)" until a newer message joins it */
+async function markRead() {
+  const TITLE = { a: 'Trail conditions', b: 'Water filters', c: 'Boots', d: 'Permits', e: 'Car pool' };
+  TITLE.b += ' and the long list of spares everyone should carry up the ridge';
+  /* the threading and summary a run writes, for these conversations' members */
+  const story = (p, mem) =>
+    p.evaluate(
+      ([mem, TITLE]) => {
+        const all = [].concat(...Object.values(mem));
+        __rt.write('threading/current', {
+          convs: Object.entries(mem).map(([id, m]) => ({ id, title: TITLE[id], members: m })),
+          links: {},
+          to: Math.max(...all),
+          note: '',
+        });
+        __rt.write('summary/current', {
+          version: 2,
+          convs: Object.keys(mem).map(id => ({ id, tag: '', synopsis: [], outcome: '', key: [] })),
+          open: [],
+          answered: [],
+          deals: [],
+          mentions: [],
+          toI: Math.max(...all),
+          generatedAt: 'now',
+        });
+      },
+      [mem, TITLE],
+    );
+  /* where conversation id is drawn in Threaded and in Summary: "list", "read" (inside Read (N)) or "none" */
+  const where = (p, id) =>
+    p.evaluate(id => {
+      const at = n => (!n ? 'none' : n.closest('details.readgrp') ? 'read' : 'list');
+      const k = '[data-conv="' + id + '"]';
+      return (
+        at(document.querySelector('#msgs details.conv' + k)) +
+        '/' +
+        at(document.querySelector('#v-summary article.cv' + k))
+      );
+    }, id);
+  const readHead = (p, k) =>
+    p.evaluate(k => {
+      const g = document.querySelector('details.readgrp[data-read="' + k + '"]');
+      return g ? g.querySelector(':scope > summary h3').textContent + (g.open ? ' open' : ' closed') : 'none';
+    }, k);
+  const writesTo = (p, re) =>
+    p.evaluate(src => __rt.writes.filter(w => new RegExp(src).test(w.p)).map(w => w.op + ' ' + w.p), re);
+  const tab = async (p, t) => {
+    await p.click('nav a[data-tab="' + t + '"]');
+    await until(p, t => !document.getElementById('v-' + t).hidden, t);
+  };
+  const r5 = (a, b) => range(a, b, i => i);
+  let mem = { a: r5(0, 4), b: r5(5, 9), c: r5(10, 14), d: r5(15, 19) };
+  const p = await open(SEED());
+  await paste(p, JSON.stringify(cap(range(0, 19))));
+  await story(p, mem);
+  await tab(p, 'messages');
+  await p.click('#lay-thread');
+  ok(
+    await until(p, () => document.querySelectorAll('#msgs > details.conv summary button.mread').length === 4),
+    'F50: each conversation in Threaded has Mark read',
+  );
+  ok(
+    await until(p, () => document.querySelectorAll('#v-summary article.cv .cv-head button.mread').length === 4),
+    'F50: each Summary card has Mark read',
+  );
+  ok(
+    (await p.isVisible('#caught-msgs-top')) && (await p.isVisible('#caught-msgs-bot')),
+    'F50: Messages shows Mark caught up at its top and its bottom',
+  );
+  // Mark read in Threaded: the conversation folds into Read (1) in both views, one write to meta/read
+  let chat0 = (await writesTo(p, '^meta/chat$')).length;
+  await p.click('#msgs details.conv[data-conv="b"] > summary button.mread');
+  ok(
+    await until(p, () => (__rt.get('meta/read') || {}).b === 9),
+    'F50: Mark read stores the conversation with its newest message number (meta/read.b = 9)',
+  );
+  ok(
+    (await until(p, () => document.querySelector('#msgs > details.readgrp'))) &&
+      (await where(p, 'b')) === 'read/read' &&
+      (await readHead(p, 'msgs')) === 'Read (1) closed' &&
+      (await readHead(p, 'sum')) === 'Read (1) closed' &&
+      (await p.$$eval('#msgs > details.conv', d => d.length)) === 3,
+    'F50: a conversation marked read in Threaded folds into a closed "Read (1)" at the bottom of Threaded and Summary (' +
+      (await where(p, 'b')) +
+      ', ' +
+      (await readHead(p, 'msgs')) +
+      ')',
+  );
+  ok(
+    (await p.evaluate(() => {
+      const kids = [...document.getElementById('msgs').children];
+      return kids.indexOf(document.querySelector('#msgs > details.readgrp')) === kids.length - 1;
+    })) &&
+      (await p.evaluate(() => {
+        const g = document.querySelector('#v-summary details.readgrp');
+        return !!g && !g.nextElementSibling && g.parentElement.matches('.block');
+      })),
+    "F50: Read (N) is the last thing in Threaded and at the bottom of Summary's conversations",
+  );
+  // Mark read on a Summary card, then Mark unread inside the open group
+  await tab(p, 'summary');
+  await p.click('#v-summary article.cv[data-conv="c"] .cv-head button.mread');
+  ok(
+    (await until(p, () => (__rt.get('meta/read') || {}).c === 14)) &&
+      (await until(p, () => document.querySelectorAll('details.readgrp[data-read="sum"] article.cv').length === 2)) &&
+      (await where(p, 'c')) === 'read/read' &&
+      (await readHead(p, 'sum')) === 'Read (2) closed',
+    'F50: Mark read on a Summary card folds it into Read (2) in both views (' + (await where(p, 'c')) + ')',
+  );
+  ok(
+    JSON.stringify(await writesTo(p, '^meta/read')) === JSON.stringify(['set meta/read', 'update meta/read']) &&
+      (await writesTo(p, '^meta/chat$')).length === chat0 &&
+      JSON.stringify(await get(p, 'meta/read')) === JSON.stringify({ b: 9, c: 14 }),
+    'F50: the first Mark read creates meta/read, the next updates it with its one field; meta/chat is never written (' +
+      JSON.stringify(await writesTo(p, '^meta/(read|chat)')) +
+      ')',
+  );
+  await p.click('details.readgrp[data-read="sum"] > summary');
+  ok(
+    (await readHead(p, 'sum')) === 'Read (2) open' &&
+      (await p.isVisible('details.readgrp[data-read="sum"] article.cv[data-conv="c"] details.thr > summary')),
+    'F50: Read (N) opens, and a conversation in it can still be read (its thread is there)',
+  );
+  await p.click('details.readgrp[data-read="sum"] article.cv[data-conv="c"] button.mread');
+  ok(
+    (await until(p, () => !('c' in (__rt.get('meta/read') || {})))) &&
+      (await until(p, () => !document.querySelector('details.readgrp article.cv[data-conv="c"]'))) &&
+      (await where(p, 'c')) === 'list/list' &&
+      (await readHead(p, 'sum')) === 'Read (1) open' &&
+      (await p.evaluate(() => __rt.writes.filter(w => w.p === 'meta/read').pop().v.c.__delete__ === true)),
+    'F50: Mark unread in the group removes the entry ({__delete__}) and the card goes back to its place (' +
+      (await where(p, 'c')) +
+      ', ' +
+      JSON.stringify(await get(p, 'meta/read')) +
+      ')',
+  );
+  // a second device (the phone, at 390 px) opened on the same database sees what was marked read
+  const ph = await open(await p.evaluate(() => __rt.all()), PAGE, {
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  await tab(ph, 'summary');
+  ok(
+    (await until(ph, () => document.querySelector('#v-summary details.readgrp'))) &&
+      (await where(ph, 'b')) === 'read/read' &&
+      (await where(ph, 'c')) === 'list/list' &&
+      (await readHead(ph, 'sum')) === 'Read (1) closed',
+    'F50: a second device on the same database shows the same conversation in Read (1) (' +
+      (await where(ph, 'b')) +
+      ')',
+  );
+  // the phone marks one read; its write reaches the Mac's open page, which folds it without a reload
+  await tab(ph, 'messages');
+  await ph.click('#lay-thread');
+  await ph.click('#msgs details.conv[data-conv="a"] > summary button.mread');
+  ok(await until(ph, () => (__rt.get('meta/read') || {}).a === 4), 'F50: the phone marks "a" read');
+  await p.evaluate(async () => (await claude.use('db')).doc('meta/read').update({ a: 4 }));
+  ok(
+    (await until(p, () => document.querySelectorAll('details.readgrp[data-read="msgs"] details.conv').length === 2)) &&
+      (await where(p, 'a')) === 'read/read',
+    "F50: another device's Mark read reaches an open page: it folds into Read (2) as it arrives",
+  );
+  // phone width: Messages (with Read (N) open) and Summary scroll no wider than the screen
+  await ph.click('details.readgrp[data-read="msgs"] > summary');
+  await ph.click('details.readgrp[data-read="msgs"] details.conv[data-conv="b"] > summary h3');
+  const fit = () =>
+    ph.evaluate(() => ({
+      sw: document.documentElement.scrollWidth,
+      w: innerWidth,
+      btn: Math.round(document.querySelector('section.view:not([hidden]) button.mread').getBoundingClientRect().right),
+    }));
+  const fm = await fit();
+  await tab(ph, 'summary');
+  await ph.click('details.readgrp[data-read="sum"] > summary');
+  const fs = await fit();
+  ok(
+    fm.sw <= fm.w && fm.btn <= fm.w && fs.sw <= fs.w && fs.btn <= fs.w,
+    'F50: at 390 px Messages and Summary, Read (N) open, scroll no wider than the screen (' +
+      JSON.stringify([fm, fs]) +
+      ')',
+  );
+  ok(ph.errors.length === 0, 'F50: no page errors on the phone ' + JSON.stringify(ph.errors));
+  await ph.context().close();
+  // a later run adds two messages to "b": it comes back to its place, "2 new since you read it"
+  await paste(p, JSON.stringify(cap(range(20, 21))));
+  mem = Object.assign({}, mem, { b: mem.b.concat([20, 21]) });
+  await story(p, mem);
+  ok(
+    (await until(
+      p,
+      () => (document.querySelector('#msgs > details.conv[data-conv="b"] .chip.since') || {}).textContent,
+    )) === '2 new since you read it' &&
+      (await p.$eval('#v-summary article.cv[data-conv="b"] .chip.since', e => e.textContent)) ===
+        '2 new since you read it' &&
+      (await where(p, 'b')) === 'list/list' &&
+      (await where(p, 'a')) === 'read/read' &&
+      (await readHead(p, 'msgs')) === 'Read (1) closed',
+    'F50: a newer message brings the conversation back to its place in both views, marked "2 new since you read it" (' +
+      (await where(p, 'b')) +
+      ')',
+  );
+  // Mark caught up at the bottom of Messages writes caughtUpI and leaves meta/read alone
+  await tab(p, 'messages');
+  let rd0 = (await writesTo(p, '^meta/read')).length;
+  await p.click('#caught-msgs-bot');
+  ok(
+    (await until(p, () => __rt.get('meta/chat').caughtUpI === 21 && __rt.get('meta/chat').markerMode === 'caught')) &&
+      (await writesTo(p, '^meta/read')).length === rd0,
+    'F50: Mark caught up at the bottom of Messages saves caughtUpI = 21, and writes nothing to meta/read',
+  );
+  ok(
+    await until(
+      p,
+      () =>
+        !document.getElementById('caught-msgs-top').disabled && !document.getElementById('caught-msgs-bot').disabled,
+    ),
+    'F50: after it saves, both Messages buttons can be pressed again',
+  );
+  // a later run adds to "d": marking it read drops the entries at or below caughtUpI (a: 4, b: 9)
+  await paste(p, JSON.stringify(cap(range(22, 24))));
+  mem = Object.assign({}, mem, { d: mem.d.concat([22, 23, 24]) });
+  await story(p, mem);
+  await until(p, () => document.querySelector('#msgs > details.conv[data-conv="d"] button.mread'));
+  chat0 = (await writesTo(p, '^meta/chat$')).length;
+  await p.click('#msgs > details.conv[data-conv="d"] > summary button.mread');
+  ok(
+    (await until(p, () => JSON.stringify(__rt.get('meta/read')) === JSON.stringify({ d: 24 }))) &&
+      (await p.evaluate(() => {
+        const v = __rt.writes.filter(w => w.p === 'meta/read').pop().v;
+        return v.d === 24 && v.a.__delete__ === true && v.b.__delete__ === true && Object.keys(v).length === 3;
+      })) &&
+      (await writesTo(p, '^meta/chat$')).length === chat0,
+    'F50: a write to meta/read drops the entries at or below caughtUpI in the same update (' +
+      JSON.stringify(await get(p, 'meta/read')) +
+      ')',
+  );
+  // Mark caught up at the bottom of Summary and at the top of Messages
+  await paste(p, JSON.stringify(cap(range(25, 26))));
+  mem = Object.assign({}, mem, { e: [25, 26] });
+  await story(p, mem);
+  await tab(p, 'summary');
+  await until(p, () => document.querySelector('#v-summary article.cv[data-conv="e"]'));
+  await p.click('#caught-sum-bot');
+  ok(
+    await until(p, () => __rt.get('meta/chat').caughtUpI === 26),
+    'F50: Mark caught up at the bottom of Summary saves caughtUpI = 26',
+  );
+  await paste(p, JSON.stringify(cap(range(27, 27))));
+  await tab(p, 'messages');
+  await p.click('#caught-msgs-top');
+  ok(
+    await until(p, () => __rt.get('meta/chat').caughtUpI === 27),
+    'F50: Mark caught up at the top of Messages saves caughtUpI = 27',
+  );
+  ok(
+    await p.evaluate(
+      () =>
+        chatPath({ key: 'cam' }, 'meta/read') === 'meta/read-cam' &&
+        chatPath({ home: true }, 'meta/read') === 'meta/read',
+    ),
+    "F50: an added chat's read conversations live in meta/read-KEY, the first chat's in meta/read",
+  );
+  ok(p.errors.length === 0, 'F50: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 const SECTIONS = {
+  markRead,
   importSwitch,
   groupsLinked,
   reactions,
