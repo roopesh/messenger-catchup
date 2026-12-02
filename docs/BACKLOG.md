@@ -11,6 +11,8 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
+| B102 | P2 | bug | Added chats' records keep stale `versions` (with Claude in Chrome's labels) and `coverage`: the references disagree on who writes `versions` (#200) |
+| B101 | P3 | bug | The owed-photos count (`photosOwed`) is back at the import's first value after the import stored every owed photo (#199) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
@@ -26,6 +28,53 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
+
+### B102 · P2 · Added chats' records keep stale `versions` (with Claude in Chrome's labels) and `coverage` (#200)
+- **Seen (the owner's page, Dec 2, v1.86.0; read only):** the three added Messenger chats' `meta/chat-KEY.versions` were written by one run at 11:03–11:06 AM Pacific (page 10.4, helper 5.3, `refresh` "Wed Dec 2, 11:03 AM"), and both `browsers` entries in each still hold a `name` (the extension's "Browser N" labels). Later runs wrote those records' `lastRefresh` (up to 2:01 PM) and left `versions` alone. The group's record has a current `versions` (page 10.9, helper 5.4, no `name`). One added chat's `coverage` names "Refresh 777 (9:32 PM)" from Dec 1, though its `lastRefresh` is 1:58 PM Dec 2: its later runs brought nothing new.
+- **Cause, `versions`: the references disagree.**
+  - `references/chats.md` › Writes: an added chat's run doesn't write `versions`; it belongs to the first chat.
+  - `references/groups.md` step 7: a group's run writes `meta/chat-KEY` `{lastRefresh, coverage, versions}`.
+  - `references/database.md` › Versions: "Write it with every `lastRefresh`", in the `meta/chat` update, with no exception for added chats. With `--chat=KEY`, a run's `meta/chat` is `meta/chat-KEY` (`catchup.py` `doc_path`).
+  - So a run that followed database.md (the 11 AM one) wrote `versions` to each added chat, and the runs that follow chats.md never write it there again. v1.86's rule to drop a stored `name` applies only in the same update as a `versions` write, so it never reaches these records.
+- **Cause, `coverage`:** by design, but the sentence has no date. chats.md: a nothing-new run writes only `lastRefresh`, so `coverage` names the last refresh that brought messages, by its time alone. For the first chat, SKILL.md disagrees with itself: step 3 (nothing new: `{lastRefresh, versions}`) against step 7 ("every path to step 7, nothing-new included": `{lastRefresh, coverage, versions}`). database.md › Versions says the same as step 7.
+- **What reads them (page code, v1.86.0):**
+  - The update notices and Settings › Your Chromes read only `meta/chat`'s `versions` (`renderUpdates` and `chromeList` both use `S.page`).
+  - For an added chat, `S.meta` lays the chat's record over the page's fields (`setMeta(Object.assign(pagePart(S.page), S.chatMeta))`), so a stale `versions` hides the page's there. Nothing reads `S.meta.versions`.
+  - `coverage` is shown: in the chat's help list, after "Stored: N messages, #a to #b." (`#cov`, from `S.meta.coverage`).
+  - A group run's `browsers` entry lands only in the group's record, so a Chrome used only for groups would be missing from Your Chromes.
+- **Reproduced:** a doc test (scratch, not committed) fails today on both counts: the three references' rules on `versions` for an added chat or group, and SKILL.md step 3 against step 7.
+- **Verified:** the ArtifactData tool's description: an `update` removes a field given as `{"__delete__": true}`, at any depth. So the clean-up is one pinned update per record.
+- **Options:**
+  - **A (recommended):** `versions` lives only in `meta/chat`. Every run writes its `versions`, with its Chrome's `browsers` entry, to `meta/chat`, whichever chat or group it refreshed. A chat's or group's own record gets `{lastRefresh, coverage}`. database.md › Versions, groups.md, chats.md and SKILL.md all say this, and a skill-text test checks it. `coverage` is written on every run, nothing-new included, with the date ("Refresh 787 (Wed Dec 2, 1:58 PM): nothing new."). Plus a one-time write to the owner's page, which picking A approves: remove `versions` (and the labels stored in it) from the four added records (three chats and one group), each update pinned.
+  - **B:** A without the one-time write. The stale copies stay: nothing reads them, but they keep the labels the owner asked never to see stored (#193).
+  - **C:** keep each chat's `versions` current: every run also writes `versions` to the chat's own record, with no `name`. That's more writes for data nothing reads, and the labels go only as each chat next refreshes.
+- **Version:** MINOR (SKILL.md and reference procedure changes; the `coverage` wording users see). The page and helper are unchanged. database.md has 3 copies (setup, replies); groups.md and chats.md have one each.
+- **Tests:** `test_tools` checks that SKILL.md, database.md, chats.md and groups.md give one rule for `versions` (only in `meta/chat`), and that a nothing-new run writes the same fields in each. After the one-time write, check the owner's records read only.
+
+### B101 · P3 · The owed-photos count is back at the import's first value after the import stored every owed photo (#199)
+- **Seen (the owner's main chat, Dec 2, v1.86.0, page 10.9; read only):**
+  - A paste at 1:51 PM Pacific stored its 4 photos (#20004, #20022, #20035, #20040). `refresh/lastImport` says `state:"done"`, `photos.done` 4 of 4, `owed:[]`, with no `owedWrite`, and `photos/b20000` holds all four as stored.
+  - `meta/chat.photosOwed` still reads `{n:4, fromI:20004, toI:20040}` with `at` 21:51:16.418Z. That is the import's first `photosOwed` write: after the placeholders and before the uploads (`beat` 21:51:16.647Z), 7 s before the import ended (21:51:23.720Z).
+- **The page's logic is right:**
+  - `storePhotos` writes `photosOwed` twice: once after the placeholders (n:4), and once after the final `flush` (`writeOwed`: null here). `writeOwed` skips its write only when what the blocks owe has the same `n`, `fromI` and `toI` as the stored count, and here the blocks owed nothing.
+  - Reproduced in the owner's shape under the stand-in runtime: a chat at #9, then a capture of #0–#520 whose 4 photos (2 on GIF messages) fall in a new block. The import writes `{n:4,…}`, then `null`, and ends with `photosOwed` null.
+  - A failed write would show in `owedWrite` (#169), and none did.
+- **So the stored count is the import's own first write.** Either that write landed again after the last one, or the last one never landed although its call succeeded.
+  - Only the page writes `photosOwed`. A run's step 7 merges only `{lastRefresh, coverage, versions}`.
+  - Under the stand-in, applying the first write again after the import gives exactly the owner's record: the same `at`, and no `owedWrite`.
+  - #156 and #169 showed the same symptom, and both were put down to failed writes at the time.
+- **Verified:** runtime contract 0.2.96, `db.d.ts` (`DocumentReference`): writes are last-writer-wins, there are no transactions, and "a retried write can apply twice".
+- **Verified:** the store's `update` with `photosOwed: null` clears an object field. On my scratch bench (Dec 2, ArtifactData): `set` `{photosOwed:{n:4,…}}`, then `update` `{photosOwed:null}`, then `get` returned `photosOwed: null`. That was the tool's write path, not the page runtime's.
+- **What it costs: little.**
+  - Nothing on the page shows `photosOwed`.
+  - `catchup.py scan-args` starts a backfill from what the photo blocks owe, not from the count (#169). In this case it prints "no BACKFILL: photosOwed says …, but the photo blocks owe nothing", so no backfill runs that isn't needed (#199 feared one would).
+  - The next import while the count is above 0 runs `storePhotos`, reads the blocks of the owed range and writes the right count. Reproduced: a later capture with no photos left `photosOwed` null.
+- **Options:**
+  - **A:** no page change. database.md and photos.md say the count can come back stale after an import, and that the next import corrects it. Close #199.
+  - **B (recommended):** check after the import. Once the import has ended (about 10 s later, if the tab is still open), the page reads `meta/chat` once. If `photosOwed` differs from what the blocks owed at the end, it writes the count again and records `lastImport.owedWrite` `{reverted:"<the n, fromI, toI and at it found>", repaired}`. This repairs the count within seconds and names which write came back, so the next time pins the cause.
+  - **C:** one owed write per import. Drop the write after the placeholders, and keep the final one and `noteBackfill`'s repair, so no earlier write in the import is left to land again. A tab closed mid-upload then leaves the count as it was before the import. That's harmless: the blocks hold the owed slots, `scan-args` reads them, and the next import corrects the count. C doesn't help if the last write is the one lost.
+- **Version:** PATCH (a page fix; page 11.0; helper unchanged). For B, database.md (3 copies) describes `reverted`.
+- **Tests:** page tests. B: the stand-in applies the first `photosOwed` write again on cue after the import (the test triggers it, with no timers), and Playwright's clock runs the page's check. The check writes null again and records `reverted`, and records nothing when no write came back. C: the import writes `photosOwed` once. The reproduction fails on page 10.9.
 
 ### B66 · P3 · A refresh note about a hidden box on All chats
 - **Seen (Nov 26, B56's scratch check on claude.ai):** under All chats, `renderRefresh` still ends the note with "The choice above only filters what's shown; it doesn't fetch anything.", but the Show messages box is hidden there (`body.allchats` hides the window, marker and strip). To do: leave that sentence out under All chats, or hide the note's second half there, with a page test.
