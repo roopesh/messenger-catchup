@@ -2830,6 +2830,36 @@
     display: grid;
     gap: 4px;
   }
+  /* B100: Settings › For all chats › Your Chromes */
+  .chromes,
+  .chrome {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  .chromes {
+    gap: 10px;
+  }
+  .chrome {
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  .chrome-h {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+  }
+  .chrome-h > .nm {
+    min-width: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .chromes p.note {
+    margin: 0;
+  }
   /* F47: a chat's four switches for All chats */
   .allparts {
     display: grid;
@@ -3478,7 +3508,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.8";
+  const PAGE_VERSION = "10.9";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -15251,8 +15281,28 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     return 0;
   }
   const isObj = v => v != null && typeof v === "object" && !Array.isArray(v);
+  /* B100 (#193): a Chrome is named only by the name the user gave it in Settings › Your Chromes (meta/chat.chromeNames,
+     keyed like versions.browsers), never by Claude in Chrome's own label: the `name` an entry written before v1.86
+     carries, or the key of one from before v1.56. Those labels swap when the extension reconnects. A deviceId is the
+     extension's id for a Chrome (a UUID); any other key is an old label, never shown. */
+  const CHROME_NAME_MAX = 40;
+  const isDeviceId = k => /^[0-9a-f][0-9a-f-]{15,}$/i.test(String(k));
+  function chromeName(meta, key) {
+    const m = isObj(meta) && isObj(meta.chromeNames) ? meta.chromeNames : {};
+    const v = Object.prototype.hasOwnProperty.call(m, key) ? m[key] : null;
+    return typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, CHROME_NAME_MAX) : "";
+  }
+  /* a dismissal key that never holds an old label: an old key is kept as a short hash of itself */
+  const chromeKey = k => {
+    if (isDeviceId(k) || k === NO_NAME) return k;
+    let h = 5381;
+    for (const ch of String(k)) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+    return "k" + h.toString(36);
+  };
+  const dayShort = at => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
   /* Pure: meta/chat, refresh/status, the time and the userscript's install URL in; [{key, parts}] out, in the order
-     shown (this tab, a waiting page, an older skill, then each Chrome by name). parts are text or {t, href} links. */
+     shown (this tab, a waiting page, an older skill, then each Chrome by name). parts are text, {t, href} links, or
+     {t, go} buttons that open Settings › Your Chromes at that Chrome (go: its key). */
   function updateNotices(meta, status, now, install, ships = HELPER_VERSION) {
     const out = [];
     if (!isObj(meta)) return out;
@@ -15304,20 +15354,16 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
        E only for the Chrome of the last refresh (the newest `at`): one used before has most likely updated itself
        since. D for an older one says when it was used. An older NO_NAME entry may be any named Chrome, so it shows
        nothing; when the newest is NO_NAME, an older entry on the same helper is probably that Chrome and shows nothing.
-       B55: an entry is keyed by the extension's deviceId, with the display name it had then in `name` ("Browser 1"
-       and "Browser 2" can swap when the extension reconnects); one written before v1.54 is keyed by that name and has
-       no `name`, so its key is the name. Shown by name; a dismissal is kept under the key. */
+       B55: an entry is keyed by the extension's deviceId (one written before v1.56 by the extension's label). B100:
+       each Chrome is named by chromeNames, else "an unnamed Chrome" with a Name it button (a deviceId only: an old key
+       can't be named for runs); a stored `name` is never read. A dismissal is kept under the key (chromeKey). */
     const H = [V.helper, ships]
       .filter(v => vcmp(v, v) === 0)
       .reduce((a, v) => (a == null || vcmp(v, a) === 1 ? String(v) : a), null);
     if (H == null) return out;
     const browsers = isObj(V.browsers) ? V.browsers : {};
     const seen = Object.keys(browsers)
-      .map(key => {
-        const b = browsers[key];
-        const name = isObj(b) && typeof b.name === "string" && b.name.trim() ? b.name.trim() : key;
-        return { key, name, b };
-      })
+      .map(key => ({ key, name: key === NO_NAME ? "" : chromeName(meta, key), b: browsers[key] }))
       .filter(({ b }) => isObj(b) && now - Date.parse(b.at) <= VERSIONS_FRESH_DAYS * 864e5)
       .sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : x.key < y.key ? -1 : x.key > y.key ? 1 : 0));
     const last = seen.reduce((x, e) => (!x || Date.parse(e.b.at) > Date.parse(x.b.at) ? e : x), null);
@@ -15328,23 +15374,30 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       if (!isLast && (key === NO_NAME || (last.key === NO_NAME && b.helper === last.b.helper))) return;
       const cant = vcmp(b.helper, SELF_UPDATE_FROM) === -1;
       if (!isLast && !cant) return;
-      const label = key === NO_NAME ? "Chrome" : "Chrome “" + name + "”";
-      const day = new Date(b.at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+      const day = dayShort(b.at);
+      const unnamed = key !== NO_NAME && !name;
+      const label = key === NO_NAME ? "Chrome" : name ? "Chrome “" + name + "”" : "an unnamed Chrome";
       const chrome = isLast
-        ? "At the last refresh, " + label + " ran helper " + b.helper
+        ? "At the last refresh, " + label + (unnamed ? " (last used " + day + ")" : "") + " ran helper " + b.helper
         : "When " + label + " was last used for a refresh (" + day + "), it ran helper " + b.helper;
       const link = { t: "Update helper", href: install };
+      const nameIt =
+        unnamed && isDeviceId(key)
+          ? [" ", { t: "Name it", go: key }, " so the page and Claude's reports say which Chrome this is."]
+          : [];
       if (cant)
-        add("D:" + H + ":" + key, [
+        add("D:" + H + ":" + chromeKey(key), [
           chrome + ", which can't update itself. The current one is " + H + ". In that Chrome, open ",
           link,
           " and press Install; it keeps itself up to date after that.",
+          ...nameIt,
         ]);
       else
-        add("E:" + H + ":" + key, [
+        add("E:" + H + ":" + chromeKey(key), [
           chrome + "; the current one is " + H + ". It updates itself, usually within a day. To update now, open ",
           link,
           " in that Chrome and press Install (or Update), or use the extension's menu › Check for updates.",
+          ...nameIt,
         ]);
     });
     return out;
@@ -15411,6 +15464,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const msg = el("span", "upd-msg");
       n.parts.forEach(x => {
         if (typeof x === "string") return msg.append(x);
+        if (x.go) {
+          const b = el("button", "link", x.t);
+          b.type = "button";
+          b.dataset.go = x.go;
+          b.onclick = () => openChromes(x.go);
+          return msg.append(b);
+        }
         const a = el("a", null, x.t);
         a.href = x.href;
         a.target = "_blank";
@@ -20505,7 +20565,201 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         setNoteEl("run"),
       );
     }
+    out.push(chromesSection());
     return out;
+  }
+  /* B100 (#193) + B81 (#137): Your Chromes. Each Chrome a refresh recorded (meta/chat.versions.browsers, keyed by
+     Claude in Chrome's deviceId), newest first, with its last helper and last refresh and a name the user gives it
+     (meta/chat.chromeNames: one field per update, a cleared name writes null, so a run's versions write and this one
+     never meet); then the Chrome runs use (meta/chat.runChrome: a deviceId, or null for no choice), which every run
+     selects and stops without when it isn't connected. Claude in Chrome's own labels are never shown. */
+  function chromeList() {
+    const pm = S.page || {};
+    const V = isObj(pm.versions) && isObj(pm.versions.browsers) ? pm.versions.browsers : {};
+    const ids = Object.keys(V).filter(k => isDeviceId(k) && isObj(V[k]));
+    const run = runChromeId();
+    if (run && !ids.includes(run)) ids.push(run);
+    const t = k => Date.parse((V[k] || {}).at) || 0;
+    return ids
+      .sort((a, b) => t(b) - t(a) || (a < b ? -1 : a > b ? 1 : 0))
+      .map(id => ({ id, b: isObj(V[id]) ? V[id] : null }));
+  }
+  const runChromeId = () => {
+    const r = (S.page || {}).runChrome;
+    return typeof r === "string" && isDeviceId(r) ? r : null;
+  };
+  /* the key of the last refresh's Chrome: the entry with the newest `at` */
+  function lastChrome() {
+    const pm = S.page || {};
+    const V = isObj(pm.versions) && isObj(pm.versions.browsers) ? pm.versions.browsers : {};
+    let best = null;
+    Object.keys(V).forEach(k => {
+      const t = isObj(V[k]) ? Date.parse(V[k].at) : NaN;
+      if (!isNaN(t) && (!best || t > best.t)) best = { k, t };
+    });
+    return best && best.k;
+  }
+  const chromeLabel = id => chromeName(S.page, id) || "Unnamed Chrome (" + id.slice(0, 8) + ")";
+  /* what's recorded about the chosen Chrome at the last run: a run that found it missing leaves refresh/status
+     {state:"error", step:"chrome", chrome:<deviceId>} (references/helper.md › Which Chrome); one that ran in it wrote
+     the newest versions.browsers entry */
+  function runChromeLine(id, b) {
+    const tz = (S.page || {}).tz;
+    const st = S.refresh;
+    if (isObj(st) && st.state === "error" && st.step === "chrome" && st.chrome === id)
+      return (
+        "It wasn't connected at the last run (" +
+        refreshShown(st.startedAt, tz) +
+        "), so that run stopped rather than use another Chrome."
+      );
+    if (b && lastChrome() === id) return "Connected at the last refresh (" + refreshShown(b.at, tz) + ").";
+    if (b) return "The last refresh ran in another Chrome, before you chose this one.";
+    return "No refresh has run in it yet.";
+  }
+  function chromesSection() {
+    const pm = S.page || {};
+    const w = el("div", "chromes");
+    w.id = "set-chromes";
+    w.append(el("h4", "set-sec", "Your Chromes"));
+    const list = chromeList();
+    if (!list.length) {
+      w.append(
+        el(
+          "p",
+          "note hint",
+          "No refresh has recorded a Chrome yet. Each refresh records the Chrome it ran in, and it shows here for you to name.",
+        ),
+      );
+      return w;
+    }
+    w.append(
+      el(
+        "p",
+        "note hint",
+        "The Chromes your refreshes ran in. Give each a name you'll know it by: the page and Claude's reports use it. Claude in Chrome's own labels change when it reconnects, so the page never shows them.",
+      ),
+    );
+    const run = runChromeId();
+    list.forEach(({ id, b }, k) => {
+      const nm = chromeName(pm, id);
+      const r = el("div", "chrome");
+      r.dataset.chrome = id;
+      const hd = el("div", "chrome-h");
+      const title = el("span", "nm", nm || "Unnamed Chrome");
+      hd.append(title, el("span", "note", "id " + id.slice(0, 8)));
+      if (run === id) hd.append(el("span", "badge", "runs use it"));
+      r.append(hd);
+      r.append(
+        el(
+          "p",
+          "note",
+          b
+            ? "Helper " +
+                (b.helper === "none" ? "none (Claude added one for the run)" : String(b.helper || "not recorded")) +
+                " · last refresh " +
+                refreshShown(b.at, pm.tz)
+            : "No refresh recorded in it.",
+        ),
+      );
+      const inp = el("input");
+      inp.type = "text";
+      inp.maxLength = CHROME_NAME_MAX;
+      inp.autocomplete = "off";
+      inp.placeholder = "Name it, e.g. Work Mac";
+      inp.value = nm;
+      inp.dataset.chrome = id;
+      let last = nm;
+      const save = async () => {
+        const v = inp.value.replace(/\s+/g, " ").trim().slice(0, CHROME_NAME_MAX);
+        if (v === last) return;
+        last = v;
+        const one = {};
+        one[id] = v || null;
+        const patch = { chromeNames: one };
+        try {
+          await S.rawDb.doc("meta/chat").update(patch);
+          S.page = Object.assign({}, S.page, {
+            chromeNames: Object.assign({}, isObj((S.page || {}).chromeNames) ? S.page.chromeNames : {}, one),
+          });
+          title.textContent = v || "Unnamed Chrome";
+          if (inp.value !== v) inp.value = v;
+          const o = [...document.querySelectorAll("#set-runchrome option")].find(x => x.value === id);
+          if (o) o.textContent = chromeLabel(id);
+          setNote("chromes", v ? "Saved: “" + v + "”." : "Name cleared.");
+        } catch (e) {
+          last = null;
+          setNote("chromes", "Couldn't save that name. Try again.", true);
+        }
+      };
+      inp.addEventListener("keydown", e => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        save();
+      });
+      inp.addEventListener("blur", () => {
+        if (!S.setBuilding) save();
+      });
+      r.append(field("chrome-nm-" + k, nm ? "Name" : "Name it", inp));
+      if (run === id) {
+        const rl = el("p", "note chrome-run", "Runs use this Chrome. " + runChromeLine(id, b));
+        rl.dataset.chrome = id;
+        r.append(rl);
+      }
+      w.append(r);
+    });
+    const rs = el("select");
+    [["", "No choice (Claude asks when several are connected)"]]
+      .concat(list.map(({ id }) => [id, chromeLabel(id)]))
+      .forEach(([v, t]) => {
+        const o = el("option", null, t);
+        o.value = v;
+        rs.append(o);
+      });
+    rs.value = run || "";
+    rs.onchange = async () => {
+      try {
+        await S.rawDb.doc("meta/chat").update({ runChrome: rs.value || null });
+        /* shown at once (the badge and the run line move), without waiting for the store's echo */
+        S.page = Object.assign({}, S.page, { runChrome: rs.value || null });
+        setNote(
+          "chromes",
+          rs.value ? "Runs now use " + chromeLabel(rs.value) + "." : "Runs now use any connected Chrome.",
+        );
+        renderSettings(true);
+      } catch (e) {
+        setNote("chromes", "Couldn't save that. Try again.", true);
+      }
+    };
+    w.append(
+      kv(
+        "set-runchrome",
+        "Chrome for runs",
+        rs,
+        "Refreshes and reply runs use this Chrome, and stop with a note when it isn't connected rather than use another. With no choice, a run uses the only Chrome connected; with several, it asks you, and a scheduled run stops.",
+      ),
+      setNoteEl("chromes"),
+    );
+    return w;
+  }
+  /* the chosen Chrome's line, in place, when refresh/status changes (a run that found it missing) */
+  function chromeRunLines() {
+    const pm = S.page || {};
+    const V = isObj(pm.versions) && isObj(pm.versions.browsers) ? pm.versions.browsers : {};
+    document.querySelectorAll("#set-chromes .chrome-run").forEach(x => {
+      const id = x.dataset.chrome;
+      const t = "Runs use this Chrome. " + runChromeLine(id, isObj(V[id]) ? V[id] : null);
+      if (x.textContent !== t) x.textContent = t;
+    });
+  }
+  /* a notice's Name it: Settings › For all chats, at that Chrome's name field */
+  function openChromes(key) {
+    openSettings("all");
+    const box = $("#set-chromes");
+    if (!box) return;
+    const fs = [...box.querySelectorAll("input[data-chrome]")];
+    const f = fs.find(x => x.dataset.chrome === key) || fs[0];
+    (f ? f.closest(".chrome") : box).scrollIntoView({ block: "center" });
+    if (f) f.focus({ preventScroll: true });
   }
   /* F46 (#136): a scheduled run's time limit, meta/chat.runMinutes; a choice closer than 15 minutes to the next run is
      offered but disabled (catchup.py run_minutes caps it the same way) */
@@ -21375,6 +21629,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         renderUpdates();
         renderSchedule();
         refreshChatLines();
+        chromeRunLines();
       },
       () => {},
     );

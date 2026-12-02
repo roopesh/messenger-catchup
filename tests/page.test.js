@@ -8313,7 +8313,10 @@ const PV = (SRC.match(/const PAGE_VERSION\s*=\s*"([^"]+)"/) || [])[1] || '0.0';
 const DAY = 864e5;
 const iso = msAgo => new Date(Date.now() - msAgo).toISOString();
 const LAST = 'Nov 20, 9:04 AM';
-const metaWith = o => Object.assign({}, META, { pageVersion: PV, lastRefresh: LAST }, o);
+/* B100: a Chrome is named only by the name the user gave it (meta/chat.chromeNames, by its versions.browsers key); the
+   tests below key their Chromes "Home" and "Work Mac", named so here */
+const NAMED = { Home: 'Home', 'Work Mac': 'Work Mac' };
+const metaWith = o => Object.assign({}, META, { pageVersion: PV, lastRefresh: LAST, chromeNames: NAMED }, o);
 /* the helper the page shipped with (v1.35.1: a Chrome behind it is flagged even when versions.helper is stale) */
 const HV = (SRC.match(/const HELPER_VERSION\s*=\s*"([^"]+)"/) || [])[1] || '0.0';
 const vers = o => Object.assign({ page: PV, helper: HV, refresh: LAST, browsers: {} }, o);
@@ -8752,7 +8755,15 @@ async function notices() {
   await p.close();
   /* U16: a Chrome's name is data, shown as text */
   const evil = '<img src=x onerror="window.__x=1">';
-  p = await open(withMeta(metaWith({ versions: vers({ browsers: { [evil]: { helper: '1.1', at: iso(DAY) } } }) })));
+  const EVID = 'e0e1e2e3-0000-4000-8000-000000000001';
+  p = await open(
+    withMeta(
+      metaWith({
+        chromeNames: { [EVID]: evil },
+        versions: vers({ browsers: { [EVID]: { helper: '1.1', at: iso(DAY) } } }),
+      }),
+    ),
+  );
   await p.waitForTimeout(300);
   n = await noticeTexts(p);
   ok(
@@ -8938,13 +8949,26 @@ async function notices() {
       ')',
   );
   await p.close();
-  /* U28 (B55): Claude in Chrome's names ("Browser 1", "Browser 2") can swap on reconnect, so a refresh keys each Chrome by
-     the extension's deviceId and stores the name alongside. A notice names the Chrome by that stored name, never by the
-     id; an entry from before (keyed by the name, no `name` field) still works, named by its key. */
+  /* U28 (B55, B100): a refresh keys each Chrome by Claude in Chrome's deviceId. The extension's labels ("Browser 1",
+     "Browser 2") swap on reconnect, so the page never shows them: not a stored `name`, not an old entry's key. A notice
+     names a Chrome by the name the user gave it (meta/chat.chromeNames), else "an unnamed Chrome" with Name it. */
   const ID1 = '6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5';
   const ID2 = 'a0b1c2d3-e4f5-4a6b-9c8d-7e6f5a4b3c2d';
+  const NM = { [ID1]: 'Work Mac', [ID2]: 'Home Mac' };
+  const twoN = (browsers, names = NM) => withMeta(metaWith({ chromeNames: names, versions: vers({ browsers }) }));
+  /* everything the page shows or holds: its markup (attributes and option text included), its text and every field's
+     value */
+  const labelsShown = q =>
+    q.evaluate(() => {
+      const all = [
+        document.documentElement.outerHTML,
+        document.body.innerText,
+        ...[...document.querySelectorAll('input, textarea, select')].map(x => x.value),
+      ].join('\n');
+      return (all.match(/Browser ?\d/g) || []).length;
+    });
   p = await open(
-    two({
+    twoN({
       [ID1]: { name: 'Browser 1', helper: HV, at: iso(3600000) },
       [ID2]: { name: 'Browser 2', helper: '1.1', at: iso(3 * DAY) },
     }),
@@ -8953,75 +8977,150 @@ async function notices() {
   ok(
     n &&
       n.length === 1 &&
-      n[0].startsWith('When Chrome “Browser 2” was last used for a refresh (') &&
+      n[0].startsWith('When Chrome “Home Mac” was last used for a refresh (') &&
       n[0].includes("it ran helper 1.1, which can't update itself") &&
       !n[0].includes(ID2) &&
+      (await labelsShown(p)) === 0 &&
       !p.errors.length,
-    'notices U28: deviceId keys: the older Chrome on 1.1 is named by its stored name "Browser 2", not its id (' +
+    'notices U28: the older Chrome on 1.1 is named by chromeNames ("Home Mac"), never by its stored "Browser 2" or its id (' +
       JSON.stringify(n) +
       ')',
   );
   await p.close();
-  /* after a swap the same device carries its new name: the last refresh's Chrome (ID2) is now "Browser 1" */
+  /* after a swap of the extension's labels the notice still follows the device by the user's name */
   p = await open(
-    two({
+    twoN({
       [ID1]: { name: 'Browser 2', helper: HV, at: iso(2 * DAY) },
       [ID2]: { name: 'Browser 1', helper: '1.9', at: iso(3600000) },
     }),
   );
   n = await noticeTexts(p);
   ok(
-    n && n.length === 1 && n[0].startsWith('At the last refresh, Chrome “Browser 1” ran helper 1.9;'),
-    'notices U28: after a swap, the notice follows the device: its stored name "Browser 1" (' + JSON.stringify(n) + ')',
+    n &&
+      n.length === 1 &&
+      n[0].startsWith('At the last refresh, Chrome “Home Mac” ran helper 1.9;') &&
+      (await labelsShown(p)) === 0,
+    'notices U28: after a swap of the labels, the notice follows the device by its name "Home Mac" (' +
+      JSON.stringify(n) +
+      ')',
   );
   await p.close();
-  /* an old name-keyed entry next to a new one: both work, each Chrome named, in name order */
+  /* unnamed: the last refresh's Chrome (E) and an older one (D) read "an unnamed Chrome", each with Name it */
   p = await open(
-    two({
-      Home: { helper: '1.1', at: iso(2 * DAY) },
-      [ID1]: { name: 'Browser 1', helper: '1.9', at: iso(3600000) },
-    }),
+    twoN(
+      {
+        [ID1]: { name: 'Browser 1', helper: '1.9', at: iso(3600000) },
+        [ID2]: { name: 'Browser 2', helper: '1.1', at: iso(3 * DAY) },
+      },
+      {},
+    ),
+  );
+  n = await noticeTexts(p);
+  const dayU = await p.evaluate(
+    ats => ats.map(at => new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })),
+    [iso(3600000), iso(3 * DAY)],
+  );
+  const nameIts = await p.evaluate(() =>
+    [...document.querySelectorAll('#upd p')].map(x =>
+      [...x.querySelectorAll('button')].filter(b => b.textContent === 'Name it').map(b => b.dataset.go),
+    ),
+  );
+  const fullU = await p.evaluate(() => [...document.querySelectorAll('#upd p .upd-msg')].map(x => x.textContent));
+  ok(
+    n &&
+      n.length === 2 &&
+      n[0].startsWith('At the last refresh, an unnamed Chrome (last used ' + dayU[0] + ') ran helper 1.9;') &&
+      n[1].startsWith(
+        'When an unnamed Chrome was last used for a refresh (' +
+          dayU[1] +
+          "), it ran helper 1.1, which can't update itself.",
+      ) &&
+      fullU.every(t => t.includes(" Name it so the page and Claude's reports say which Chrome this is.")) &&
+      JSON.stringify(nameIts) === JSON.stringify([[ID1], [ID2]]) &&
+      (await labelsShown(p)) === 0,
+    'notices U28: an unnamed Chrome reads "an unnamed Chrome (last used <day>)", with a Name it button for that Chrome (' +
+      JSON.stringify([n, nameIts]) +
+      ')',
+  );
+  /* Name it opens Settings › For all chats at that Chrome's name field, labelled Name it */
+  await p.locator('#upd p', { hasText: 'When an unnamed Chrome' }).locator('button', { hasText: 'Name it' }).click();
+  const at28 = await until(p, () => {
+    const f = document.activeElement;
+    return (
+      !document.getElementById('settings').hidden &&
+      f &&
+      f.dataset.chrome &&
+      document.getElementById('set-scr-h').dataset.scr === 'all' && {
+        id: f.dataset.chrome,
+        label: document.querySelector('label[for="' + f.id + '"]').textContent,
+      }
+    );
+  });
+  ok(
+    at28 && at28.id === ID2 && at28.label === 'Name it' && (await labelsShown(p)) === 0 && !p.errors.length,
+    'notices U28: Name it opens Settings › For all chats with that Chrome\'s "Name it" field focused (' +
+      JSON.stringify(at28) +
+      ')',
+  );
+  await p.close();
+  /* an old entry keyed by the extension's label (before v1.56) is unnamed, has no Name it (it can't be chosen for runs),
+     and its key reaches nowhere on the page, the notice's dismissal key included */
+  p = await open(
+    twoN(
+      {
+        'Browser 2': { helper: '1.1', at: iso(2 * DAY) },
+        [ID1]: { name: 'Browser 1', helper: '1.9', at: iso(3600000) },
+      },
+      { [ID1]: 'Work Mac' },
+    ),
   );
   n = await noticeTexts(p);
   ok(
     n &&
       n.length === 2 &&
-      n[0].startsWith('At the last refresh, Chrome “Browser 1” ran helper 1.9;') &&
-      n[1].startsWith('When Chrome “Home” was last used for a refresh (') &&
-      !n.join(' ').includes(ID1),
-    'notices U28: an old name-keyed entry ("Home") and a deviceId entry ("Browser 1") both show, by name (' +
+      n[0].startsWith('When an unnamed Chrome was last used for a refresh (') &&
+      n[1].startsWith('At the last refresh, Chrome “Work Mac” ran helper 1.9;') &&
+      (await p.evaluate(() => document.querySelectorAll('#upd button[data-go]').length)) === 0 &&
+      (await labelsShown(p)) === 0,
+    'notices U28: an old label-keyed entry is "an unnamed Chrome", with no Name it, and its key is nowhere on the page (' +
       JSON.stringify(n) +
       ')',
   );
   await p.close();
   await none(
-    two({ [ID1]: { name: 'Browser 1', helper: HV, at: iso(3600000) }, Chrome: { helper: '1.1', at: iso(2 * DAY) } }),
+    twoN({ [ID1]: { helper: HV, at: iso(3600000) }, Chrome: { helper: '1.1', at: iso(2 * DAY) } }),
     'U28: deviceId entries keep the rule that an older "Chrome" entry (no deviceId) shows nothing',
   );
-  /* a missing or blank name falls back to the key, as for an old entry */
-  p = await open(two({ Home: { name: '  ', helper: '1.1', at: iso(3600000) } }));
+  /* a blank or non-text name is no name */
+  p = await open(twoN({ [ID1]: { helper: '1.1', at: iso(3600000) } }, { [ID1]: '  ' }));
   n = await noticeTexts(p);
   ok(
-    n && n.length === 1 && n[0].startsWith('At the last refresh, Chrome “Home” ran helper 1.1'),
-    'notices U28: a blank name falls back to the key (' + JSON.stringify(n) + ')',
+    n && n.length === 1 && n[0].startsWith('At the last refresh, an unnamed Chrome (last used '),
+    'notices U28: a blank name is no name (' + JSON.stringify(n) + ')',
   );
   await p.close();
-  /* Dismiss is kept under the deviceId: the same Chrome renamed stays dismissed; another Chrome under the old name
-     (a swap) is a different Chrome and shows */
-  p = await open(two({ [ID1]: { name: 'Browser 1', helper: '1.1', at: iso(3600000) } }));
-  const dis28 = await dismissNotice(p, '“Browser 1”');
+  p = await open(twoN({ [ID1]: { helper: '1.1', at: iso(3600000) } }, { [ID1]: { t: 'x' } }));
+  n = await noticeTexts(p);
+  ok(
+    n && n.length === 1 && n[0].startsWith('At the last refresh, an unnamed Chrome (last used ') && !p.errors.length,
+    'notices U28: a name that is not text is no name (' + JSON.stringify(n) + ')',
+  );
+  await p.close();
+  /* Dismiss is kept under the deviceId: the same Chrome renamed stays dismissed; another Chrome still shows */
+  p = await open(twoN({ [ID1]: { helper: '1.1', at: iso(3600000) } }));
+  const dis28 = await dismissNotice(p, '“Work Mac”');
   await p.evaluate(id => {
     const m = __rt.get('meta/chat');
-    m.versions.browsers[id].name = 'Browser 2';
+    m.chromeNames[id] = 'Office Mac';
     __rt.write('meta/chat', m);
   }, ID1);
-  await p.waitForTimeout(300);
+  await until(p, id => ((S.page || {}).chromeNames || {})[id] === 'Office Mac', ID1);
   const after28 = await nCount(p);
   await p.evaluate(
     ([id1, id2, at]) => {
       const m = __rt.get('meta/chat');
       m.versions.browsers[id1].at = at;
-      m.versions.browsers[id2] = { name: 'Browser 1', helper: '1.1', at: new Date().toISOString() };
+      m.versions.browsers[id2] = { helper: '1.1', at: new Date().toISOString() };
       __rt.write('meta/chat', m);
     },
     [ID1, ID2, iso(DAY)],
@@ -9033,9 +9132,9 @@ async function notices() {
       after28 === 0 &&
       n &&
       n.length === 1 &&
-      n[0].startsWith('At the last refresh, Chrome “Browser 1” ran helper 1.1') &&
+      n[0].startsWith('At the last refresh, Chrome “Home Mac” ran helper 1.1') &&
       !p.errors.length,
-    'notices U28: a dismissal follows the deviceId through a rename, and another device now called "Browser 1" still shows (' +
+    'notices U28: a dismissal follows the deviceId through a rename, and another Chrome still shows (' +
       JSON.stringify([dis28, after28, n]) +
       ')',
   );
@@ -9058,6 +9157,295 @@ async function notices() {
     );
     await p.close();
   }
+}
+
+/* ---------- B100 (#193) + B81 (#137): Settings › For all chats › Your Chromes ----------
+   Each Chrome a refresh recorded (versions.browsers, by deviceId) with its last helper and refresh and a name the user
+   gives it (meta/chat.chromeNames), and the Chrome runs use (meta/chat.runChrome). The page writes only those fields,
+   with update, so a run's pinned versions write (refused once, then sent again with the new version, as
+   references/writing-the-build.md › Refused writes says) keeps them. Claude in Chrome's labels never show. */
+const CH1 = '6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5';
+const CH2 = 'a0b1c2d3-e4f5-4a6b-9c8d-7e6f5a4b3c2d';
+const chromeSeed = (o = {}) =>
+  withMeta(
+    metaWith(
+      Object.assign(
+        {
+          chromeNames: {},
+          versions: vers({
+            browsers: {
+              [CH1]: { name: 'Browser 1', helper: HV, at: iso(3600000) },
+              [CH2]: { name: 'Browser 2', helper: '5.2', at: iso(2 * DAY) },
+              Chrome: { helper: '1.1', at: iso(5 * DAY) },
+              'Browser 3': { helper: '1.1', at: iso(6 * DAY) },
+            },
+          }),
+        },
+        o,
+      ),
+    ),
+  );
+/* the list as shown: each row's chrome id, heading, facts line, field label and value, and its badge */
+const chromeRows = p =>
+  p.evaluate(() =>
+    [...document.querySelectorAll('#set-chromes .chrome')].map(r => ({
+      id: r.dataset.chrome,
+      h: r.querySelector('.chrome-h .nm').textContent,
+      sid: r.querySelector('.chrome-h .note').textContent,
+      facts: r.querySelector('p.note').textContent,
+      label: r.querySelector('label').textContent,
+      value: r.querySelector('input').value,
+      badge: (r.querySelector('.badge') || {}).textContent || null,
+      run: [...r.querySelectorAll('p.note')].map(x => x.textContent).find(t => t.startsWith('Runs use')) || null,
+    })),
+  );
+const anyLabel = p =>
+  p.evaluate(() => {
+    const all = [
+      document.documentElement.outerHTML,
+      document.body.innerText,
+      ...[...document.querySelectorAll('input, textarea, select')].map(x => x.value),
+    ].join('\n');
+    return (all.match(/Browser ?\d/g) || []).length;
+  });
+const metaWrites = p => p.evaluate(() => __rt.writes.filter(w => w.p === 'meta/chat').map(w => [w.op, w.v]));
+async function chromes() {
+  let p = await open(chromeSeed());
+  await mcSet(p, 'all');
+  let rows = await chromeRows(p);
+  ok(
+    rows.length === 2 &&
+      rows[0].id === CH1 &&
+      rows[1].id === CH2 &&
+      rows.every(r => r.h === 'Unnamed Chrome' && r.label === 'Name it' && r.value === '' && !r.badge) &&
+      rows[0].sid === 'id 6c1d2e3f' &&
+      rows[0].facts.startsWith('Helper ' + HV + ' · last refresh ') &&
+      rows[1].facts.startsWith('Helper 5.2 · last refresh ') &&
+      (await p.evaluate(() => document.querySelector('#set-chromes h4').textContent)) === 'Your Chromes' &&
+      (await anyLabel(p)) === 0 &&
+      !p.errors.length,
+    'B100 C1: Your Chromes lists each deviceId newest first (not the "Chrome" key or an old label key), unnamed, with its id, helper and last refresh, and a Name it field; no label anywhere (' +
+      JSON.stringify(rows) +
+      ')',
+  );
+  // C2: a name is trimmed, its spaces folded, and saved on Enter as the one field chromeNames.<id>
+  const w0 = (await metaWrites(p)).length;
+  await p.fill('#set-chromes .chrome[data-chrome="' + CH1 + '"] input', '   Work    Mac  ');
+  await p.press('#set-chromes .chrome[data-chrome="' + CH1 + '"] input', 'Enter');
+  await until(p, id => ((__rt.get('meta/chat').chromeNames || {})[id] || null) === 'Work Mac', CH1);
+  let mw = (await metaWrites(p)).slice(w0);
+  ok(
+    JSON.stringify(mw) === JSON.stringify([['update', { chromeNames: { [CH1]: 'Work Mac' } }]]) &&
+      (await until(p, () => /Saved: “Work Mac”/.test(document.getElementById('set-st-chromes').textContent))) &&
+      (await p.evaluate(id => document.querySelector('.chrome[data-chrome="' + id + '"] .nm').textContent, CH1)) ===
+        'Work Mac',
+    'B100 C2: Enter saves the trimmed name as one update of chromeNames.<deviceId> and nothing else (' +
+      JSON.stringify(mw) +
+      ')',
+  );
+  // C3: capped at 40 characters (the field's maxlength, and the save trims to it), and set as text
+  const long = 'H'.repeat(60);
+  const evil = '<img src=x onerror="window.__cx=1">';
+  await p.evaluate(
+    ([id, v]) => {
+      const f = document.querySelector('.chrome[data-chrome="' + id + '"] input');
+      f.value = v;
+      f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    },
+    [CH2, long],
+  );
+  await until(p, id => ((__rt.get('meta/chat').chromeNames || {})[id] || '').length > 0, CH2);
+  const capped = (await p.evaluate(id => __rt.get('meta/chat').chromeNames[id], CH2)) || '';
+  const maxLen = await p.evaluate(() => document.querySelector('#set-chromes input').maxLength);
+  await p.fill('#set-chromes .chrome[data-chrome="' + CH2 + '"] input', evil);
+  await p.press('#set-chromes .chrome[data-chrome="' + CH2 + '"] input', 'Enter');
+  await until(p, ([id, v]) => (__rt.get('meta/chat').chromeNames || {})[id] === v, [CH2, evil.slice(0, 40)]);
+  ok(
+    capped === 'H'.repeat(40) &&
+      maxLen === 40 &&
+      (await p.evaluate(() => window.__cx === undefined && !document.querySelector('#set-chromes img'))),
+    'B100 C3: a name is capped at 40 characters, and markup in one is saved and shown as text (' +
+      JSON.stringify([capped.length, maxLen]) +
+      ')',
+  );
+  // C4: clearing a name writes null, and the Chrome is unnamed again
+  await p.fill('#set-chromes .chrome[data-chrome="' + CH2 + '"] input', '   ');
+  await p.press('#set-chromes .chrome[data-chrome="' + CH2 + '"] input', 'Enter');
+  await until(p, id => (__rt.get('meta/chat').chromeNames || {})[id] === null, CH2);
+  mw = (await metaWrites(p)).slice(-1);
+  ok(
+    JSON.stringify(mw) === JSON.stringify([['update', { chromeNames: { [CH2]: null } }]]) &&
+      (await p.evaluate(id => document.querySelector('.chrome[data-chrome="' + id + '"] .nm').textContent, CH2)) ===
+        'Unnamed Chrome',
+    'B100 C4: clearing a name writes chromeNames.<deviceId> = null (' + JSON.stringify(mw) + ')',
+  );
+  // C5: the Chrome for runs: a select of No choice and each Chrome by name, saved as runChrome alone
+  const opts = await p.evaluate(() =>
+    [...document.querySelectorAll('#set-runchrome option')].map(o => [o.value, o.textContent]),
+  );
+  const w1 = (await metaWrites(p)).length;
+  await p.selectOption('#set-runchrome', CH2);
+  await until(p, id => __rt.get('meta/chat').runChrome === id, CH2);
+  mw = (await metaWrites(p)).slice(w1);
+  ok(
+    JSON.stringify(opts) ===
+      JSON.stringify([
+        ['', 'No choice (Claude asks when several are connected)'],
+        [CH1, 'Work Mac'],
+        [CH2, 'Unnamed Chrome (a0b1c2d3)'],
+      ]) && JSON.stringify(mw) === JSON.stringify([['update', { runChrome: CH2 }]]),
+    'B81 C5: Chrome for runs lists No choice and each Chrome by its name, and a pick writes runChrome alone (' +
+      JSON.stringify([opts, mw]) +
+      ')',
+  );
+  // C6: a run's later write: pinned with the version it read before the page's writes, so refused; read again and sent
+  // again, it merges into meta/chat and keeps the user's fields (it also drops the label an older run stored)
+  const stale = 1;
+  const runW = {
+    lastRefresh: 'Wed Dec 2, 9:04 AM',
+    versions: {
+      refresh: 'Wed Dec 2, 9:04 AM',
+      browsers: { [CH1]: { helper: HV, at: iso(0), name: { __delete__: true } } },
+    },
+  };
+  const refused = await p.evaluate(
+    ([v, w]) => {
+      try {
+        __rt.batch([{ op: 'update', p: 'meta/chat', v: w, if_version: v }]);
+        return false;
+      } catch (e) {
+        return /changed/.test(e.message);
+      }
+    },
+    [stale, runW],
+  );
+  await p.evaluate(
+    w => __rt.batch([{ op: 'update', p: 'meta/chat', v: w, if_version: __rt.version('meta/chat') }]),
+    runW,
+  );
+  const after = await p.evaluate(() => __rt.get('meta/chat'));
+  ok(
+    refused &&
+      after.chromeNames[CH1] === 'Work Mac' &&
+      after.chromeNames[CH2] === null &&
+      after.runChrome === CH2 &&
+      after.lastRefresh === 'Wed Dec 2, 9:04 AM' &&
+      after.versions.browsers[CH1].helper === HV &&
+      !('name' in after.versions.browsers[CH1]) &&
+      after.versions.browsers[CH2].helper === '5.2',
+    "B100 C6: a run's write pinned before the page's is refused, and sent again it keeps chromeNames and runChrome (" +
+      JSON.stringify([refused, after.chromeNames, after.runChrome]) +
+      ')',
+  );
+  // C7: the choice round-trips: a fresh load of the stored data shows it chosen, marked, with what the last run recorded
+  const stored = await p.evaluate(() => __rt.all());
+  await p.context().close();
+  p = await open(stored);
+  await mcSet(p, 'all');
+  rows = await chromeRows(p);
+  const sel = await p.evaluate(() => document.getElementById('set-runchrome').value);
+  ok(
+    sel === CH2 &&
+      rows.length === 2 &&
+      rows[0].h === 'Work Mac' &&
+      rows[0].label === 'Name' &&
+      rows[0].value === 'Work Mac' &&
+      !rows[0].badge &&
+      rows[1].h === 'Unnamed Chrome' &&
+      rows[1].badge === 'runs use it' &&
+      rows[1].run === 'Runs use this Chrome. The last refresh ran in another Chrome, before you chose this one.' &&
+      (await anyLabel(p)) === 0 &&
+      !p.errors.length,
+    'B81 C7: after a reload the chosen Chrome is selected and marked, the names kept, and its line says the last refresh ran in another (' +
+      JSON.stringify([sel, rows]) +
+      ')',
+  );
+  // C8: a run that found the chosen Chrome missing (refresh/status step "chrome") is shown on its row
+  await p.evaluate(
+    id =>
+      __rt.write('refresh/status', {
+        state: 'error',
+        step: 'chrome',
+        chrome: id,
+        startedAt: '2026-12-02T17:04:00Z',
+        message: "an unnamed Chrome (a0b1c2d3) isn't connected",
+      }),
+    CH2,
+  );
+  await until(p, () => /wasn't connected/.test((document.querySelector('#set-chromes .chrome-run') || {}).textContent));
+  rows = await chromeRows(p);
+  ok(
+    rows[1].run ===
+      "Runs use this Chrome. It wasn't connected at the last run (Wed Dec 2, 9:04 AM), so that run stopped rather than use another Chrome.",
+    'B81 C8: a run that stopped because the chosen Chrome was missing shows on its row (' +
+      JSON.stringify(rows[1]) +
+      ')',
+  );
+  // and once a refresh ran in it (the newest versions.browsers entry), it says so
+  await p.evaluate(id => {
+    const m = __rt.get('meta/chat');
+    m.versions.browsers[id].at = new Date().toISOString();
+    __rt.write('meta/chat', m);
+    __rt.write('refresh/status', { state: 'done', finishedAt: new Date().toISOString() });
+  }, CH2);
+  await until(p, () =>
+    /Connected at the last refresh/.test((document.querySelector('#set-chromes .chrome-run') || {}).textContent),
+  );
+  rows = await chromeRows(p);
+  ok(
+    rows[0].id === CH2 &&
+      /^Runs use this Chrome\. Connected at the last refresh \(\w{3} \w{3} \d{1,2}, \d{1,2}:\d{2} [AP]M\)\.$/.test(
+        rows[0].run,
+      ),
+    'B81 C8: when the last refresh ran in the chosen Chrome, its row says it was connected then (' +
+      JSON.stringify(rows[0]) +
+      ')',
+  );
+  // No choice again writes runChrome null
+  await p.selectOption('#set-runchrome', '');
+  await until(p, () => __rt.get('meta/chat').runChrome === null);
+  ok(
+    JSON.stringify((await metaWrites(p)).slice(-1)) === JSON.stringify([['update', { runChrome: null }]]),
+    'B81 C9: No choice writes runChrome null',
+  );
+  await p.context().close();
+  // C10: phone width: the list and its fields fit, no sideways scroll
+  p = await open(
+    chromeSeed({ chromeNames: { [CH1]: 'A rather long name for a Chrome on a Mac' }, runChrome: CH1 }),
+    PAGE,
+    {
+      viewport: { width: 390, height: 800 },
+    },
+  );
+  await mcSet(p, 'all');
+  await p.evaluate(() => document.getElementById('set-chromes').scrollIntoView());
+  const fit = await p.evaluate(() => ({
+    sw: document.documentElement.scrollWidth,
+    ssw: document.getElementById('settings').scrollWidth,
+    iw: innerWidth,
+    right: Math.max(
+      ...[...document.querySelectorAll('#set-chromes, #set-chromes *')].map(x => x.getBoundingClientRect().right),
+    ),
+    rows: document.querySelectorAll('#set-chromes .chrome').length,
+  }));
+  ok(
+    fit.rows === 2 && fit.sw <= fit.iw && fit.ssw <= fit.iw && fit.right <= fit.iw,
+    'B100 C10: at 390 px Your Chromes fits, no sideways scroll (' + JSON.stringify(fit) + ')',
+  );
+  await p.context().close();
+  // C11: no Chrome recorded yet: a note, no list and no select
+  p = await open(withMeta(metaWith({ versions: vers({}) })));
+  await mcSet(p, 'all');
+  const empty = await p.evaluate(() => ({
+    t: document.getElementById('set-chromes').textContent,
+    rows: document.querySelectorAll('#set-chromes .chrome').length,
+    sel: !!document.getElementById('set-runchrome'),
+  }));
+  ok(
+    /No refresh has recorded a Chrome yet/.test(empty.t) && empty.rows === 0 && !empty.sel && !p.errors.length,
+    'B100 C11: with no Chrome recorded, Your Chromes says so (' + JSON.stringify(empty) + ')',
+  );
+  await p.context().close();
 }
 
 /* ---------- F14: the schedule on the page ----------
@@ -22744,6 +23132,7 @@ const SECTIONS = {
   askDaySums,
   askErrors,
   notices,
+  chromes,
   schedule,
   claims,
   deeper,
