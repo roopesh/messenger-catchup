@@ -184,6 +184,15 @@ class TestRefreshPhraseGuard(unittest.TestCase):
         self.assertIn("only setup sets it", c)
 
 
+class TestAcrossChatsRereadsMarkers(unittest.TestCase):
+    """B99 (#191): a Mark caught up pressed during a run must not be drafted back into the summary across chats"""
+
+    def test_markers_read_again_before_drafting(self):
+        s = section(in_skill("references", "chats.md"), "The summary across chats")
+        self.assertIn("read again just before drafting with a `get` of each `meta/chat` and `meta/chat-KEY`", s)
+        self.assertIn("a group's `caughtUpAt` too", s)
+
+
 class TestVersions(unittest.TestCase):
     def test_helper_version_strings_agree(self):
         src = in_skill("assets", "helper.user.js")

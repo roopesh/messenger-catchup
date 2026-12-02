@@ -16724,12 +16724,12 @@ async function multiChat() {
   await p.click('nav a[data-tab="summary"]');
   let w0 = await mcNWrites(p);
   await p.click('#caught');
-  await until(p, () => __rt.get('meta/chat-book').caughtUpI === 5);
+  await until(p, () => __rt.get('meta/chat-book').caughtUpI === 5 && __rt.get('meta/marks'));
   ok(
-    JSON.stringify(await mcWrites(p, w0)) === JSON.stringify(['meta/chat-book']) &&
+    JSON.stringify(await mcWrites(p, w0)) === JSON.stringify(['meta/chat-book', 'meta/marks']) &&
       (await get(p, 'meta/chat')).caughtUpI === 1 &&
       (await get(p, 'meta/chat-cam')).caughtUpI === 1,
-    "F1 PG4/DM10: Mark caught up in Book Club moves only Book's window, one write to meta/chat-book",
+    "F1 PG4/DM10, B99: Mark caught up in Book Club moves only Book's window, one write to meta/chat-book (and its line in the page-only log, meta/marks)",
   );
   // DM10, OB1: Reply here in Book Club queues book_outbox/r<ms> with Book's i and mid
   await p.click('nav a[data-tab="messages"]');
@@ -18914,15 +18914,29 @@ async function multiChatAll() {
     "F1 PH: at 390 px All chats' Summary, By day and Stats fit the screen " + JSON.stringify(wide),
   );
   await p.setViewportSize({ width: 1000, height: 900 });
-  // SD7: once every chat is marked caught up after it was written, it says so instead of the points (F50: with the
-  // Mark all caught up at the bottom of All chats, which does what the top one does)
+  // SD7, B99: a point whose citations are all at or before their chats' markers folds into "N points you've caught up
+  // on" (F50: with the Mark all caught up at the bottom of All chats, which does what the top one does); one citing
+  // no known chat stays
   await p.click('#caught-all-bot');
-  await until(p, () =>
-    /caught up in every chat since/.test((document.querySelector('#v-all .xsum') || {}).textContent || ''),
-  );
+  await until(p, () => document.querySelector('#v-all .xsum details.xsum-caught'));
+  const fx = await p.evaluate(() => {
+    const d = document.querySelector('#v-all .xsum details.xsum-caught');
+    return {
+      sum: d.querySelector('summary').textContent,
+      open: d.open,
+      folded: [...d.querySelectorAll('li')].map(li => li.textContent),
+      shown: [...document.querySelectorAll('#v-all .xsum > ul.xsum-points li')].map(li => li.textContent),
+    };
+  });
   ok(
-    !(await p.$('#v-all .xsum .xsum-points')),
-    'F1 SD7, F50: after Mark all caught up (the one at the bottom), the summary across chats says you are caught up everywhere since it was written',
+    fx.sum === "1 point you've caught up on" &&
+      !fx.open &&
+      fx.folded.length === 1 &&
+      /^Needs you: Dee Moss/.test(fx.folded[0]) &&
+      fx.shown.length === 1 &&
+      /^Bare/.test(fx.shown[0]),
+    'F1 SD7, F50, B99: after Mark all caught up (the one at the bottom), the point citing Cam #2 and Trail #4 folds into a closed "1 point you\'ve caught up on"; the one citing no known chat stays ' +
+      JSON.stringify(fx),
   );
   ok(p.errors.length === 0, 'F1 All chats Stats, By day and summary: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
@@ -21796,6 +21810,344 @@ async function importSwitch() {
   ok(p.errors.length === 0, 'B94 IS4: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* ---------- B99 (#191): Mark caught up sticks ----------
+   A: All chats › Across your chats folds the points whose every citation is at or before its chat's marker, whenever
+   the summary was written; a marker never goes back (another tab or device marked further); a log of clicks
+   (meta/marks, page-only); the header says when you clicked; Mark all names what it skipped. C: a group's marker
+   (meta/chat-KEY.caughtUpAt) leaves out what came before from its counts and Needs you, and its import never
+   overwrites it. */
+async function caughtUp() {
+  const G = '1000000000000002';
+  const PID = '2000000000000101';
+  const ago = m => new Date(Date.now() - m * 60000).toISOString();
+  const LI = ago(120); /* the group's last import */
+  const pts = [
+    { h: 'Plate', t: 'Dee Moss wants a tripod plate [trail#4].' },
+    { h: 'Tripod', t: 'A tripod is for sale [cam#2].' },
+    { t: 'Both chats talk tripods [trail#5, cam#3].' },
+    { t: 'A gear post [gear#p1].' },
+    { t: 'No citation in this one.' },
+  ];
+  const sumDoc = at => ({
+    at,
+    run: ago(70),
+    points: pts,
+    chats: { trail: 'new', cam: 'new', book: 'new', gear: 'new' },
+  });
+  const seed = xsSeed({
+    chats: {
+      book: Object.assign(
+        {},
+        {
+          name: 'Book Club',
+          tag: 'Book',
+          color: 3,
+          order: 2,
+          state: 'active',
+          thread: '6161',
+          url: MC_URL('book'),
+          rollup: false,
+        },
+      ),
+      gear: {
+        kind: 'group',
+        name: 'Gear Swap',
+        tag: 'Gear',
+        color: 4,
+        order: 3,
+        state: 'active',
+        group: G,
+        url: 'https://www.facebook.com/groups/' + G + '/',
+        start: { days: 7 },
+        read: 'all',
+      },
+    },
+    extra: {
+      'allchats/summary': sumDoc(ago(60)),
+      'meta/chat-gear': {
+        kind: 'group',
+        key: 'gear',
+        group: G,
+        groupName: 'Gear Swap',
+        nextP: 2,
+        lastImport: LI,
+        lastRefresh: 'Fri 9:10 AM',
+        lastNew: { posts: 1, comments: 0 },
+        notifs: [
+          {
+            id: '7000000000000101',
+            kind: 'group_comment_mention',
+            group: G,
+            post: PID,
+            unread: true,
+            text: 'Cy Park mentioned you in a comment in Gear Swap.',
+            at: LI,
+          },
+        ],
+      },
+      ['gear_posts/p' + PID]: {
+        pid: PID,
+        n: 1,
+        who: 'Ana Reyes',
+        uid: '9100',
+        age: '2h',
+        text: 'Selling a tripod head',
+        photos: [],
+        count: 0,
+        firstSeen: LI,
+        lastAct: LI,
+        at: LI,
+      },
+    },
+  });
+  const p = await mcOpen(seed);
+  const xs = () =>
+    p.evaluate(() => {
+      const b = document.querySelector('#v-all .xsum');
+      const d = b && b.querySelector('details.xsum-caught');
+      return {
+        shown: [...b.querySelectorAll(':scope > ul.xsum-points li')].map(li => li.textContent),
+        folded: d ? [...d.querySelectorAll('li')].map(li => li.textContent) : [],
+        sum: d ? d.querySelector('summary').textContent : null,
+      };
+    });
+  const card = k => mcText(p, '#v-all .chatcard[data-chat="' + k + '"] .chatnums');
+  await until(p, () => document.querySelectorAll('#v-all .xsum li').length === 5);
+  const x0 = await xs();
+  const g0n = await card('gear');
+  ok(
+    x0.shown.length === 5 && !x0.sum && /^1 new post · 0 new comments · 1 needs you/.test(g0n),
+    'B99: before any Mark caught up, every point of Across your chats shows, and the group counts its last import and its unread mention ' +
+      JSON.stringify({ x0, g0n }),
+  );
+
+  // A + B: Mark caught up in Trail while a refresh is running; the run's end writes the summary across chats again,
+  // drafted from markers read before the click (a later `at`, the same points): Trail's point stays folded
+  await p.evaluate(at => __rt.write('refresh/status', { state: 'running', startedAt: at }), ago(3));
+  await until(p, () => S.refresh && S.refresh.state === 'running');
+  await mcPick(p, 'trail');
+  await xsTab(p, 'summary');
+  await p.click('#caught');
+  await until(p, () => __rt.get('meta/chat').caughtUpI === 11 && __rt.get('meta/marks'));
+  await until(p, () => /pressed/.test(document.getElementById('window').textContent));
+  const win = await mcText(p, '#window');
+  ok(
+    /\(last Mark caught up, pressed \w{3}, \w{3} \d+, \d+:\d\d [AP]M\)/.test(win),
+    'B99: the header says when you pressed Mark caught up, not only the marked message (' + win + ')',
+  );
+  const log1 = Object.values(await get(p, 'meta/marks'));
+  ok(
+    log1.length === 1 && log1[0].chat === 'trail' && log1[0].i === 11 && log1[0].run === true && !!log1[0].at,
+    'B99: the click is logged in meta/marks with its time, chat, message and that a refresh was going ' +
+      JSON.stringify(log1),
+  );
+  await mcPick(p, 'all');
+  await until(p, () => document.querySelector('#v-all .xsum details.xsum-caught'));
+  const x1 = await xs();
+  ok(
+    x1.sum === "1 point you've caught up on" && /^Plate: /.test(x1.folded[0]) && x1.shown.length === 4,
+    'B99 A: Mark caught up in Trail (through #11) folds the point citing only Trail #4; one citing Trail and Cam stays ' +
+      JSON.stringify(x1),
+  );
+  const end = sumDoc(new Date().toISOString());
+  await p.evaluate(d => {
+    __rt.write('allchats/summary', d);
+    __rt.write('refresh/status', { state: 'done', startedAt: d.run, endedAt: d.at });
+  }, end);
+  await until(p, at => S.allSum && S.allSum.at === at && document.querySelector('#v-all .xsum'), end.at);
+  const x2 = await xs();
+  ok(
+    JSON.stringify(x2) === JSON.stringify(x1),
+    "B99 A: the run's end writes the summary across chats again with a later time: the point you'd caught up on stays folded " +
+      JSON.stringify(x2),
+  );
+
+  // A: a second device or old tab: Camera Club was marked through #9 elsewhere (it had #8 and #9), unseen by this tab,
+  // which has #0-#7 loaded. Mark caught up here keeps #9
+  await mcPick(p, 'cam');
+  await xsTab(p, 'summary');
+  await p.evaluate(() =>
+    __rt.silent('meta/chat-cam', Object.assign(__rt.get('meta/chat-cam'), { lastI: 9, caughtUpI: 9 })),
+  );
+  await p.click('#caught');
+  await until(p, () => Object.keys(__rt.get('meta/marks')).length === 2);
+  const cam = await get(p, 'meta/chat-cam');
+  const kept = Object.values(await get(p, 'meta/marks')).find(x => x.chat === 'cam');
+  ok(
+    cam.caughtUpI === 9 && kept.i === 9 && kept.kept === true && kept.run === false,
+    'B99 A: an older tab (newest loaded #7) pressing Mark caught up never lowers the marker another device set (#9); the log says a later marker stood ' +
+      JSON.stringify({ caughtUpI: cam.caughtUpI, kept }),
+  );
+
+  // A + C: Mark all caught up marks every chat and group in All's totals, keeps each higher marker, and names what it
+  // skipped (Book Club is out of All's totals)
+  await mcPick(p, 'all');
+  await p.evaluate(() => __rt.silent('meta/chat-cam', Object.assign(__rt.get('meta/chat-cam'), { lastI: 7 })));
+  await p.click('#caught-all');
+  await until(p, () => /Skipped/.test(document.getElementById('caught-all-st').textContent));
+  const note = await mcText(p, '#caught-all-st');
+  const after = await p.evaluate(() => ({
+    trail: __rt.get('meta/chat').caughtUpI,
+    cam: __rt.get('meta/chat-cam').caughtUpI,
+    book: __rt.get('meta/chat-book').caughtUpI,
+    gear: __rt.get('meta/chat-gear').caughtUpAt,
+  }));
+  ok(
+    note === "All caught up: Trail Crew, Camera Club, Gear Swap. Skipped: Book Club (not in All's totals)." &&
+      after.trail === 11 &&
+      after.cam === 9 &&
+      after.book === 1 &&
+      Date.parse(after.gear) > Date.parse(LI),
+    'B99 A, C: Mark all caught up marks the chats and the group, keeps Camera Club at #9 (its lastI says 7), and says what it skipped (' +
+      note +
+      ') ' +
+      JSON.stringify(after),
+  );
+  await until(p, () => /4 points/.test((document.querySelector('#v-all .xsum details.xsum-caught') || {}).textContent));
+  const x3 = await xs();
+  ok(
+    x3.sum === "4 points you've caught up on" && x3.shown.length === 1 && /^No citation/.test(x3.shown[0]),
+    "B99 A, C: after Mark all caught up, every point with citations folds, the group's post too; one with no citation stays " +
+      JSON.stringify(x3),
+  );
+  ok(
+    /^0 new posts · 0 new comments · 0 need you/.test(await card('gear')),
+    "B99 C: the group's counts and Needs you leave out what came before its marker (" + (await card('gear')) + ')',
+  );
+  await until(p, () => Object.keys(__rt.get('meta/marks')).length === 3 && document.getElementById('caught-all-last'));
+  const all = await p.evaluate(() => ({
+    last: document.getElementById('caught-all-last').textContent,
+    log: [...document.querySelectorAll('#v-all details.marks-log li')].map(li => li.textContent),
+    head: document.querySelector('#v-all details.marks-log summary').textContent,
+  }));
+  ok(
+    /^Your last click: .+ · Mark all caught up: Trail #11, Cam #9, Gear; skipped Book Club \(not in All's totals\)\.$/.test(
+      all.last,
+    ) &&
+      all.head === 'Your last Mark caught up clicks (3)' &&
+      all.log.length === 3 &&
+      /Cam through #9 \(a later marker stood\)$/.test(all.log[1]) &&
+      /Trail through #11 · during a refresh$/.test(all.log[2]),
+    'B99 A: All chats says when you last clicked and lists the logged clicks, newest first ' + JSON.stringify(all),
+  );
+
+  // the summary across chats written again after Mark all (the repro): still folded
+  const again = sumDoc(new Date(Date.now() + 1000).toISOString());
+  await p.evaluate(d => __rt.write('allchats/summary', d), again);
+  await until(p, at => S.allSum && S.allSum.at === at && document.querySelector('#v-all .xsum'), again.at);
+  ok(
+    JSON.stringify(await xs()) === JSON.stringify(x3),
+    'B99 A: Mark all caught up, then the summary across chats written again with a later time: the points stay folded',
+  );
+
+  // C: a group capture after the marker: its meta/chat-gear write merges only the import's fields (the marker stays),
+  // and what it brought counts as new again
+  const gm0 = await get(p, 'meta/chat-gear');
+  const w0 = await mcNWrites(p);
+  const cap = gcap(
+    G,
+    [
+      {
+        pid: '2000000000000102',
+        who: 'Ben Ash',
+        uid: '9101',
+        age: '1m',
+        text: 'Lens cap found',
+        more: false,
+        photos: [],
+        count: 0,
+      },
+    ],
+    {},
+    [
+      {
+        id: '7000000000000102',
+        kind: 'group_comment_reply',
+        group: G,
+        post: PID,
+        unread: true,
+        age: '1m',
+        text: 'Dee Moss replied to your comment in Gear Swap.',
+      },
+    ],
+  );
+  await mcPaste(p, cap, 'gear');
+  const gw = await p.evaluate(n => __rt.writes.slice(n).filter(w => w.p === 'meta/chat-gear'), w0);
+  const gm1 = await get(p, 'meta/chat-gear');
+  ok(
+    gw.length === 1 &&
+      gw[0].op === 'update' &&
+      !('caughtUpAt' in gw[0].v) &&
+      gm1.caughtUpAt === gm0.caughtUpAt &&
+      gm1.nextP === 3,
+    "B99 C: a group import merges only its own fields into meta/chat-gear, so the group's marker stays " +
+      JSON.stringify(gw.map(w => [w.op, Object.keys(w.v)])),
+  );
+  // the group's own Summary: Needs you has only the new reply; its Mark caught up marks the group
+  await until(p, () => /Gear Swap/.test(document.getElementById('h1').textContent));
+  await xsTab(p, 'summary');
+  await until(p, () => document.querySelector('#v-summary #caught'));
+  const g0 = await p.evaluate(() => ({
+    needs: [...document.querySelectorAll('#v-summary [data-blk="Needs you"] .item')].map(x => x.textContent),
+    win: document.getElementById('window').textContent,
+  }));
+  ok(
+    g0.needs.length === 1 && /replied to your comment/.test(g0.needs[0]) && /Marked caught up \w{3}, /.test(g0.win),
+    "B99 C: a group's Needs you leaves out the mention from before its marker, and its header says when it was marked " +
+      JSON.stringify(g0),
+  );
+  await p.click('#v-summary #caught');
+  await until(p, t0 => Date.parse(__rt.get('meta/chat-gear').caughtUpAt) > Date.parse(t0), gm1.caughtUpAt);
+  await until(p, () =>
+    /Nobody named you/.test(document.querySelector('#v-summary [data-blk="Needs you"]').textContent),
+  );
+  const glog = Object.values(await get(p, 'meta/marks')).filter(x => x.chat === 'gear');
+  ok(
+    glog.length === 1 && glog[0].i === 'group',
+    "B99 C: the group's own Mark caught up marks it (Needs you empties) and is logged " + JSON.stringify(glog),
+  );
+  ok(p.errors.length === 0, 'B99: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  // the log keeps the newest 20: the 21st click drops the oldest ({__delete__})
+  const marks = {};
+  for (let k = 0; k < 20; k++) marks['old' + k] = { at: ago(1000 - k), chat: 'trail', i: 1, run: false };
+  const q = await open(Object.assign(mcSeed({ one: true }), { 'meta/marks': marks }), PAGE);
+  await xsTab(q, 'summary');
+  await q.click('#caught');
+  await until(q, () => Object.keys(__rt.get('meta/marks')).some(k => !/^old/.test(k)));
+  const m2 = await get(q, 'meta/marks');
+  const lw = await q.evaluate(() => __rt.writes.filter(w => w.p === 'meta/marks').pop());
+  ok(
+    Object.keys(m2).length === 20 &&
+      !('old0' in m2) &&
+      'old1' in m2 &&
+      lw.op === 'update' &&
+      lw.v.old0.__delete__ === true &&
+      Object.keys(lw.v).length === 2,
+    'B99: the log keeps the newest 20 clicks, one update adding the new one and dropping the oldest ' +
+      JSON.stringify(Object.keys(lw.v)),
+  );
+  const box = await q.evaluate(
+    () => (document.querySelector('#v-summary details.marks-log summary') || {}).textContent,
+  );
+  ok(box === 'Your last Mark caught up clicks (20)', "B99: a chat's Summary ends with its logged clicks (" + box + ')');
+  ok(q.errors.length === 0, 'B99 log: no page errors ' + JSON.stringify(q.errors));
+  await q.context().close();
+
+  // on claude.ai the first press's log line didn't show until a reload: the page shows what it wrote without waiting on
+  // its own listener (here one that never answers)
+  const r = await open(Object.assign(mcSeed({ one: true }), { __opts: { snapFail: ['d:meta/marks'] } }), PAGE);
+  await xsTab(r, 'summary');
+  await r.click('#caught');
+  await until(r, () => document.querySelector('#v-summary details.marks-log'));
+  const own = await r.evaluate(() => document.querySelector('#v-summary details.marks-log').textContent);
+  ok(
+    /^Your last Mark caught up clicks \(1\)\w{3}, /.test(own) && /through #11$/.test(own),
+    "B99: a press's log line shows at once, without the page's listener on meta/marks (" + own + ')',
+  );
+  await r.context().close();
+}
 /* F50 (#186): Mark caught up at the top and bottom of Messages and the bottom of Summary; Mark read on a conversation,
    kept in meta/read (never meta/chat), folded into "Read (N)" until a newer message joins it */
 async function markRead() {
@@ -22064,6 +22416,7 @@ async function markRead() {
   await p.context().close();
 }
 const SECTIONS = {
+  caughtUp,
   markRead,
   importSwitch,
   groupsLinked,

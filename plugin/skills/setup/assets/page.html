@@ -2987,6 +2987,26 @@
   .xsum-points li {
     overflow-wrap: anywhere;
   }
+  /* B99: points you've caught up on, and the log of Mark caught up clicks */
+  details.xsum-caught,
+  details.marks-log {
+    margin-top: 8px;
+  }
+  details.xsum-caught > summary,
+  details.marks-log > summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 0.9em;
+  }
+  .xsum-old {
+    color: var(--muted);
+  }
+  .marks-list {
+    margin: 6px 0 0;
+    padding-left: 20px;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+  }
   .xchips button.c1 {
     box-shadow: inset 0 -3px 0 var(--c1);
   }
@@ -3254,7 +3274,8 @@
         <b>Mark caught up</b> (top and bottom of Summary and Messages) sets the "Last Mark caught up" marker to the
         newest stored message and switches to it. At the top of the page you choose where the catch-up starts: your last
         Mark caught up, your last message in the chat, or a date range. The summary, questions, deals and topics then
-        cover only what comes after that point; nothing older is carried forward.
+        cover only what comes after that point; nothing older is carried forward. The marker never moves back, even from
+        an old tab or another device, and your last 20 presses are listed at the bottom of Summary.
       </li>
       <li>
         <b>Mark read</b> on a conversation (Messages, Threaded, or its Summary card) folds it into "Read (N)" at the
@@ -3385,7 +3406,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.6";
+  const PAGE_VERSION = "10.7";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -3998,6 +4019,11 @@
         ),
       );
   }
+  /* B99: an ISO time in ms (-Infinity when missing), and the later of two */
+  const isoMs = v => (t => (Number.isFinite(t) ? t : -Infinity))(Date.parse(v));
+  const laterIso = (a, b) => (isoMs(b) > isoMs(a) ? b : a);
+  /* B99: when you last pressed Mark caught up here (meta caughtUpAt), not the marked message's time */
+  const pressedAt = mt => (mt && Number.isFinite(isoMs(mt.caughtUpAt)) ? ", pressed " + fmtTs(mt.caughtUpAt) : "");
   function rerenderAll() {
     renderHeader();
     renderSummary();
@@ -4316,7 +4342,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const mt = S.meta || {};
       const n = Object.keys(S.gposts || {}).length;
       $("#window").textContent = n
-        ? plural(n, "post") + " stored. Last refreshed " + (refreshShown(mt.lastRefresh, mt.tz) || "—") + "."
+        ? plural(n, "post") +
+          " stored. Last refreshed " +
+          (refreshShown(mt.lastRefresh, mt.tz) || "—") +
+          "." +
+          (mt.caughtUpAt ? " Marked caught up " + fmtTs(mt.caughtUpAt) + "." : "")
         : CUR.state === "pending"
           ? "No posts stored yet. " + firstRefreshText(CUR, !!CUR.reason)
           : "No posts stored yet.";
@@ -4365,7 +4395,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
             (start
               ? mt.markerMode === "own" && mt.ownLastI === ws
                 ? " (your last message)"
-                : " (last Mark caught up)"
+                : " (last Mark caught up" + pressedAt(mt) + ")"
               : ""),
         ),
         " through ",
@@ -4434,6 +4464,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
      Posts: newest activity first; a post's number #pN and a comment's #pN/cM stay the same forever. What came in with the
      last import (firstSeen equal to meta/chat-KEY.lastImport) is marked new; a post's earlier comments are folded. */
   const gLast = () => (S.meta || {}).lastImport || null;
+  /* B99 (C): a group's marker is meta/chat-KEY.caughtUpAt; what the page stored at or before it (a comment's
+     firstSeen, a notification's at) is left out of Needs you and the counts. No marker: everything counts. */
+  const gSince = m =>
+    (
+      cu => t =>
+        !Number.isFinite(cu) || isoMs(t) > cu
+    )(isoMs((m || {}).caughtUpAt));
   const gIsNew = x => !!x && !!gLast() && x.firstSeen === gLast();
   const gMe = () =>
     [(S.page || {}).ownerName]
@@ -4448,11 +4485,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function gNeeds() {
     const me = gMe();
     const out = [];
+    const after = gSince(S.meta);
     Object.values(S.gposts || {}).forEach(p => {
       const cs = gCmts(p);
       const byId = new Map(cs.map(c => [c.rid || c.cid, c]));
       cs.forEach(c => {
-        if (c.byYou) return;
+        if (c.byYou || !after(c.firstSeen)) return;
         const t = String(c.text || "").toLowerCase();
         const named = me.some(
           n => n && new RegExp("(^|\\W)" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(\\W|$)").test(t),
@@ -4464,7 +4502,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     /* notifications: a mention or a reply to you, matched to the stored post (and comment) when it's there */
     const posts = Object.values(S.gposts || {});
     ((S.meta || {}).notifs || [])
-      .filter(x => /mention|reply/.test(String(x.kind || "")))
+      .filter(x => /mention|reply/.test(String(x.kind || "")) && after(x.at))
       .forEach(x => {
         const p = posts.find(y => y.pid === x.post);
         const c = p && gCmts(p).find(y => (x.reply ? y.rid === x.reply : y.cid === x.comment && !y.rid));
@@ -4671,6 +4709,22 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
             " days yet. The next refreshes read on from the oldest post stored.",
         ),
       );
+    /* B99 (C): the group's own Mark caught up */
+    if (S.db && posts.length) {
+      const bt = el("div", "btns");
+      const ca = (S.meta || {}).caughtUpAt;
+      bt.append(
+        el(
+          "span",
+          "note",
+          ca
+            ? "Marked caught up " + fmtTs(ca) + ": Needs you leaves out what came in before."
+            : "Mark caught up and Needs you leaves out what's stored now.",
+        ),
+        caughtBtn("caught"),
+      );
+      top.append(bt);
+    }
     v.append(top);
     /* G3a: comments and replies queued in Posts, until resolved, as a chat's replies */
     const slot = el("div");
@@ -4699,6 +4753,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     });
     nb.append(l);
     v.append(nb);
+    if (S.db && posts.length) {
+      const bot = el("div", "btns caught-bot");
+      bot.append(caughtBtn("caught-sum-bot"));
+      v.append(bot);
+    }
+    const lg = marksBox(CUR.key);
+    if (lg) v.append(lg);
   }
   function renderSummary() {
     if (isGroup(CUR)) return renderGroupSummary();
@@ -6328,6 +6389,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
             : "You're caught up through #" + ws + ". Nothing new is stored yet. Ask Claude in chat to " + RP() + ".",
         ),
       );
+      const lg = marksBox(CUR.key);
+      if (lg) v.append(lg);
       return;
     }
     const slot = el("div");
@@ -6459,6 +6522,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const bot = el("div", "btns caught-bot");
     bot.append(caughtBtn("caught-sum-bot"));
     v.append(bot);
+    const lg = marksBox(CUR.key);
+    if (lg) v.append(lg);
   }
 
   /* Rewinding before the saved summary: the page writes a summary for that stretch itself (Claude via this page), saved for next time. */
@@ -7184,17 +7249,120 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       paintRange();
     }
   }
-  /* F50: every Mark caught up button (Summary's top and bottom, Messages' top and bottom) runs this; b is the one clicked */
+  /* ---------- B99: a marker only rises, and a log of the clicks ----------
+     A chat's marker (meta/chat.caughtUpI) is the larger of the newest message this tab has loaded and the marker
+     stored now, read fresh: another tab or device may have marked further, and a stale one must never lower it. A
+     group's marker (C) is a time, meta/chat-KEY.caughtUpAt, never earlier than the one stored. caughtUpAt is when you
+     last pressed it, shown in the header. Each click is logged in the page-only meta/marks, never meta/chat, which
+     Claude writes pinned: one field per click {at, chat, i, run} (chat "all" for Mark all caught up, with marks
+     {KEY: n, or "group"} and skipped [names]; run: a refresh was going), the newest MARKS_MAX kept, older ones dropped
+     ({"__delete__": true}) at each write, as meta/read does (F50). */
+  const MARKS_MAX = 20;
+  S.marks = null;
+  /* raises one chat's marker to at least newest (null: a group, by time); {i, kept}: kept when a higher one stood */
+  async function raiseMarker(db, c, newest, at) {
+    const g = await chatDb(db, c).doc("meta/chat").get();
+    const cur = g.exists ? g.data() : {};
+    if (isGroup(c)) {
+      if (!g.exists) throw Object.assign(new Error("not read yet"), { code: "not_found" });
+      await chatDb(db, c)
+        .doc("meta/chat")
+        .update({ caughtUpAt: laterIso(at, cur.caughtUpAt) });
+      return { i: "group", kept: false };
+    }
+    const had = Number.isInteger(cur.caughtUpI) ? cur.caughtUpI : -1;
+    const i = Math.max(newest, had);
+    await chatDb(db, c)
+      .doc("meta/chat")
+      .update({ caughtUpI: i, caughtUpAt: laterIso(at, cur.caughtUpAt), markerMode: "caught" });
+    return { i, kept: had > newest };
+  }
+  let marksQ = Promise.resolve(); /* one write at a time to the log */
+  function logMark(x) {
+    const db = S.rawDb;
+    if (!db) return marksQ;
+    const e = Object.assign({ run: vwRefreshing() }, x);
+    marksQ = marksQ.then(async () => {
+      try {
+        const ref = db.doc("meta/marks");
+        const g = await ref.get();
+        const id = "k" + isoMs(e.at) + Math.random().toString(36).slice(2, 6);
+        const up = { [id]: e };
+        if (!g.exists) await ref.set(up);
+        else {
+          Object.entries(g.data() || {})
+            .filter(([, v]) => isObj(v))
+            .sort((a, b) => isoMs(b[1].at) - isoMs(a[1].at))
+            .slice(MARKS_MAX - 1)
+            .forEach(([k]) => (up[k] = DEL()));
+          await ref.update(up);
+        }
+        /* shown at once, as setRead does: the page doesn't wait on its own listener (on claude.ai, the first press's
+           log line didn't show until a reload) */
+        const next = Object.assign({}, g.exists ? g.data() : {});
+        Object.entries(up).forEach(([k, v]) => (isObj(v) && v.__delete__ ? delete next[k] : (next[k] = v)));
+        marksShown(next);
+      } catch (err) {
+        /* the marker is saved; only the log line is lost */
+      }
+    });
+    return marksQ;
+  }
+  function marksShown(m) {
+    S.marks = m;
+    renderAll();
+    if (S.view !== "all") keepPlace(() => renderSummary());
+  }
+  /* the log, newest first; key: only the clicks that touched that chat or group */
+  function marksOf(key) {
+    return Object.values(S.marks || {})
+      .filter(x => isObj(x) && Number.isFinite(isoMs(x.at)))
+      .filter(x => !key || x.chat === key || (x.chat === "all" && isObj(x.marks) && key in x.marks))
+      .sort((a, b) => isoMs(b.at) - isoMs(a.at));
+  }
+  const tagOrName = k => (c => (c ? c.tag || c.name : k))(S.chats.find(c => c.key === k));
+  function markLine(x) {
+    const what =
+      x.chat === "all"
+        ? "Mark all caught up: " +
+          (Object.entries(isObj(x.marks) ? x.marks : {})
+            .map(([k, v]) => tagOrName(k) + (v === "group" ? "" : " #" + v))
+            .join(", ") || "nothing marked") +
+          (Array.isArray(x.skipped) && x.skipped.length ? "; skipped " + x.skipped.join(", ") : "")
+        : tagOrName(x.chat) + (x.i === "group" ? "" : " through #" + x.i);
+    return (
+      fmtTs(x.at) + " · " + what + (x.kept ? " (a later marker stood)" : "") + (x.run ? " · during a refresh" : "")
+    );
+  }
+  /* "Your last Mark caught up clicks (N)", folded; key: one chat's or group's */
+  function marksBox(key) {
+    const xs = marksOf(key);
+    if (!xs.length) return null;
+    const d = el("details", "marks-log");
+    d.dataset.marks = key || "all";
+    d.append(el("summary", null, "Your last Mark caught up clicks (" + xs.length + ")"));
+    const ol = el("ol", "marks-list");
+    xs.forEach(x => ol.append(el("li", null, markLine(x))));
+    d.append(ol);
+    return d;
+  }
+  /* F50: every Mark caught up button (Summary's top and bottom, Messages' top and bottom) runs this; b is the one clicked.
+     B99: on a group's Summary it marks the group (C). */
   async function markCaughtUp(e) {
-    if (!S.db || !S.msgs.length) return;
-    const last = S.msgs[S.msgs.length - 1].i;
+    const grp = isGroup(CUR);
+    if (!S.db || (!grp && !S.msgs.length)) return;
+    const last = grp ? null : S.msgs[S.msgs.length - 1].i;
     const b = (e && e.currentTarget) || $("#caught");
+    const c = CUR,
+      g = GEN,
+      at = new Date().toISOString();
     b.disabled = true;
     try {
-      await S.db
-        .doc("meta/chat")
-        .update({ caughtUpI: last, caughtUpAt: new Date().toISOString(), markerMode: "caught" });
-      S.meta = Object.assign({}, S.meta, { caughtUpI: last, markerMode: "caught" });
+      const r = await raiseMarker(S.rawDb, c, last, at);
+      logMark(Object.assign({ at, chat: c.key, i: r.i }, r.kept ? { kept: true } : {}));
+      if (g !== GEN) return;
+      const t = { caughtUpAt: laterIso(at, (S.meta || {}).caughtUpAt) };
+      S.meta = Object.assign({}, S.meta, t, grp ? {} : { caughtUpI: r.i, markerMode: "caught" });
       rerenderAll();
     } catch (e) {
       b.textContent = "Couldn't save";
@@ -10333,30 +10501,58 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* Claude's [cam#412] and [cam#412, tea#15] (a key or a tag) as citations, and a group's [gear#p12] and
      [gear#p12/c3]; a bare number after a keyed one in the same brackets is that chat's, and with dflt (a group's own
      Ask) a bare [#p12/c3] is dflt's; a group's bare number is its post; anything else in brackets stays text */
+  const XC_RE = () => /\[([^[\]]*#\s*p?\d+[^[\]]*)\]/g;
+  const XC_PART = /^\s*([A-Za-z0-9_.~:@+-]*)\s*#\s*(p\s*\d+(?:\s*\/\s*c\s*\d+)?|\d+)\s*$/;
+  /* one bracket's citations as [{c, ref}] (c null: no chat, or a post number given to a chat), null: not citations */
+  function xCiteRefs(inner, dflt) {
+    const ps = inner.split(",").map(p => XC_PART.exec(p));
+    if (ps.some(p => !p)) return null;
+    let prev = null;
+    return ps.map(p => {
+      const c = p[1] ? xChatOf(p[1]) : prev || dflt || null;
+      if (p[1]) prev = c;
+      const r = p[2].replace(/\s+/g, "");
+      const g = !!c && isGroup(c);
+      const ref = /^p/.test(r) ? r : g ? "p" + r : parseInt(r, 10);
+      return { c: c && !g && typeof ref === "string" ? null : c, ref };
+    });
+  }
   function renderXCites(container, text, dflt) {
     container.textContent = "";
-    const re = /\[([^[\]]*#\s*p?\d+[^[\]]*)\]/g;
-    const part = /^\s*([A-Za-z0-9_.~:@+-]*)\s*#\s*(p\s*\d+(?:\s*\/\s*c\s*\d+)?|\d+)\s*$/;
+    const re = XC_RE();
     let last = 0,
       m;
     while ((m = re.exec(text))) {
-      const ps = m[1].split(",").map(p => part.exec(p));
-      if (ps.some(p => !p)) continue;
+      const rs = xCiteRefs(m[1], dflt);
+      if (!rs) continue;
       container.append(text.slice(last, m.index));
-      let prev = null;
-      ps.forEach((p, k) => {
-        const c = p[1] ? xChatOf(p[1]) : prev || dflt || null;
-        if (p[1]) prev = c;
+      rs.forEach((x, k) => {
         if (k) container.append(" ");
-        const r = p[2].replace(/\s+/g, "");
-        const g = !!c && isGroup(c);
-        const ref = /^p/.test(r) ? r : g ? "p" + r : parseInt(r, 10);
-        container.append(xCite(c && !g && typeof ref === "string" ? null : c, ref));
+        container.append(xCite(x.c, x.ref));
       });
       last = re.lastIndex;
     }
     container.append(text.slice(last));
   }
+  /* B99: every citation in a point of the summary across chats, as [{c, ref}] */
+  function xCitesOf(text) {
+    const out = [],
+      re = XC_RE();
+    let m;
+    while ((m = re.exec(text))) out.push(...(xCiteRefs(m[1]) || []));
+    return out;
+  }
+  /* B99: a cited message is caught up when it's at or before its chat's catch-up start (chatLo, as the cards count);
+     a group's post or comment (C) when the group was marked caught up at or after its last import, since All chats
+     doesn't load a group's posts to know when each came in */
+  function citeCaught(x) {
+    const c = x.c;
+    const m = c && isLive(c) ? metaOf(c) : null;
+    if (!m) return false;
+    if (isGroup(c)) return Number.isFinite(isoMs(m.caughtUpAt)) && isoMs(m.caughtUpAt) >= isoMs(m.lastImport);
+    return Number.isInteger(x.ref) && x.ref <= chatLo(m);
+  }
+  const pointCaught = t => (xs => xs.length > 0 && xs.every(citeCaught))(xCitesOf(t));
   /* the chats and groups a question across chats covers: every active and paused one (G2a: groups too) left in All's
      Ask (F47); By day and Stats read those left in them (xDataChats, which loads both sets once) */
   const xAskChats = () => S.chats.filter(c => isLive(c) && inAllAsk(c));
@@ -11084,8 +11280,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* The summary across chats (allchats/summary {at, run, points:[{h, t}], chats:{key: state}}), written by Claude at
      the end of a run over every chat that brought new messages: points citing [key#n], and each chat's state in that
      run ("new", "nothing", "failed", "skipped": the time limit or a stop, "later": not due yet). Shown above All chats'
-     cards; a chat that run didn't refresh is named, its part being from its last refresh. Once every chat in it was
-     marked caught up after it was written, it says so instead of the points. */
+     cards; a chat that run didn't refresh is named, its part being from its last refresh. B99: the points you've caught
+     up on in every chat they cite fold into "N points you've caught up on". */
   S.allSum = undefined;
   const X_WHY = {
     failed: "it failed",
@@ -11111,23 +11307,14 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const st = isObj(d.chats) ? d.chats : {};
     const live = xChats();
     const inIt = live.filter(c => c.key in st);
-    const at = Date.parse(d.at);
     const w = vwWhen(d.at);
     b.append(
       el("p", "note", "Written at the end of the refresh" + (!w ? "" : /^\d/.test(w) ? " at " : " on ") + w + "."),
     );
-    const caught =
-      inIt.length &&
-      Number.isFinite(at) &&
-      inIt.every(c => {
-        const t = Date.parse((metaOf(c) || {}).caughtUpAt);
-        return Number.isFinite(t) && t > at;
-      });
-    if (caught) {
-      b.append(el("p", null, "You've caught up in every chat since. The next refresh writes a new summary here."));
-      return b;
-    }
-    const ul = el("ul", "xsum-points");
+    /* B99: a point whose every citation is at or before its chat's marker folds away, whenever the summary was written
+       (a run that started before your click drafts from the markers it read) */
+    const ul = el("ul", "xsum-points"),
+      fold = el("ul", "xsum-points xsum-old");
     d.points.forEach(p => {
       if (!p || typeof p.t !== "string" || !p.t.trim()) return;
       const li = el("li");
@@ -11135,9 +11322,19 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const sp = el("span");
       renderXCites(sp, p.t);
       li.append(sp);
-      ul.append(li);
+      (pointCaught(p.t) ? fold : ul).append(li);
     });
     if (ul.children.length) b.append(ul);
+    else if (fold.children.length)
+      b.append(el("p", null, "You've caught up on every point here. The next refresh writes a new summary."));
+    if (fold.children.length) {
+      const n = fold.children.length;
+      const dt = el("details", "xsum-caught");
+      dt.append(el("summary", null, n + (n === 1 ? " point" : " points") + " you've caught up on"), fold);
+      dt.open = !!S.xsumOpen;
+      dt.addEventListener("toggle", () => (S.xsumOpen = dt.open));
+      b.append(dt);
+    }
     inIt.forEach(c => {
       const why = X_WHY[st[c.key]];
       if (!why) return;
@@ -12378,11 +12575,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       .map(x => Object.assign({}, x, { at: now }));
     const freshIds = new Set(fresh.map(x => x.id));
     const notifs = fresh.concat((meta.notifs || []).filter(x => !freshIds.has(x.id))).slice(0, 50);
-    await S.db
-      .doc("meta/chat")
-      .set(
-        Object.assign({}, meta, { nextP, lastImport: now, notifs, lastNew: { posts: newPosts, comments: newCmts } }),
-      );
+    /* B99 (C): only this import's fields are written (a merge), so a Mark caught up pressed while it ran (the group's
+       caughtUpAt) or anything else written since the read above stays */
+    const gm = S.db.doc("meta/chat"); /* a group's meta/chat-KEY: references/database.md, the group line */
+    const gUp = { nextP, lastImport: now, notifs, lastNew: { posts: newPosts, comments: newCmts } };
+    if (mg.exists) await gm.update(gUp);
+    else await gm.set(gUp);
     return done("IMPORT OK: " + newPosts + " new posts and " + newCmts + " new comments in " + CUR.name + ".", {
       ok: true,
       posts: newPosts,
@@ -19015,10 +19213,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* Needs you for one chat, since its catch-up start, from its whole summary (current and the older blocks, merged) */
   function needsOf(c) {
     /* F25: a group's are its unread mentions and replies from notifications (meta/chat-KEY.notifs) */
-    if (isGroup(c))
+    if (isGroup(c)) {
+      const after = gSince(metaOf(c));
       return ((metaOf(c) || {}).notifs || [])
-        .filter(x => x.unread && /mention|reply/.test(String(x.kind || "")))
+        .filter(x => x.unread && /mention|reply/.test(String(x.kind || "")) && after(x.at))
         .map(x => ({ note: x.text, refs: [] }));
+    }
     const v = LIGHT.get(c.key),
       m = metaOf(c);
     if (!v || !v.sum || !m) return [];
@@ -19026,9 +19226,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     /* the chat on screen has its messages loaded (who reacted); another, only its outbox */
     return needsIn(v.sum, i => i > lo, c.key === CUR.key ? null : { byI: null, outbox: v.outbox });
   }
+  /* B99 (C): a group's last import counts as new until the group is marked caught up after it */
+  const gNew = c => (m => (m && gSince(m)(m.lastImport) ? m.lastNew || {} : {}))(metaOf(c));
   const newOf = c => {
     const m = metaOf(c);
-    if (isGroup(c)) return ((m || {}).lastNew || {}).posts || 0;
+    if (isGroup(c)) return gNew(c).posts || 0;
     return m && typeof m.lastI === "number" ? Math.max(0, m.lastI - chatLo(m)) : 0;
   };
   const oldSkill = c =>
@@ -19626,6 +19828,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     st.setAttribute("role", "status");
     bt.append(b, st);
     top.append(bt);
+    /* B99: when you last pressed it, from the log of clicks (every device's) */
+    const lastMk = marksOf()[0];
+    if (lastMk) {
+      const lp = el("p", "note", "Your last click: " + markLine(lastMk) + ".");
+      lp.id = "caught-all-last";
+      top.append(lp);
+    }
     /* F25: with groups on the page, show all, the chats or the groups */
     const f = showRow(renderAll, "#v-all");
     if (f) {
@@ -19654,7 +19863,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         if (isLive(c)) {
           const ns = needsOf(c);
           const L = LIGHT.get(c.key) || {};
-          const gl = isGroup(c) ? (metaOf(c) || {}).lastNew || {} : null;
+          const gl = isGroup(c) ? gNew(c) : null;
           card.append(
             el(
               "p",
@@ -19721,22 +19930,45 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     b2.onclick = markAllCaughtUp;
     bb.append(b2, el("span", "note", S.allNote || ""));
     v.append(bb);
+    const lg = marksBox();
+    if (lg) v.append(lg);
   }
+  /* B99: every chat and group in All's totals (C: a group too, by time), each marker only rising; the note names what
+     it marked and what it skipped (out of All's totals, nothing stored yet, paused is still marked) */
   async function markAllCaughtUp() {
+    if (!S.rawDb) return;
     const bad = [],
+      done = [],
+      skip = [],
+      marks = {},
       at = new Date().toISOString();
-    for (const c of S.chats.filter(c => isLive(c) && inRollup(c))) {
+    for (const c of S.chats.filter(c => isLive(c) && isShown(c))) {
+      if (!inRollup(c)) {
+        skip.push(c.name + " (not in All's totals)");
+        continue;
+      }
       const m = metaOf(c);
-      if (!m || typeof m.lastI !== "number" || m.lastI < 0) continue;
+      const grp = isGroup(c);
+      if (!m || (!grp && (typeof m.lastI !== "number" || m.lastI < 0))) {
+        skip.push(c.name + " (nothing stored yet)");
+        continue;
+      }
       try {
-        await chatDb(S.rawDb, c).doc("meta/chat").update({ caughtUpI: m.lastI, caughtUpAt: at, markerMode: "caught" });
+        const r = await raiseMarker(S.rawDb, c, grp ? null : m.lastI, at);
+        marks[c.key] = r.i;
+        done.push(c.name);
       } catch (e) {
         bad.push(c.name);
       }
     }
-    S.allNote = bad.length
-      ? "Couldn't save it for " + bad.join(", ") + ". The others are caught up."
-      : "All caught up.";
+    if (done.length || bad.length)
+      logMark({ at, chat: "all", marks, skipped: skip.concat(bad.map(n => n + " (couldn't save)")) });
+    S.allNote =
+      (bad.length
+        ? "Couldn't save it for " + bad.join(", ") + ". " + (done.length ? "The others are caught up." : "")
+        : done.length
+          ? "All caught up: " + done.join(", ") + "."
+          : "Nothing to mark yet.") + (skip.length ? " Skipped: " + skip.join(", ") + "." : "");
     renderAll();
   }
 
@@ -21069,6 +21301,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         S.skipped = s.exists ? s.data() : null;
         refreshChatLines();
       },
+      () => {},
+    );
+    /* B99: the log of Mark caught up clicks (meta/marks), from every device */
+    db.doc("meta/marks").onSnapshot(
+      s => marksShown(s.exists ? s.data() : null),
       () => {},
     );
     /* F1 stage C: the summary across chats, written by Claude at the end of a run over every chat */
