@@ -116,10 +116,12 @@ The helper exists **twice**: the file itself, and its `jump()` body as a URL-enc
 
 ### Catch-up window (`winRange`, line 546)
 `meta/chat.markerMode` picks the start point:
-- `caught`: after `caughtUpI` ("Mark caught up" button sets it to the newest message).
+- `caught`: after `caughtUpI` ("Mark caught up" sets it to the newest message: `markCaughtUp`, from the buttons at the top and bottom of Summary and of Messages, F50).
 - `own`: after the user's last message (`ownLastI`, kept current by the importer).
 - `time`: `markerFrom` / optional `markerTo` (local `YYYY-MM-DDTHH:MM`), compared against each message's `ts` built from `d` + `t`.
 Everything (summary cards, counts, mentions, open questions) filters to the window. The date inputs never rebuild while focused and save 1.5 s after the last keystroke, on Enter, or on blur (EXPERIMENTS.md §6).
+
+**Mark read (F50, v1.82.0):** `S.read` is the chat's `meta/read` (`meta/read-KEY`, through `chatPath`), `{convId: newest member when read}`, from its own listener. `readState` ignores an entry at or below `caughtUpI` and counts the members newer than the entry (`n`); `isRead` is an entry with nothing newer. `renderConversations` and `renderSummaryV2` draw read conversations in `readGroup` (`details.readgrp`, "Read (N)", folded unless opened, kept in `S.readOpen`) at the bottom; `convStep` keeps them there when Show older adds a day. `readRow` puts "N new since you read it" and Mark read (Mark unread in the group) under each title. `setRead` queues one write at a time: an `update` of that one field (a `set` only to create the document), plus `{"__delete__": true}` for entries at or below `caughtUpI`.
 
 ### Summary (v3 cards, `renderSummaryV2`, line 757)
 "Your replies" (outbox) → "Needs you" (mentions) → filter chips (All / Open / Deals / Answered) → one card per conversation (`convCard`, line 724) with open/deal/answered call-outs (a deal's `claims` as a "Claimed:" line, `claimsLine`, and its `status` as a "Sold"/"Pending" label, `statusTag`), outcome, bullets that open the thread at their messages, and a lazily built thread → collapsed "Links shared".
