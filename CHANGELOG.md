@@ -2,6 +2,22 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.81.0] - 2026-12-02
+**A group's mention is read in the run that sees it, and a re-topped notification no longer flips the notifications cursor** (B96 #184, B97 #185, from the owner's group runs). MINOR (helper and refresh behavior changes). Helper 5.3; page 10.4.
+
+### Changed
+- **B96, seen on the owner's group (Nov 30, run 758):** a notification named a mention with its comment and reply ids, but `groupPost` with `known` stopped at the first stored comment on screen (`read:10`), so the mentioning reply, under an older comment, waited a run, and nothing said it was missing.
+- **Helper 5.3, `groupPost` (the owner's pick: A + C):** A: it always scrolls to the end of the comments (the 400-comment and 80-scroll caps stay) and then opens every "View N replies"; `known` is ignored. C: `groupPost{want:[ids]}` takes a notification's comment and reply ids; while any isn't read it nudges the list and scrolls on with more patience (two more rounds), and answers `missing:[ids]` for any still not read. `notifs` answers `want` (each post's comment and reply ids) for it.
+- **B97, seen on the owner's page (Dec 1, three runs in a row):** Facebook moves an updated, aggregated notification back to the top with its old `notif_id`, so `notifs`' single cursor (`notifSeenTo`) flipped between items: each run re-read one it had read, and a new item under a re-topped cursor would never have been read.
+- **Helper 5.3, `notifs` (the owner's pick: B):** a set of seen keys instead of one cursor, each the notification id and a digest of its text without "Unread" and the age. `notifs{seen, more, run}` answers as new every item whose key isn't in `seen` (a re-top that says something new, "and 2 others", is new once), keeps paging while the last item loaded isn't in `seen`, and answers `seen`: this read's keys, then the old ones, the newest 50. With no set yet, `since` cuts as before and the answer seeds the set.
+- **Page 10.4:** a group capture's notification with a known id and new text replaces the stored one and moves to the top (it was skipped); the same text with another age or read state changes nothing.
+- `references/groups.md` step 2 (pass `seen: meta/chat.notifSeen`, store the answer's `seen`; an older helper keeps `notifSeenTo`) and step 5 (pass `want` from `notifs`, retry once on `missing`, then say so in the group's bullet), `references/helper.md` (commands, what a helper before 5.3 can't do), ARCHITECTURE (the helper's group functions), STATUS. Backlog: B96 and B97 done. Unproven on Facebook: that sorting Newest leaves a reply's parent in place and every replies link reads "View N replies" (B96), and that a re-topped notification's text changes (B97; if it doesn't, the set still stops the flip, as option A would).
+
+### Tests
+- Sim "B96: groupPost reads past stored comments and checks the ids it was sent for": on mock post 4 (18 comments, 4 replies), with every top-level comment known and with only the newest known, all 22 are read, the reply under the oldest comment among them; `want` answers `missing` with only an id not on the post, also in a run's summary answer; with comments that load slowly (the mock's new `g_slow`), `want` keeps scrolling until the oldest comment is read. All but the control fail on helper 5.2 (`read 10`, no `missing`).
+- Sim "B97: notifs keeps a set of seen keys": on the mock notifications page, items re-topped with the same text are never new again (the live flip); a new item under a re-topped one is read; a re-top with new text is new once and a read state change isn't; paging stops at the first seen last item; the set keeps 50 keys, this read's first; `since` still cuts with no set and seeds it; `want` per post. It fails on helper 5.2 (no `seen`).
+- Page `groupsImport`: a notification back under its id with new text replaces the stored one, on top; the same text with another age and read changes nothing. It fails on page 10.3.
+
 ## [1.80.0] - 2026-11-30
 **A screen of replies to photos or GIFs no longer reads as "Messenger changed"** (B91 #171, filed by the owner's run 744). MINOR (a helper behavior change). Helper 5.2; page 10.3 (it carries the helper).
 

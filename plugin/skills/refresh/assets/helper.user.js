@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.2
+// @version      5.3
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.2';
+  window.__mcHelper = '5.3';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.2');
+  root.setAttribute('data-mc-helper', '5.3');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -3018,12 +3018,15 @@
       counts: Object.fromEntries(posts.filter(x => changed.includes(x.pid)).map(x => [x.pid, x.count])),
     });
   }
-  /* groupPost{newest, known, maxComments}: on an open post (/groups/G/posts/P/, a dialog), reads its comments. newest
+  /* groupPost{newest, want, maxComments}: on an open post (/groups/G/posts/P/, a dialog), reads its comments. newest
      (true): set the post's comment sort to Newest first (it resets on every post). Scrolls the dialog's list until no
-     more load (or, sorted Newest, a known comment id shows), opens every "View N replies", then reads each comment:
-     {cid, rid (a reply's own id), parent (the comment or reply it answers), who, uid, text, age}. post (4.3): the post
-     itself as a feed card gives it, {pid, who, uid, age, text, more, photos, count?}, or null; with run, the buffer
-     keeps it unless this run's feed read the card, and the answer says body: true or false. */
+     more load, opens every "View N replies", then reads each comment: {cid, rid (a reply's own id), parent (the comment
+     or reply it answers), who, uid, text, age}. 5.3 (B96, #184): it always reads to the end (up to maxComments, 400,
+     and 80 scrolls): stopping at the first stored comment (`known`, now ignored) missed new replies under older
+     comments. want: comment and reply ids (a notification's): while any isn't read, it scrolls on with more patience
+     (two more rounds) and answers missing: [the ids still not read]. post (4.3): the post itself as a feed card gives
+     it, {pid, who, uid, age, text, more, photos, count?}, or null; with run, the buffer keeps it unless this run's feed
+     read the card, and the answer says body: true or false. */
   /* An open post's dialog (groupPost, groupComment). It shows before its comments load (live check, Nov 25): wait up
      to 15 s for a comment or the sort button too. */
   async function postDialog() {
@@ -3111,28 +3114,55 @@
     }
     if (pf.count == null) delete pf.count;
     const post = pid && pf.who ? Object.assign({ pid }, pf) : null;
-    const known = new Set(Array.isArray(a.known) ? a.known.map(String) : []);
+    const want = Array.isArray(a.want) ? [...new Set(a.want.filter(Boolean).map(String))] : null;
     const sorted = a.newest !== false && (await sortNewest(d)) ? 'newest' : 'relevant';
     const arts = () => Array.from(d.querySelectorAll('[role="article"]'));
     const ids = cIds;
     const scroller = () => dScroller(d);
     const cap = a.maxComments || 400;
-    for (let still = 0, k = 0; still < 3 && k < 80 && arts().length < cap; k++) {
-      if (sorted === 'newest' && known.size && arts().some(ar => known.has(ids(ar).cid))) break;
-      const n = arts().length;
-      const sc = scroller();
-      if (!sc) break;
-      sc.scrollTop = sc.scrollHeight;
-      await sleep(500);
-      still = arts().length > n ? 0 : still + 1;
-    }
-    for (let k = 0; k < 60; k++) {
-      const v = Array.from(d.querySelectorAll('[role="button"]')).find(b =>
-        /^View \d+ repl(y|ies)$/.test(N(b.innerText)),
+    /* the ids read: a top-level comment's cid, a reply's rid */
+    const missing = () => {
+      const got = new Set(
+        arts()
+          .map(ar => ids(ar))
+          .map(i => i.rid || i.cid),
       );
-      if (!v) break;
-      v.click();
-      await sleep(500);
+      return (want || []).filter(x => !got.has(x));
+    };
+    let steps = 0;
+    /* scrolls to the end: stops when `patience` scrolls in a row load nothing, at the cap, or after 80 scrolls in all */
+    const toEnd = async patience => {
+      for (let still = 0; still < patience && steps < 80 && arts().length < cap; steps++) {
+        const n = arts().length;
+        const sc = scroller();
+        if (!sc) break;
+        sc.scrollTop = sc.scrollHeight;
+        await sleep(500);
+        still = arts().length > n ? 0 : still + 1;
+      }
+    };
+    let opened = 0;
+    const openReplies = async () => {
+      for (; opened < 60; opened++) {
+        const v = Array.from(d.querySelectorAll('[role="button"]')).find(b =>
+          /^View \d+ repl(y|ies)$/.test(N(b.innerText)),
+        );
+        if (!v) break;
+        v.click();
+        await sleep(500);
+      }
+    };
+    await toEnd(3);
+    await openReplies();
+    /* an id it was sent for and hasn't read: nudge the list (up a screen, back down) and wait longer for more */
+    for (let round = 0; round < 2 && missing().length && steps < 80 && arts().length < cap; round++) {
+      const sc = scroller();
+      if (sc) {
+        sc.scrollTop = Math.max(0, sc.scrollHeight - 2 * sc.clientHeight);
+        await sleep(300);
+      }
+      await toEnd(6);
+      await openReplies();
     }
     /* a reply answers the nearest comment above it that sits further left (Facebook indents each reply level; the
        nesting of its boxes doesn't say it reliably: live check, Nov 25) */
@@ -3158,7 +3188,10 @@
         age: i.age,
       };
     });
-    const res = { group: groupOf(), pid, sorted, post, comments, ms: Date.now() - t0 };
+    const res = Object.assign(
+      { group: groupOf(), pid, sorted, post, comments, ms: Date.now() - t0 },
+      want ? { missing: missing() } : {},
+    );
     if (!a.run || !pid) return res;
     const b = gBuf(a.run);
     b.comments[pid] = comments;
@@ -3434,9 +3467,15 @@
       detail: 'the comment may have been posted but did not show up within 15 s: leave the row sending',
     });
   }
-  /* notifs{since, more}: on /notifications/, reads the items without clicking any (a click marks it read): each
-     {id (notif_id), kind (notif_t), group, post, comment, reply, unread, age, text}. Stops at the item `since` (a
-     notif_id); presses "See previous notifications" up to `more` times (0) when it isn't reached. */
+  /* notifs{seen, since, more}: on /notifications/, reads the items without clicking any (a click marks it read): each
+     {id (notif_id), kind (notif_t), group, post, comment, reply, unread, age, text}. 5.3 (B97, #185): Facebook moves
+     an updated, aggregated item back to the top with its old notif_id, so the list isn't a log and one cursor flips.
+     seen: the keys already read, each the id and a digest of the text without "Unread" and the age; an item is new
+     when its key isn't in it (a re-top that says something new, "and 2 others", is new once). It presses "See previous
+     notifications" up to `more` times (0) while the last item loaded isn't in seen. With no seen (the first run after
+     the update), since (a notif_id) works as before: the items above it are new, paging until it shows. Either way
+     the answer's seen is this read's keys, then the old ones, the newest 50: the next run's seen. reachedSince: the
+     read reached what was read before (the since item, or a seen last item). */
   async function mcNotifs(a) {
     a = a || {};
     const read = () =>
@@ -3459,7 +3498,15 @@
           text: N(t.replace(/^Unread\s*/, '')),
         };
       });
-    for (let k = 0; k < (a.more || 0) && !(a.since && read().some(x => x.id === String(a.since))); k++) {
+    const keyOf = async x => x.id + ':' + (await gSha(x.text.replace(/\s*\d+[mhdwy]$/, ''))).slice(0, 12);
+    const keys = async l => Promise.all(l.map(keyOf));
+    const seen = Array.isArray(a.seen) ? new Set(a.seen.map(String)) : null;
+    const reached = async () => {
+      const l = read();
+      if (!seen) return !!a.since && l.some(x => x.id === String(a.since));
+      return !!l.length && seen.has(await keyOf(l[l.length - 1]));
+    };
+    for (let k = 0; k < (a.more || 0) && !(await reached()); k++) {
       const b = Array.from(document.querySelectorAll('[role="button"]')).find(x =>
         /^See previous notifications$/.test(N(x.innerText)),
       );
@@ -3468,20 +3515,40 @@
       await sleep(1200);
     }
     const all = read();
-    const cut = a.since ? all.findIndex(x => x.id === String(a.since)) : -1;
-    const items = cut >= 0 ? all.slice(0, cut) : all;
-    if (!a.run) return { items, reachedSince: cut >= 0 };
+    const ks = await keys(all);
+    let items, hit;
+    if (seen) {
+      items = all.filter((x, j) => !seen.has(ks[j]));
+      hit = await reached();
+    } else {
+      const cut = a.since ? all.findIndex(x => x.id === String(a.since)) : -1;
+      items = cut >= 0 ? all.slice(0, cut) : all;
+      hit = cut >= 0;
+    }
+    const seenOut = [...new Set(ks.concat(a.seen || []).map(String))].slice(0, 50);
+    if (!a.run) return { items, reachedSince: hit, seen: seenOut };
     const b = gBuf(a.run);
     b.notifs = items;
     gSave(a.run, b);
     return {
       buf: gCount(b),
-      reachedSince: cut >= 0,
+      reachedSince: hit,
       read: items.length,
       newest: items.length ? items[0].id : null,
+      seen: seenOut,
       groups: [...new Set(items.map(x => x.group).filter(Boolean))],
       byGroup: items.reduce(
         (o, x) => (x.group ? Object.assign(o, { [x.group]: (o[x.group] || []).concat(x.post || []) }) : o),
+        {},
+      ),
+      /* B96 (#184): each post's comment and reply ids, for groupPost's want */
+      want: items.reduce(
+        (o, x) =>
+          x.post && (x.comment || x.reply)
+            ? Object.assign(o, {
+                [x.post]: [...new Set((o[x.post] || []).concat([x.comment, x.reply].filter(Boolean)))],
+              })
+            : o,
         {},
       ),
     };
@@ -3554,7 +3621,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.2' }),
+    ping: () => ({ v: '5.3' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

@@ -396,7 +396,7 @@
           more();
           scroller.addEventListener("scroll", () => {
             if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4 && shown < p.cmts.length)
-              setTimeout(more, 200);
+              setTimeout(more, +(MODE("g_slow") || 200));
           });
           /* G3a: the post's own comment box (its editor starts in the module script) */
           const cbox = el("div", {
