@@ -501,7 +501,7 @@ class TestSkillReferences(unittest.TestCase):
             "`RUN/out/manifest.json`",
             "one `batch` per entry of `batches`, in order",
             "`if_version` from step 5 where it has `pin`",
-            "The last batch also gets `meta/chat`",
+            "The last batch also gets a pinned `update` of each document",
             "Once every batch has succeeded, delete what `cleanup` lists",
             "`references/writing-the-build.md` › Refused writes",
         ):
@@ -913,19 +913,19 @@ class TestUpdateNotice(unittest.TestCase):
         found = collections.Counter()
         for name, text in texts.items():
             for m in re.finditer(r"\{lastRefresh[^}]*\}", text):
-                if text[: m.start()].endswith("`meta/chat-KEY` `"):
+                if text[: m.start()].endswith(("`meta/chat-KEY` `", "meta/chat-KEY ")):
                     continue  # B102: a chat's or group's own record; its versions go to meta/chat (TestOneVersionsRule)
                 found[name] += 1
                 self.assertIn("versions", m.group(0), name + ": " + m.group(0))
         self.assertGreaterEqual(found["SKILL.md"], 2, "the nothing-new path and step 7")
         self.assertGreaterEqual(sum(found.values()), 5)
         step7 = re.search(r"^7\. .*$", skill, re.M).group(0)
-        self.assertIn(
-            "{lastRefresh, coverage, versions}` (`references/database.md` › Versions: start from `catchup.py versions TZ`)",
-            step7,
-        )
+        self.assertIn("`catchup.py versions TZ --added=N --chrome=DEVICEID --helper=V` prints, as printed", step7)
+        self.assertIn("Never type them (`references/database.md` › Versions)", step7)
         # B54: database.md gives lastRefresh's format and the command that prints it with versions, ready-made
-        self.assertIn("**Start from `python3 catchup.py versions TZ`**", self.versions)
+        self.assertIn(
+            "**Start from `python3 catchup.py versions TZ --added=N --chrome=DEVICEID --helper=V`**", self.versions
+        )
         self.assertIn(
             '`lastRefresh`: the time in `meta/chat.tz` as `Ddd Mon D, H:MM AM` ("Fri Nov 20, 9:04 AM")', self.versions
         )
@@ -1034,7 +1034,7 @@ class TestOneVersionsRule(unittest.TestCase):
         return {
             "SKILL.md step 7": step(in_skill("SKILL.md"), 7),
             "database.md › Versions": section(in_skill("references", "database.md"), "Versions"),
-            "chats.md › Writes": bullet(in_skill("references", "chats.md"), "Writes (step 7)."),
+            "chats.md › Writes": bullet(in_skill("references", "chats.md"), "Writes (step 7)"),
             "groups.md step 7": step(section(in_skill("references", "groups.md"), "A refresh of a group"), 7),
         }
 
@@ -1062,7 +1062,8 @@ class TestOneVersionsRule(unittest.TestCase):
         self.assertGreaterEqual(found["SKILL.md", "meta/chat"], 2, "SKILL.md: step 3's nothing new and step 7")
         # catchup.py's "nothing left to build" names the same nothing-new write
         self.assertIn(
-            "Write only meta/chat {lastRefresh, coverage, versions} (an added chat: references/chats.md › Writes)",
+            "Write only the updates catchup.py versions TZ --added=0 --chrome=ID --helper=V prints (meta/chat {lastRefresh,"
+            " coverage, versions}; an added chat: meta/chat-KEY {lastRefresh, coverage} and meta/chat {versions})",
             in_skill("scripts", "catchup.py"),
         )
 
@@ -1072,6 +1073,8 @@ class TestOneVersionsRule(unittest.TestCase):
         lastRefresh, the first chat's: a different one makes the page say an older skill ran), so a Chrome used only
         for groups still reaches Your Chromes."""
         for name, text in self.docs().items():
+            if name == "SKILL.md step 7":
+                continue  # it names each document's write instead (TestRecordWritesOnEveryPath)
             self.assertIn(self.RULE, text, name)
             self.assertIn("whichever chat or group", text, name)
         db, chats, groups = (
@@ -1094,6 +1097,79 @@ class TestOneVersionsRule(unittest.TestCase):
         meta = in_skill("references", "database.md").split("\n")[4]
         self.assertIn("written by every run, nothing new included", meta)
         self.assertIn('"Refreshed Wed Dec 2, 1:58 PM: nothing new."', meta)
+
+
+class TestRecordWritesOnEveryPath(unittest.TestCase):
+    """B102 reopened (#200): on v1.89.0 the owner's scheduled runs still wrote coverage as "Refresh 798 (6:00 AM,
+    scheduled): …", quiet runs on added chats left it on the night before's line, and only the first chat's run moved
+    meta/chat.versions. coverage's form was stated only in database.md's field list, which no run path read, and step 7
+    said to start from `catchup.py versions TZ`, whose output had no coverage and the first chat's shape alone ("write
+    its lastRefresh and versions as printed, adding coverage"). Now `catchup.py versions` prints every write of the
+    run's record, coverage included, and each run path names the command and both writes in its own words."""
+
+    FIRST = "`meta/chat` `{lastRefresh, coverage, versions}`"
+    OWN = "`meta/chat-KEY` `{lastRefresh, coverage}`"
+    SHARED = "`meta/chat` `{versions}`"
+
+    def paths(self):
+        skill = in_skill("SKILL.md")
+        chats = bullet(in_skill("references", "chats.md"), "Writes (step 7)")
+        return {
+            "first chat, new messages (SKILL.md step 7)": step(skill, 7),
+            "first chat, nothing new (SKILL.md step 3)": step(skill, 3),
+            "added chat, new messages (chats.md › Writes)": chats,
+            "added chat, nothing new (chats.md › Writes)": chats[chats.index("**Nothing new:**") :],
+            "group (groups.md step 7)": step(section(in_skill("references", "groups.md"), "A refresh of a group"), 7),
+            "another build did it (troubleshooting.md)": re.search(
+                r"^- `nothing left to build.*$", in_skill("references", "troubleshooting.md"), re.M
+            ).group(0),
+        }
+
+    def test_each_path_names_both_writes(self):
+        for name, text in self.paths().items():
+            if name.startswith("added chat, nothing new"):
+                self.assertIn("those two updates and `refresh/status`", text, name)
+                continue
+            if not name.startswith("first chat"):
+                self.assertIn(self.OWN, text, name)
+                self.assertIn(self.SHARED, text, name)
+            if name.startswith(("first chat", "another")):
+                self.assertIn(self.FIRST, text, name)
+        # SKILL.md is read on every run, references maybe once per conversation: it names the added chat's writes too
+        for name in ("first chat, new messages (SKILL.md step 7)", "first chat, nothing new (SKILL.md step 3)"):
+            self.assertIn(self.OWN, self.paths()[name], name)
+            self.assertIn(self.SHARED, self.paths()[name], name)
+
+    def test_each_path_runs_the_command_that_prints_them(self):
+        for name, text in self.paths().items():
+            if name.startswith("added chat, nothing new"):
+                continue  # the same bullet's command, --added=0
+            self.assertIn("catchup.py versions TZ", text, name)
+            if "nothing new" in name or name.startswith("another"):
+                self.assertIn("--added=0", text, name)
+            elif name.startswith("group"):
+                self.assertIn("--posts=N --comments=M", text, name)
+                self.assertIn("--chat=KEY", text, name)
+            else:
+                self.assertIn("--added=N", text, name)
+            if "SKILL.md step 3" not in name:  # step 3 sends its --added=0 to step 7's command, a few lines down
+                self.assertIn("--chrome=", text, name)
+                self.assertIn("--helper=V", text, name)
+        chats = self.paths()["added chat, new messages (chats.md › Writes)"]
+        self.assertIn("--chat=KEY", chats)
+        self.assertIn("`0` for nothing new", chats)
+
+    def test_no_coverage_template_but_catchups(self):
+        """No doc gives coverage a form of its own: "Refresh N (time, scheduled)" or a coverage written by hand."""
+        texts = {"SKILL.md": in_skill("SKILL.md")}
+        texts.update({f: in_skill("references", f) for f in REFERENCES})
+        for name, text in texts.items():
+            self.assertNotRegex(text, r"Refresh \d+ \(", name)
+            self.assertNotIn("adding `coverage`", text, name)
+            self.assertNotIn("may add how far back", text, name)
+        db = in_skill("references", "database.md")
+        self.assertIn("exactly as `catchup.py versions TZ --added=N …` prints it", db)
+        self.assertIn("never typed or copied from the last one", db)
 
 
 class TestDaySummaries(unittest.TestCase):
