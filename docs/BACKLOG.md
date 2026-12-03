@@ -12,7 +12,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B102 | P2 | bug | Added chats' records keep stale `versions` (with Claude in Chrome's labels) and `coverage`: the references disagree on who writes `versions` (#200) |
-| B101 | P3 | bug | The owed-photos count (`photosOwed`) is back at the import's first value after the import stored every owed photo (#199) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
@@ -51,31 +50,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
   - **C:** keep each chat's `versions` current: every run also writes `versions` to the chat's own record, with no `name`. That's more writes for data nothing reads, and the labels go only as each chat next refreshes.
 - **Version:** MINOR (SKILL.md and reference procedure changes; the `coverage` wording users see). The page and helper are unchanged. database.md has 3 copies (setup, replies); groups.md and chats.md have one each.
 - **Tests:** `test_tools` checks that SKILL.md, database.md, chats.md and groups.md give one rule for `versions` (only in `meta/chat`), and that a nothing-new run writes the same fields in each. After the one-time write, check the owner's records read only.
-
-### B101 · P3 · The owed-photos count is back at the import's first value after the import stored every owed photo (#199)
-- **Seen (the owner's main chat, Dec 2, v1.86.0, page 10.9; read only):**
-  - A paste at 1:51 PM Pacific stored its 4 photos (#20004, #20022, #20035, #20040). `refresh/lastImport` says `state:"done"`, `photos.done` 4 of 4, `owed:[]`, with no `owedWrite`, and `photos/b20000` holds all four as stored.
-  - `meta/chat.photosOwed` still reads `{n:4, fromI:20004, toI:20040}` with `at` 21:51:16.418Z. That is the import's first `photosOwed` write: after the placeholders and before the uploads (`beat` 21:51:16.647Z), 7 s before the import ended (21:51:23.720Z).
-- **The page's logic is right:**
-  - `storePhotos` writes `photosOwed` twice: once after the placeholders (n:4), and once after the final `flush` (`writeOwed`: null here). `writeOwed` skips its write only when what the blocks owe has the same `n`, `fromI` and `toI` as the stored count, and here the blocks owed nothing.
-  - Reproduced in the owner's shape under the stand-in runtime: a chat at #9, then a capture of #0–#520 whose 4 photos (2 on GIF messages) fall in a new block. The import writes `{n:4,…}`, then `null`, and ends with `photosOwed` null.
-  - A failed write would show in `owedWrite` (#169), and none did.
-- **So the stored count is the import's own first write.** Either that write landed again after the last one, or the last one never landed although its call succeeded.
-  - Only the page writes `photosOwed`. A run's step 7 merges only `{lastRefresh, coverage, versions}`.
-  - Under the stand-in, applying the first write again after the import gives exactly the owner's record: the same `at`, and no `owedWrite`.
-  - #156 and #169 showed the same symptom, and both were put down to failed writes at the time.
-- **Verified:** runtime contract 0.2.96, `db.d.ts` (`DocumentReference`): writes are last-writer-wins, there are no transactions, and "a retried write can apply twice".
-- **Verified:** the store's `update` with `photosOwed: null` clears an object field. On my scratch bench (Dec 2, ArtifactData): `set` `{photosOwed:{n:4,…}}`, then `update` `{photosOwed:null}`, then `get` returned `photosOwed: null`. That was the tool's write path, not the page runtime's.
-- **What it costs: little.**
-  - Nothing on the page shows `photosOwed`.
-  - `catchup.py scan-args` starts a backfill from what the photo blocks owe, not from the count (#169). In this case it prints "no BACKFILL: photosOwed says …, but the photo blocks owe nothing", so no backfill runs that isn't needed (#199 feared one would).
-  - The next import while the count is above 0 runs `storePhotos`, reads the blocks of the owed range and writes the right count. Reproduced: a later capture with no photos left `photosOwed` null.
-- **Options:**
-  - **A:** no page change. database.md and photos.md say the count can come back stale after an import, and that the next import corrects it. Close #199.
-  - **B (recommended):** check after the import. Once the import has ended (about 10 s later, if the tab is still open), the page reads `meta/chat` once. If `photosOwed` differs from what the blocks owed at the end, it writes the count again and records `lastImport.owedWrite` `{reverted:"<the n, fromI, toI and at it found>", repaired}`. This repairs the count within seconds and names which write came back, so the next time pins the cause.
-  - **C:** one owed write per import. Drop the write after the placeholders, and keep the final one and `noteBackfill`'s repair, so no earlier write in the import is left to land again. A tab closed mid-upload then leaves the count as it was before the import. That's harmless: the blocks hold the owed slots, `scan-args` reads them, and the next import corrects the count. C doesn't help if the last write is the one lost.
-- **Version:** PATCH (a page fix; page 11.0; helper unchanged). For B, database.md (3 copies) describes `reverted`.
-- **Tests:** page tests. B: the stand-in applies the first `photosOwed` write again on cue after the import (the test triggers it, with no timers), and Playwright's clock runs the page's check. The check writes null again and records `reverted`, and records nothing when no write came back. C: the import writes `photosOwed` once. The reproduction fails on page 10.9.
 
 ### B66 · P3 · A refresh note about a hidden box on All chats
 - **Seen (Nov 26, B56's scratch check on claude.ai):** under All chats, `renderRefresh` still ends the note with "The choice above only filters what's shown; it doesn't fetch anything.", but the Show messages box is hidden there (`body.allchats` hides the window, marker and strip). To do: leave that sentence out under All chats, or hide the note's second half there, with a page test.
@@ -168,7 +142,7 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
     - Verified: the Artifact tool's description: browser storage lives only in that viewer's browser and can come back empty.
 - **Why A:** it's the issue's ask (every device) with the smallest new state, and it reuses F50's pattern, which is shipped and tested. Its id rule gives B's useful part without threading.
 - **Open choices for the owner (defaults in the prototype):** the label ("✓ Done"; or "Dismiss", "Mark read"); the folded "Dismissed (N)" (or done items just disappear, with no Undo after a reload).
-- **Prototype (mock cast, checked in Chrome on the MBP16 M1 Max: Done, the counts dropping, Dismissed (N), Undo, phone width):** https://claude.ai/artifact/QkdV6gKCkhhvYzGB29FD5f
+- **Prototype (mock cast, checked in Chrome: Done, the counts dropping, Dismissed (N), Undo, phone width):** https://claude.ai/artifact/QkdV6gKCkhhvYzGB29FD5f
 - **Tests:** a chat's Done writes one field to `meta/needs` and drops the item from the list, the strip, All's card and total and the chat column; Undo puts it back; a rebuilt mention with a new number comes back; a group's comment Done hides its matched notification on All chats; a re-topped notification comes back; entries at or below the marker are pruned at the next write; an added chat writes `meta/needs-KEY`; a doc test for the chats.md line. Then the claude.ai check (CLAUDE.md › Page changes).
 
 ### F33 · P3 · Windowed loading of day summaries for very long histories
@@ -239,6 +213,7 @@ Gathered from finished items when they were removed (Nov 14). The item each came
 - **Unconfirmed reactions settle (B89, #168, v1.76.0, page 9.7):** the next reaction Claude can't confirm (left `unconfirmed`) settles at the following refresh whose recheck reads its message (`meta/chat.rxWant`), and leaves the page's list.
 - **A screen of photo replies (B91, #171, v1.80.0, helper 5.2):** the next run that meets a screen whose replies all answer photos or GIFs: `selfcheck` looks a screen or two further (`counts.further`) and the run goes on instead of stopping as "Messenger changed".
 - **A scheduled run's time limit (F46, #136, v1.69.0, page 8.8):** a scheduled run that reaches the owner's limit (`meta/chat.runMinutes`) stops there and leaves the remaining chats for the next run, saying which.
+- **The owed count checked after an import (B101, #199, v1.86.1, page 11.0):** on the owner's page, after the next import that stores photos, `meta/chat.photosOwed` matches what the photo blocks owe; if a `refresh/lastImport.owedWrite.reverted` shows up, it names the write that came back (compare its `at` with the import's): report it, and whether `repaired` is true.
 - **Owed photos without the count (B90, #169, v1.78.0):** on the owner's main chat, the next photo or GIF imported owed is backfilled by the very next run, whatever `meta/chat.photosOwed` says (when the count missed it, scan-args' `BACKFILL` line ends "meta/chat.photosOwed didn't count #S"). When `photosOwed` lags again, `refresh/lastImport.owedWrite` names why (`failed` with the error, or `skipped:"lease"`). If it lags with no `owedWrite` (as in run 744: two owed slots the import's own view didn't count), the slots came from another writer: look for another page tab, or the scheduled session's end-of-run `meta/chat` write from a copy.
 - **Verify retry (B65, #81, v1.51.1):** on the next busy evening runs of the owner's busiest added chat, a verify that stalls shows `mode:"retry"` and passes in the same run; if one still fails, its `seen` says whether the list loaded nothing (`[25, 25]`-like) or Messenger stopped partway.
 - **GIFs (F39, v1.52.0):** the first refresh with helper 3.7 in Tampermonkey: whether Tampermonkey asks the owner to approve the new download permission on the update, the first stored GIF on the owner's page (a still that plays on hover or tap), a packed GIF's still (its day pack preview) and play, and that photos still download with the helper running under a permission (it falls back to Tampermonkey's download if the page's own fetch fails).

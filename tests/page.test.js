@@ -166,9 +166,29 @@ function runtime(seed) {
     opts.snapHold = (opts.snapHold || []).filter(x => x !== k);
     (held.get(k) || []).splice(0).forEach(cb => cb(collSnap(k.slice(2), opts.snapPage)));
   };
+  /* B101 (#199): a write that lands twice ("a retried write can apply twice", db.d.ts DocumentReference).
+     __rt.replay({p, has, on}): the next set of document `on` whose state isn't "uploading" (an import's last record)
+     makes the first write to p since this call that set field `has` land again, right after it. No timer: the test
+     cues it, so it always comes after the import's own last write. Each landing is logged in writes with replay: true. */
+  const replays = [];
+  const replayOn = (p, o) => {
+    const k = replays.findIndex(r => r.on === p && !(o && o.state === 'uploading'));
+    if (k < 0) return;
+    const r = replays.splice(k, 1)[0];
+    const w = writes.slice(r.from).find(x => x.p === r.p && !x.replay && x.v && r.has in x.v);
+    if (!w || !store.has(r.p)) return;
+    store.set(r.p, merge(store.get(r.p), w.v));
+    bump(r.p);
+    writes.push({ p: r.p, op: w.op, v: clone(w.v), replay: true });
+    notify(r.p);
+  };
+  const docGets = []; /* each document get(), by path (B101) */
   function doc(p) {
     const ref = {
-      get: async () => docSnap(p),
+      get: async () => {
+        docGets.push(p);
+        return docSnap(p);
+      },
       set: async o => {
         failIf(p, 'set');
         tooBig(p, o);
@@ -176,6 +196,7 @@ function runtime(seed) {
         bump(p);
         writes.push({ p, op: 'set', v: clone(o) });
         notify(p);
+        replayOn(p, o);
       },
       update: async o => {
         failIf(p, 'update', o);
@@ -360,7 +381,10 @@ function runtime(seed) {
       headers: { 'content-type': up.type || 'application/octet-stream' },
     });
   };
-  if (opts.tune) window.__mcImportTune = opts.tune; /* the page's photo timings, shortened (R2 tests) */
+  /* the page's photo timings, shortened (R2 tests). B101's check after an import (recheckMs, 10 s) is off unless a
+     test sets it: in a test that changes photosOwed itself after an import, a check that fired on a slow runner would
+     undo that change */
+  window.__mcImportTune = Object.assign({ recheckMs: 2e9 }, opts.tune);
   if (opts.packTune) window.__mcPackTune = opts.packTune; /* the day packs' timings and sizes (R13 tests) */
   if (opts.up) window.__up = opts.up; /* uploads scripted from the start (R13 tests) */
   if (opts.undoMs) window.__mcUndoMs = opts.undoMs; /* the saved questions' undo delay, shortened (F26 tests) */
@@ -516,6 +540,8 @@ function runtime(seed) {
     fetches,
     deletes,
     colGets,
+    docGets,
+    replay: r => replays.push(Object.assign({ from: writes.length }, r)),
     /* a stored file's bytes as base64 (R13 tests read packs and originals) */
     blob: async id => {
       const b = blobs.get(id);
@@ -23083,6 +23109,114 @@ async function chatColumn() {
   );
   await p1.context().close();
 }
+/* ---------- B101 (#199): the owed-photos count checked after an import ----------
+   The owner's photosOwed read {n:4} after an import that stored all 4 photos and wrote null last: the import's first
+   write had landed again. The stand-in replays it on cue (__rt.replay, when the import's last record is saved), and
+   Playwright's clock runs the page's check, recheckMs after the import. */
+async function owedRecheck() {
+  const at0 = Date.parse('2026-12-02T21:51:00Z');
+  const tune = Object.assign({}, TUNE, { recheckMs: 10000 });
+  const four = [504, 510, 515, 520].map(i => PH(i));
+  /* runs the clock past the check; if the check was scheduled after runFor began, it fires in real time, which until's
+     wait covers, so either order ends the same */
+  const pastCheck = p => p.clock.runFor(10100);
+  // OR1: the owner's shape: a chat at #9, then #0-#520 with 4 photos in a new block; the first photosOwed write lands
+  // again after the import. The check finds it, writes null again, and the import's record names what it found.
+  let p = await open(Object.assign(SEED(), { __opts: { tune } }), PAGE, { clockAt: at0 });
+  await paste(p, JSON.stringify(cap(range(0, 9))));
+  await p.evaluate(() => __rt.replay({ p: 'meta/chat', has: 'photosOwed', on: 'refresh/lastImport' }));
+  let r = await paste(p, JSON.stringify(cap(range(0, 520), { photos: four })));
+  const first = await p.evaluate(
+    () => (__rt.writes.find(w => w.p === 'meta/chat' && w.v.photosOwed && w.v.photosOwed.n === 4) || {}).v,
+  );
+  const back = await get(p, 'meta/chat');
+  ok(
+    r &&
+      r.state === 'done' &&
+      r.photos.done === 4 &&
+      !r.owedWrite &&
+      first &&
+      back.photosOwed &&
+      back.photosOwed.n === 4 &&
+      back.photosOwed.at === first.photosOwed.at,
+    'B101 OR0: the reproduction: the import stores all 4, and its first photosOwed write landing again leaves ' +
+      "{n:4} with that write's at and no owedWrite (" +
+      JSON.stringify(back.photosOwed) +
+      ')',
+  );
+  await pastCheck(p);
+  let li = await until(p, () => (v => (v && v.owedWrite ? v : null))(__rt.get('refresh/lastImport')), null, 15000);
+  let m = await get(p, 'meta/chat');
+  ok(
+    li &&
+      li.owedWrite.repaired === true &&
+      li.owedWrite.reverted &&
+      li.owedWrite.reverted.n === 4 &&
+      li.owedWrite.reverted.fromI === 504 &&
+      li.owedWrite.reverted.toI === 520 &&
+      li.owedWrite.reverted.at === first.photosOwed.at &&
+      !('failed' in li.owedWrite) &&
+      li.state === 'done' &&
+      li.at === r.at &&
+      m.photosOwed === null,
+    'B101 OR1: about 10 s after the import, the page finds photosOwed back at {n:4}, writes null again, and ' +
+      'lastImport.owedWrite says {reverted: what it found, repaired: true} (' +
+      JSON.stringify(li && li.owedWrite) +
+      ' ' +
+      JSON.stringify(m.photosOwed) +
+      ')',
+  );
+  await p.close();
+  // OR2: nothing came back: the check reads meta/chat once and writes nothing
+  p = await open(Object.assign(SEED(), { __opts: { tune } }), PAGE, { clockAt: at0 });
+  await paste(p, JSON.stringify(cap(range(0, 9))));
+  r = await paste(p, JSON.stringify(cap(range(0, 520), { photos: four })));
+  const n0 = await p.evaluate(() => ({ w: __rt.writes.length, g: __rt.docGets.length }));
+  await pastCheck(p);
+  const read = await until(p, n => __rt.docGets.slice(n).includes('meta/chat') && __rt.docGets.slice(n), n0.g, 15000);
+  await p.waitForTimeout(300);
+  li = await get(p, 'refresh/lastImport');
+  ok(
+    r &&
+      r.state === 'done' &&
+      read &&
+      read.filter(x => x === 'meta/chat').length === 1 &&
+      (await p.evaluate(n => __rt.writes.slice(n).map(w => w.p), n0.w)).length === 0 &&
+      !li.owedWrite &&
+      (await get(p, 'meta/chat')).photosOwed === null,
+    'B101 OR2: with no write come back, the check reads meta/chat once and writes nothing (' +
+      JSON.stringify(read) +
+      ')',
+  );
+  await p.close();
+  // OR3: an added chat: the check reads and repairs meta/chat-cam, and records it in refresh/lastImport-cam
+  p = await mcOpen({ opts: { tune } }, { clockAt: at0 });
+  await p.evaluate(() => __rt.replay({ p: 'meta/chat-cam', has: 'photosOwed', on: 'refresh/lastImport-cam' }));
+  r = await mcPaste(
+    p,
+    Object.assign(cap(mcMsgs('cam', 20).slice(8), { photos: [PH(12), PH(15)] }), { thread: '5151' }),
+    'cam',
+  );
+  const back3 = await get(p, 'meta/chat-cam');
+  await pastCheck(p);
+  li = await until(p, () => (v => (v && v.owedWrite ? v : null))(__rt.get('refresh/lastImport-cam')), null, 15000);
+  ok(
+    r &&
+      r.state === 'done' &&
+      back3.photosOwed &&
+      back3.photosOwed.n === 2 &&
+      li &&
+      li.owedWrite.repaired === true &&
+      li.owedWrite.reverted.n === 2 &&
+      (await get(p, 'meta/chat-cam')).photosOwed === null &&
+      !((await get(p, 'refresh/lastImport')) || {}).owedWrite,
+    "B101 OR3: in an added chat, the check repairs meta/chat-cam's photosOwed and records it in " +
+      'refresh/lastImport-cam (' +
+      JSON.stringify(li && li.owedWrite) +
+      ')',
+  );
+  await p.close();
+}
 const SECTIONS = {
   chatColumn,
   caughtUp,
@@ -23150,6 +23284,7 @@ const SECTIONS = {
   captions,
   askSearch,
   gifs,
+  owedRecheck,
 };
 /* The sections run in parallel, each in its own node process with its own browser, PAGE_JOBS at a time (default: the
    CPU count); a section's lines are printed together under a "--- name (seconds)" header when it ends. PAGE_JOBS=1

@@ -3508,7 +3508,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "10.9";
+  const PAGE_VERSION = "11.0";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -12555,10 +12555,16 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k);
     return new Blob([u], { type });
   }
+  /* returns the record's at once it's saved (B101's check after the import looks for it), else null */
   async function logImport(o) {
+    const at = new Date().toISOString();
     try {
-      if (S.db) await S.db.doc("refresh/lastImport").set(Object.assign({ at: new Date().toISOString() }, o));
+      if (S.db) {
+        await S.db.doc("refresh/lastImport").set(Object.assign({ at }, o));
+        return at;
+      }
     } catch (e) {}
+    return null;
   }
   /* Database writes are last-writer-wins with no transactions, so an import (1) holds a short cooperative lease, so two
    open copies of this page never import at once, and (2) reads meta/chat and the newest chunk fresh from the store
@@ -12737,6 +12743,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         owedWindow: 300,
         fetchTries: 3,
         chunkWaitMs: 30000,
+        recheckMs: 10000,
       },
       window.__mcImportTune || {},
     ),
@@ -13306,6 +13313,39 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   function owedSkipped(R, why) {
     if (!R.owedWrite) R.owedWrite = { skipped: why };
+  }
+  /* B101 (#199): the owner's photosOwed read {n:4} after an import that stored all 4 and wrote null last: the import's
+     first write had landed again (writes are last-writer-wins and "a retried write can apply twice", db.d.ts). So
+     recheckMs after an import ends, if this tab is still open and imported nothing since, the page reads the chat's
+     meta/chat once; when its photosOwed differs from what the blocks owed at the import's end (want), it writes want
+     again and adds {reverted: the photosOwed it found (null if none), repaired: true} (or {failed} for a write that
+     failed) to that import's record (refresh/lastImport, of the chat's db), so the next time names the write that came back.
+     It checks nothing once another import ran or holds the lease (its own count is newer), or the record is no
+     longer this import's. */
+  let importSeq = 0;
+  function owedRecheck(db, want, at, R) {
+    const seq = importSeq;
+    setTimeout(async () => {
+      if (S.importing || seq !== importSeq) return;
+      try {
+        const lk = db.doc("refresh/importLock");
+        if (typeof lk.acquire === "function" && !(await lk.acquire({ holder: TAB, ttlMs: 1000 })).acquired) return;
+        const li = await db.doc("refresh/lastImport").get();
+        if (!li.exists || li.data().at !== at) return;
+        const g = await db.doc("meta/chat").get();
+        const found = g.exists ? g.data().photosOwed || null : null;
+        if (owedKey(found) === owedKey(want)) return;
+        const w = Object.assign({}, R.owedWrite, { reverted: found });
+        delete w.repaired;
+        try {
+          await db.doc("meta/chat").update({ photosOwed: want });
+          w.repaired = true;
+        } catch (e) {
+          w.failed = String((e && (e.code || e.message)) || e).slice(0, 120);
+        }
+        await db.doc("refresh/lastImport").update({ owedWrite: w });
+      } catch (e) {}
+    }, IMPORT_TUNE.recheckMs);
   }
   function owedWriteNote(w) {
     if (!w) return "";
@@ -15139,9 +15179,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const switched = !!to && to.key !== CUR.key;
     if (switched) openChat(to.key);
     S.importing = true;
+    importSeq++;
     renderChatNav();
     btn.disabled = true;
-    let R;
+    let R, want;
     try {
       /* B94: once the paste opened that chat, the import waits for its messages to load (its chunks snapshot), so the
          page has them before anything is checked or drawn; a bounded wait, then it says so and saves nothing */
@@ -15170,6 +15211,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           end = await storePhotos(R, P, show);
         if (!end || end.stop !== "lease") await recordUsage(R, P);
         if (end) R.msg += photoNote(R, P, end);
+        /* B101: what the blocks owe at the end, for the check after the import */
+        if (end && end.stop !== "lease" && R.owedNow !== undefined) want = R.owedNow;
         if (!end || end.stop !== "lease") await noteBackfill(R, P, was);
         R.msg += owedWriteNote(R.owedWrite);
         delete R.owedNow;
@@ -15202,7 +15245,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (R.ok && !R.dry && !pasted) $("#imp-in").value = "";
     show(R);
     /* a tab that lost its lease to another tab leaves refresh/lastImport to that tab */
-    if (R.stop !== "lease") await logImport(R);
+    if (R.stop !== "lease") {
+      const db = S.db;
+      const at = await logImport(R);
+      if (at && want !== undefined) owedRecheck(db, want, at, R);
+    }
     return R;
   }
   function busyNote(pasted) {
