@@ -11,6 +11,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
+| B103 | P2 | bug | Helper `post` refuses every reply to a photo-only message: the stored text "One image attached" never matches the reply bar's "Image" (#202) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -24,7 +25,23 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
-None open.
+
+### B103 · P2 · Helper `post` refuses every reply to a photo-only message (#202)
+- **Seen (a refresh run, Dec 2, plugin 1.86.0, page 10.9, helper 5.4, `helperPost:true`):** two queued replies to photo messages, both opened through More actions (`via:"menu"`), came back `wrong-reply-target` ("the "Replying to Ben" bar is missing or shows another message"), while the bar on screen read "Replying to Ben" with "Image" under it. Text replies in the same runs posted. Nothing was sent: the check refuses before typing. Until it's fixed, photo replies are posted by hand.
+- **Cause (confirmed in code and in the owner's data, read only):**
+  - The page queues `snip: trunc(m.b || (m.p ? "[photo]" : ""), 120)` (page.html, Reply here and the reaction row alike), so `[photo]` only when the stored text is empty.
+  - `post`'s `barOk` (helper.user.js) skips the text comparison only for `snip === '[photo]'`; otherwise it looks for the snip's first 20 characters within 300 characters after "Replying to <name>". outbox.md's manual call 1 (and the replies skill's copy) has the same `'[photo]'` exemption. `open-message.md` (Claude queueing a reply) and `database.md` describe the same rule.
+  - Since Dec 1 (between 12:44 and 2:25 PM Pacific), Messenger's label on a photo message carries a text, "At <time>, <name>: One image attached", and the reader stores the label's text as `b` (a photo with no caption used to store an empty `b`). In the owner's last 2,202 stored messages: 120 photos up to #19520 with an empty `b`, then 60 from #19530 on with `One image attached` (42), `N images attached` (N = 2 to 5, 12) or `One image attached, titled <title>` (GIFs, 6). The owner's outbox: the two failed rows have `snip:"One image attached"`; the five earlier photo replies, queued as `[photo]`, all posted.
+  - No sticker or video showed up in that window, so their stored text isn't known.
+- **What the bar shows:** "Image" for a single photo, from the run in #202 (seen twice). Nothing records the bar for several photos, a GIF, a sticker or a video. Nothing in `tests/` records Messenger's real bar: the mock shows "Photo" for a photo-only message, and no mock photo message has a label text.
+- **Reproduced (sim, scratch, not committed):** a mock mode `barimage` that shows "Image" in the bar for the photo-only #100, and a case posting to it with snips `One image attached`, `3 images attached`, `One image attached, titled Happy Dance GIF` and `[photo]`, plus a text snip that must still refuse. Helper 5.4: the three attachment snips FAIL with `wrong-reply-target`, `[photo]` and the refusal PASS. With `barOk` also skipping the comparison for a snip matching `^(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached\b`: all five PASS.
+- **Options:**
+  - **A: the page queues attachment text as `[photo]`.** Page only (and `open-message.md`, which says what Claude queues). Rows already queued stay broken until re-queued, and users' pages update only at their next refresh. Verified: page.html's two `snip:` lines (our code).
+  - **B (recommended): `post` treats a stored attachment text like `[photo]`.** `barOk` matches the stored forms (`One image attached`, `N images attached`, `…, titled … GIF`, and the same with photo, video, GIF, sticker, file or attachment), names the person as now, and skips the text comparison; outbox.md call 1 does the same, and `database.md`/`open-message.md` say that `snip` may hold Messenger's attachment text. Rows already queued post without re-queueing. Optional: for a photo snip, the check before Enter also requires the bar's text to be what it was at the first check, so a bar moved to another message by the same person while typing is still caught (today `[photo]` rows have no such guard). Verified: `barOk` and outbox.md call 1 (our code); the stored forms from the owner's data; "Image" in the bar from #202's run only.
+  - **C: check the target by `mid`, not the bar's text.** `post` has the `mid`, but the bar doesn't carry it: `barEl` finds the bar by its "Replying to" text, and the mock's bar holds no id; Messenger's real bar isn't recorded. What does pin the `mid` is the jump: it finds `[data-message-id="<mid>"]` and clicks Reply (or More actions › Reply) only inside that message's own wrapper. So C means trusting the jump and dropping the text comparison for every row, which also drops the check before Enter that catches a bar moved to another message while typing (`mock_retarget`). Verified: `jump()` and `barEl` in helper.user.js (our code).
+- **Version (B):** PATCH. Helper 5.4 → 5.5 (the four version strings); page 11.2 → 11.3, since it carries `HELPER_VERSION` (`npm run sync`); outbox.md's replies copy synced. A, by contrast: page 11.3, helper unchanged.
+- **Tests:** the sim case above, made permanent with the mock's `barimage` mode, plus a case per stored form; `composer.sim.js` checks outbox.md call 1 with an attachment snip. After the release, check on the owner's page that the next photo reply's row goes `sent`.
+- **Related, not in scope:** the same label text now shows wherever the page and `catchup.py` print a photo's text (for example "One image attached [photo]" in a transcript line). Having the reader store an empty `b` for a bare attachment label again would fix that going forward, but not the 60 messages already stored or rows already queued.
 
 ---
 
