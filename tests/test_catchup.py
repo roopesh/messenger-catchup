@@ -6549,6 +6549,28 @@ class TestRunHistory(unittest.TestCase):
         self.assertEqual(out["run"]["missed"], ["2026-11-23T18:57:00Z", "2026-11-23T19:54:00Z"])
         self.assertEqual([r["run"] for r in doc["runs"]], [prev, start])
 
+    def test_missed_starts_follow_the_last_scheduled_run_not_one_the_user_asked_for(self):
+        self.meta["schedule"]["mode"] = "recurring"
+        start = self.at(120)  # 12:00; the 11:00 start was missed; a run the user asked for at 10:40 doesn't move it
+        runs = [{"run": self.at(0), "sched": True}, {"run": self.at(40), "sched": False}]
+        self.at(130)
+        out, _ = self.end(["trail", "book", "cam"], start, runs={"runs": runs})
+        self.assertEqual(out["run"]["missed"], ["2026-11-23T19:00:00Z"])
+
+    def test_missed_starts_across_a_daylight_saving_change(self):
+        """hours 8 PM–4 AM, hourly, across the night clocks fall back (Sun Nov 1, 2026, 2 AM): starts an hour apart in
+        real time (1 AM twice), and the next evening's window starts at 8 PM local time, not an hour off"""
+        self.meta["schedule"] = {"mode": "recurring", "every": 60, "hours": {"from": "20:00", "to": "04:00"}}
+        import zoneinfo
+
+        la = zoneinfo.ZoneInfo("America/Los_Angeles")
+        got = catchup.missed_runs(self.meta, utc("2026-10-31T03:00:00"), utc("2026-11-02T06:00:00"))
+        got = [utc(x.rstrip("Z")).astimezone(la).strftime("%a %H:%M %Z") for x in got]
+        self.assertEqual(len(got), 18)
+        self.assertEqual(got[7], "Sat 20:00 PDT")
+        tail = ["Sun 01:00 PDT", "Sun 01:00 PST", "Sun 02:00 PST", "Sun 03:00 PST", "Sun 20:00 PST", "Sun 21:00 PST"]
+        self.assertEqual(got[-6:], tail)
+
     def test_the_cli_takes_runs_and_added(self):
         import subprocess
 

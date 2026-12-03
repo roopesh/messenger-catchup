@@ -16128,7 +16128,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       if (bs.length) next = windowFrom(w, Math.max(...bs) + Number(sc.every) * 60000, tz);
       out.overdue = Number.isFinite(next) && now - next > RUN_LATE * 60000 && inHours(w, now, tz) && !running;
     }
-    if (mode && Number.isFinite(next)) out.next = next;
+    /* a chain's wake-up outside the hours only arms the next one: the next refresh is at the window's start */
+    if (mode && Number.isFinite(next)) out.next = w ? windowFrom(w, next, tz) : next;
     /* the zone's name at that time (it can differ from now's across a daylight-saving change) */
     const at = ms => schedTime(ms, now, tz) + tzLabel(tz, ms);
     /* a wake-up outside the hours only arms the next one, so it isn't shown as a refresh */
@@ -16276,7 +16277,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     return { med, lo: s[0], hi: s[s.length - 1], k: c.length };
   }
   function schedNow(now) {
-    const L = lastRun();
+    /* a recurring task fires on its own times: count from the last scheduled run, not one the user asked for */
+    const L =
+      runsList()
+        .filter(r => r.sched)
+        .pop() || lastRun();
     const pm = S.page || S.meta;
     return scheduleView(pm, S.sched, S.refresh, now, (pm || {}).refreshPhrase || "refresh my catch-up", L ? L.t0 : NaN);
   }

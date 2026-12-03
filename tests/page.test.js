@@ -9864,6 +9864,30 @@ async function runsF52() {
     );
     await p.close();
   }
+  /* R13: a chain's wake-up outside the hours only arms the next one: the line names the window's start; a recurring
+     task's next run counts from the last scheduled run, not one the user asked for since */
+  p = await rOpen({ runs: [rRun(59, 14)], sched: { armId: 'a', nextAt: tAt(16 * 60 + 10), misses: 0 } });
+  line = await rLine(p);
+  ok(
+    line === 'Last run 9:01 AM · next about Nov 14, 7:00 AM · Runs in Settings ›',
+    'F52 R13: a chain armed for 2:10 AM (outside 7 AM–11 PM): "next about Nov 14, 7:00 AM" (' +
+      JSON.stringify(line) +
+      ')',
+  );
+  await p.close();
+  p = await rOpen({
+    meta: { schedule: Object.assign({}, HOURLY, { mode: 'recurring' }) },
+    sched: {},
+    runs: [rRun(59, 14), rRun(20, 9, { sched: false })],
+  });
+  line = await rLine(p);
+  ok(
+    line === 'Last run 9:40 AM · next about 10:01 AM · Runs in Settings ›',
+    'F52 R13: recurring, a run you asked for at 9:40: the next run still from the 9:01 scheduled one (' +
+      JSON.stringify(line) +
+      ')',
+  );
+  await p.close();
   /* R12: a one-chat page: Runs shows under For all chats too, the last run from refresh/status before any history */
   const one = mcSeed({ one: true });
   Object.assign(one['meta/chat'], { schedule: HOURLY, tz: 'America/Los_Angeles', pageVersion: PV });

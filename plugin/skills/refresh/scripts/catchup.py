@@ -538,17 +538,20 @@ def missed_runs(meta, prev, cur):
             out.append(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
             t += step
         else:
-            t = window_start(t)
+            t = window_start(t).astimezone(datetime.timezone.utc)
     return out
 
 
 def runs_doc(meta, runs, entry, t0):
     """F52: refresh/runs {runs, at} with ENTRY (this run) added: the earlier runs (RUNS, the document as read), this run
     replacing an entry with its own `run` (a write retried after a refusal), its `missed` worked out from the last
-    run before it, oldest first, only those that started in the last RUNS_KEEP_DAYS days, at most RUNS_MAX."""
+    scheduled run before it (any run when there's none), oldest first, only those that started in the last RUNS_KEEP_DAYS days, at most RUNS_MAX."""
     old = runs.get("runs") if isinstance(runs, dict) and isinstance(runs.get("runs"), list) else []
     old = [r for r in old if isinstance(r, dict) and _utc(r.get("run")) and r.get("run") != entry["run"]]
-    prev = max((_utc(r["run"]) for r in old if _utc(r["run"]) < t0), default=None)
+    # scheduled starts follow the last scheduled run, not one the user asked for in between (any run when none is)
+    before = [r for r in old if _utc(r["run"]) < t0]
+    prev = max((_utc(r["run"]) for r in before if r.get("sched")), default=None)
+    prev = prev or max((_utc(r["run"]) for r in before), default=None)
     miss = missed_runs(meta, prev, t0)
     if miss:
         entry["missed"] = miss
