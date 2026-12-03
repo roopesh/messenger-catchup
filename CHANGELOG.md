@@ -2,6 +2,19 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.86.1] - 2026-12-02
+**The owed-photos count is checked after an import** (B101 #199, the owner's pick: option B). PATCH (a page fix). Page 11.0; helper 5.4 (unchanged).
+
+### Fixed
+- **B101, seen (owner, Dec 2):** after an import that stored all 4 of its photos and wrote `photosOwed: null` last, `meta/chat.photosOwed` read `{n:4}` with the `at` of the import's first write, and `refresh/lastImport` had no `owedWrite`. The page's own writes were right; the import's first write had landed again (the runtime's writes are last-writer-wins and "a retried write can apply twice").
+- **The check (page):** `recheckMs` (10 s) after an import ends, if the tab is still open, it imported nothing since, the import lease is free and `refresh/lastImport` is still that import's, the page reads the chat's `meta/chat` (`meta/chat-KEY` for an added chat) once. When `photosOwed` differs from what the photo blocks owed at the import's end, it writes that count again and adds `{reverted: <the photosOwed it found>, repaired: true}` to that import's `owedWrite` (`failed` instead of `repaired` if the write fails), so the next time names the write that came back. Nothing is written when the count is right.
+
+### Changed
+- `references/database.md` (copies in setup and replies by `npm run sync`) and `references/photos.md` describe `owedWrite.reverted`; ARCHITECTURE, STATUS. Backlog: B101 done, its live check goes to L1. Also ships the backlog-only commits that waited on a branch: F52's options moved into Settings (#189), and the intake of B101 (#199), B102 (#200) and F53 (#201).
+
+### Tests
+- Page, new section `owedRecheck`: the stand-in store can land a write again on cue (`__rt.replay`, when the import's last record is saved, with no timer) and logs document reads (`__rt.docGets`). The owner's shape (a chat at #9, then #0-#520 with 4 photos in a new block) reproduces their record ({n:4}, that write's `at`, no `owedWrite`); with Playwright's clock run 10 s on, the page writes `null` again and `lastImport.owedWrite` is `{reverted: {n:4, fromI:504, toI:520, at}, repaired: true}`. With no write come back, the check reads `meta/chat` once and writes nothing. An added chat's check repairs `meta/chat-cam` and records it in `refresh/lastImport-cam`. The check is off in every other page test (the stand-in sets `recheckMs` far out unless a test sets it), so no test's own `photosOwed` changes can race it.
+
 ## [1.86.0] - 2026-12-02
 **Your Chromes: name each Chrome, and choose the one runs use** (B100 #193, the owner's pick: option B; B81 #137, the owner's pick: option A). MINOR (page features, skill procedure). Page 10.9; helper 5.4 (unchanged).
 
