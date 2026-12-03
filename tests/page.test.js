@@ -8931,7 +8931,8 @@ async function notices() {
   /* U27 (B54): a scheduled run wrote lastRefresh as an ISO time and versions.refresh as the display string. The page
      reads either form, compares them as times in meta/chat.tz (the same 45 minutes) and shows the ISO one formatted. */
   const B54 = '2026-11-23T17:04:30Z';
-  const lastShown = p => p.evaluate(() => document.getElementById('refresh-st').textContent);
+  /* F52: with no run recorded, the chat's run line falls back to meta/chat.lastRefresh */
+  const lastShown = p => p.evaluate(() => (document.getElementById('runline') || {}).textContent || '');
   p = await open(withMeta(metaWith({ lastRefresh: B54, versions: vers({ refresh: 'Mon Nov 23, 9:00 AM' }) })));
   n = await noticeTexts(p);
   let st = await lastShown(p);
@@ -8942,7 +8943,7 @@ async function notices() {
       ')',
   );
   ok(
-    /Last refreshed Mon Nov 23, 9:04 AM\./.test(st) && !/2026-11-23T/.test(st),
+    /^Last run Mon Nov 23, 9:04 AM · /.test(st) && !/2026-11-23T/.test(st),
     'U27: an ISO lastRefresh shows as "Mon Nov 23, 9:04 AM" in the chat\'s zone (' + JSON.stringify(st) + ')',
   );
   await p.close();
@@ -8954,7 +8955,7 @@ async function notices() {
   n = await noticeTexts(p);
   st = await lastShown(p);
   ok(
-    n && n.length === 0 && /Last refreshed Mon Nov 23, 12:04 PM\./.test(st),
+    n && n.length === 0 && /^Last run Mon Nov 23, 12:04 PM · /.test(st),
     'U27: in meta/chat.tz America/New_York the same time is 12:04 PM, and matches (' + JSON.stringify([n, st]) + ')',
   );
   await p.close();
@@ -9474,6 +9475,405 @@ async function chromes() {
   await p.context().close();
 }
 
+/* ---------- F52 (#189): runs ----------
+   refresh/runs (the run history each run writes at its end), shown as one short line at the top of the chat and in
+   Settings › For all chats › Runs (the last and next run, how long runs usually take, a 3-day chart per run and a
+   14-day chart by day, recent runs and the odd ones). The clock is fixed at Fri Nov 13 2026, 10:00 AM in Los Angeles
+   (F14's T0); the runs are made here from it, so every case is the same on every run. */
+const R_T0 = Date.parse('2026-11-13T18:00:00Z');
+const rIso = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+/* a run starting `ago` minutes before R_T0, `mins` long */
+const rRun = (ago, mins, o) =>
+  Object.assign(
+    {
+      run: rIso(R_T0 - ago * 60000),
+      end: rIso(R_T0 - (ago - mins) * 60000),
+      n: 3,
+      of: 3,
+      added: 4,
+      why: 'done',
+      sched: true,
+    },
+    o,
+  );
+/* 14 days of hourly runs, 7 AM–10 PM (today's up to 9 AM), 12 to 16 minutes, with one that hit the limit two days ago,
+   one that stopped yesterday and two missed starts recorded by the run after them */
+function rMany() {
+  const out = [];
+  let k = 0;
+  for (let d = 13; d >= 0; d--)
+    for (let h = 7; h <= (d ? 22 : 9); h++) {
+      const ago = d * 1440 + (10 - h) * 60 - 1; /* hh:01 */
+      out.push(rRun(ago, 12 + (k++ % 5), { added: (d + h) % 6 }));
+    }
+  const at = (d, h) => out.find(r => r.run === rIso(R_T0 - (d * 1440 + (10 - h) * 60 - 1) * 60000));
+  /* today's three: 7:01 for 13 minutes, 8:01 for 15, 9:01 for 14 with 4 new messages */
+  [
+    [7, 13],
+    [8, 15],
+    [9, 14],
+  ].forEach(([h, m]) => Object.assign(at(0, h), { end: rIso(Date.parse(at(0, h).run) + m * 60000), added: 4 }));
+  Object.assign(at(2, 21), { end: rIso(Date.parse(at(2, 21).run) + 31 * 60000), n: 2, why: 'limit', left: ['book'] });
+  Object.assign(at(1, 7), {
+    end: rIso(Date.parse(at(1, 7).run) + 6 * 60000),
+    n: 1,
+    why: 'error',
+    left: ['cam', 'book'],
+  });
+  /* yesterday's 3 and 4 PM runs never started: the 5 PM run records them, and they're left out of the list */
+  const gone = [at(1, 15), at(1, 16)];
+  at(1, 17).missed = gone.map(r => r.run);
+  return out.filter(r => !gone.includes(r));
+}
+function rSeed(o = {}) {
+  const s = mcSeed();
+  Object.assign(
+    s['meta/chat'],
+    { schedule: HOURLY, runMinutes: 30, tz: 'America/Los_Angeles', pageVersion: PV },
+    o.meta,
+  );
+  s['refresh/schedule'] = o.sched === undefined ? { armId: 'a', nextAt: tAt(5), misses: 0 } : o.sched;
+  if (o.runs) s['refresh/runs'] = { runs: o.runs, at: rIso(R_T0) };
+  ['status', 'skipped'].forEach(k => {
+    if (o[k]) s['refresh/' + k] = o[k];
+  });
+  return s;
+}
+const rOpen = (o, ctx) => open(rSeed(o), PAGE, Object.assign({ clockAt: R_T0 }, ctx));
+const rLine = p => p.evaluate(() => (document.getElementById('runline') || {}).textContent || null);
+/* Settings › For all chats, then the Runs section's rows as text */
+async function rSettings(p) {
+  await p.evaluate(() => openSettings('all'));
+  await until(p, () => !!document.getElementById('set-runs'));
+  return p.evaluate(() => {
+    const t = id => (document.getElementById(id) || {}).textContent || null;
+    return {
+      now: t('set-runs-now'),
+      late: t('set-runs-late'),
+      last: t('set-runs-last'),
+      next: t('set-runs-next'),
+      usual: t('set-runs-usual'),
+      empty: t('rh-empty'),
+      sum: t('rh-sum'),
+      row: (document.querySelector('#set-row-all > .sub') || {}).textContent || null,
+      bars: document.querySelectorAll('#rh-chart svg g[data-k]').length,
+      chart: (document.querySelector('#rh-chart') || {}).dataset
+        ? document.querySelector('#rh-chart').dataset.chart
+        : null,
+      recent: [...document.querySelectorAll('#rh-recent tbody tr')].map(r => r.textContent),
+      odd: [...document.querySelectorAll('#rh-odd tbody tr')].map(r => r.textContent),
+    };
+  });
+}
+async function runsF52() {
+  const NEXT = ' · next about 10:05 AM · Runs in Settings ›';
+  /* R1: no run recorded yet: the line falls back to meta/chat.lastRefresh; Runs says so, with an empty history */
+  let p = await rOpen({});
+  let line = await rLine(p);
+  let st = await rSettings(p);
+  ok(
+    line === 'Last run Fri 9:10 AM' + NEXT &&
+      /Fri 9:10 AM \(the last refresh/.test(st.last) &&
+      st.next === 'ScheduleHourly, 7 AM–11 PM. Next refresh about 10:05 AM.' &&
+      /Shows after 3 runs that reach every chat \(0 runs so far\)/.test(st.usual) &&
+      /No runs recorded yet/.test(st.empty) &&
+      st.bars === 0 &&
+      !p.errors.length,
+    'F52 R1: no run history: the line from lastRefresh, the schedule, an empty history (' +
+      JSON.stringify([line, st, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* R2: one run */
+  p = await rOpen({ runs: [rRun(59, 14)] });
+  line = await rLine(p);
+  st = await rSettings(p);
+  ok(
+    line === 'Last run 9:01 AM' + NEXT &&
+      st.last === 'Last run9:01–9:15 AM · 14 min · 3 chats · 4 new messages' &&
+      /\(1 run so far\)/.test(st.usual) &&
+      st.bars === 1 &&
+      st.chart === 'runs3' &&
+      /^Replies: .* · last run 9:01 AM$/.test(st.row) &&
+      st.recent.length === 1 &&
+      st.recent[0] === '9:01–9:15 AM14 min3/34' &&
+      JSON.stringify(st.odd) === JSON.stringify(['None']) &&
+      !p.errors.length,
+    'F52 R2: one run: the line, Last run, one bar, the For all chats row, Recent runs (' +
+      JSON.stringify([line, st, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* R3: three runs: how long runs usually take */
+  p = await rOpen({ runs: [rRun(179, 13), rRun(119, 15), rRun(59, 14)] });
+  st = await rSettings(p);
+  ok(
+    st.usual === 'UsuallyAbout 14 min (13–15 over the last 3 runs)' &&
+      st.bars === 3 &&
+      /^Last 14 days: 3 runs, typically 14 min \(13–15\)\. 0 runs hit your 30-minute limit, 0 stopped early, 0 missed\.$/.test(
+        st.sum,
+      ) &&
+      !p.errors.length,
+    'F52 R3: three runs: "About 14 min (13–15 over the last 3 runs)", three bars (' +
+      JSON.stringify([st, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* R4: 14 days of runs: the 3-day chart has a bar per run and a ring per missed start; the 14-day chart a column per
+     day; the tables list the newest runs and the odd ones; a bar's tooltip says what it was */
+  const many = rMany();
+  p = await rOpen({ runs: many });
+  st = await rSettings(p);
+  const in3 = many.filter(r => Date.parse(r.run) >= Date.parse('2026-11-11T08:00:00Z')).length + 2;
+  ok(
+    st.bars === in3 &&
+      st.sum ===
+        'Last 14 days: ' +
+          many.length +
+          ' runs, typically 14 min (12–16). 1 run hit your 30-minute limit, 1 stopped early, 2 missed.' &&
+      st.recent.length === 6 &&
+      st.recent[0] === '9:01–9:15 AM14 min3/34' &&
+      JSON.stringify(st.odd) ===
+        JSON.stringify([
+          'Thu, Nov 12, 4:01 PMMissed: no run started',
+          'Thu, Nov 12, 3:01 PMMissed: no run started',
+          'Thu, Nov 12, 7:01 AMStopped early: Camera Club and Book Club not reached',
+          'Wed, Nov 11, 9:01 PMHit your 30-minute limit: Book Club not reached',
+        ]) &&
+      !p.errors.length,
+    'F52 R4: 14 days: a bar or ring per run and missed start over 3 days, the summary, Recent runs and the odd ones (' +
+      JSON.stringify([in3, st, p.errors]) +
+      ')',
+  );
+  const marks = await p.evaluate(() => ({
+    warn: [...document.querySelectorAll('#rh-chart g[data-k] path')].filter(
+      x => x.getAttribute('fill') === 'var(--runwarn)',
+    ).length,
+    rings: document.querySelectorAll('#rh-chart g[data-k] circle').length,
+    ref: !!document.querySelector('#rh-chart line.rhref'),
+    refLabel: [...document.querySelectorAll('#rh-chart text')].some(t => t.textContent === 'your 30-min limit'),
+  }));
+  /* the limit run (31 min, past the line) and the stopped one: a bar and a ▲ each */
+  ok(
+    marks.warn === 4 && marks.rings === 2 && marks.ref && marks.refLabel,
+    'F52 R4: the limit line and its label, two marked runs (bar and ▲), two rings for missed starts (' +
+      JSON.stringify(marks) +
+      ')',
+  );
+  const box = await p.evaluate(() => {
+    const g = [...document.querySelectorAll('#rh-chart g[data-k]')].pop();
+    document.getElementById('rh-chart').scrollIntoView({ block: 'center' });
+    const r = g.querySelector('.hit').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await p.mouse.move(box.x, box.y);
+  const tip = await until(p, () => {
+    const t = document.querySelector('#rh-chart .st-tip');
+    return t && !t.hidden && t.textContent;
+  });
+  ok(
+    tip === 'Fri, Nov 13, 9:01–9:15 AM14 min · 3 chats · 4 new',
+    'F52 R4: hovering the last bar shows its day, times, length, chats and new messages (' + JSON.stringify(tip) + ')',
+  );
+  await p.click('#rh-days');
+  await until(
+    p,
+    () => document.querySelector('#rh-chart') && document.querySelector('#rh-chart').dataset.chart === 'runs14',
+  );
+  const days = await p.evaluate(() => ({
+    cols: document.querySelectorAll('#rh-chart g[data-k]').length,
+    dots: [...document.querySelectorAll('#rh-chart g[data-k] circle')].filter(
+      c => c.getAttribute('fill') === 'var(--c1)',
+    ).length,
+    tri: [...document.querySelectorAll('#rh-chart g[data-k] path')].filter(
+      x => x.getAttribute('fill') === 'var(--runwarn)',
+    ).length,
+    pressed: document.getElementById('rh-days').getAttribute('aria-pressed'),
+    focus: document.activeElement && document.activeElement.id,
+  }));
+  ok(
+    days.cols === 14 &&
+      days.dots === 14 &&
+      days.tri === 2 &&
+      days.pressed === 'true' &&
+      days.focus === 'rh-days' &&
+      !p.errors.length,
+    'F52 R4: 14 days, by day: a column and a typical dot per day, ▲ on the two days with a marked run (' +
+      JSON.stringify([days, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* R5: the last run hit the limit / stopped early */
+  p = await rOpen({ runs: [rRun(119, 14), rRun(59, 31, { n: 2, why: 'limit', left: ['book'] })] });
+  line = await rLine(p);
+  st = await rSettings(p);
+  ok(
+    line === 'Last run 9:01 AM, Book Club not reached (your 30-minute limit)' + NEXT &&
+      /Book Club wasn't reached: the run hit your 30-minute limit, so the next run starts with it\./.test(st.last) &&
+      /9:01–9:32 AM · 31 min · 2 of 3 chats/.test(st.last),
+    'F52 R5: a run that hit the limit: the line names who was left and the limit from meta/chat.runMinutes (' +
+      JSON.stringify([line, st.last]) +
+      ')',
+  );
+  await p.close();
+  p = await rOpen({ runs: [rRun(59, 5, { n: 1, why: 'error', left: ['cam', 'book'] })] });
+  line = await rLine(p);
+  ok(
+    line === 'Last run 9:01 AM stopped early, Camera Club and Book Club not reached' + NEXT,
+    'F52 R5: a run that stopped early (' + JSON.stringify(line) + ')',
+  );
+  await p.close();
+  /* R6: a run going now: the line, the For all chats row, Now, and a dashed bar */
+  p = await rOpen({
+    runs: [rRun(119, 14), rRun(59, 14)],
+    status: { state: 'running', startedAt: tAt(-3), run: tAt(-7), by: 'refresh cam', step: 'scan', i: 2, of: 3 },
+  });
+  line = await rLine(p);
+  st = await rSettings(p);
+  const live = await p.evaluate(() => !!document.querySelector('#rh-chart g[data-k] rect[stroke-dasharray]'));
+  ok(
+    line === 'Running now: Camera Club, chat 2 of 3 · last run 9:01 AM · Runs in Settings ›' &&
+      st.now === 'NowRunning: Camera Club (chat 2 of 3), started 9:53 AM, 7 min so far.' &&
+      /running now$/.test(st.row) &&
+      !/last run/.test(st.row) &&
+      live &&
+      st.recent[0] === '9:53 AM–now7 min1/3…' &&
+      !p.errors.length,
+    "F52 R6: running: the line, the row's chip, Now, the live bar and row (" +
+      JSON.stringify([line, st, live, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* R7: a recurring task whose next run is over 30 minutes late: overdue; a chain that late: the stopped warning */
+  p = await rOpen({
+    meta: { schedule: Object.assign({}, HOURLY, { mode: 'recurring' }) },
+    sched: {},
+    runs: [rRun(119, 14)],
+  });
+  line = await rLine(p);
+  const late = await p.evaluate(() => document.getElementById('runline').classList.contains('late'));
+  st = await rSettings(p);
+  ok(
+    line === "Overdue: the 9:01 AM run hasn't started · last run 8:01 AM · Runs in Settings ›" &&
+      late &&
+      /run overdue$/.test(st.row) &&
+      /^Overdue: the run due about 9:01 AM hasn't started/.test(st.late) &&
+      !p.errors.length,
+    'F52 R7: a recurring task 59 minutes late: overdue in the line, the row and Runs (' +
+      JSON.stringify([line, st, p.errors]) +
+      ')',
+  );
+  await p.close();
+  p = await rOpen({ runs: [rRun(119, 14)], sched: { armId: 'a', nextAt: tAt(-45), lastRunAt: tAt(-119) } });
+  line = await rLine(p);
+  const warns = await p.evaluate(() => [...document.querySelectorAll('#sched .warn')].map(x => x.textContent));
+  st = await rSettings(p);
+  ok(
+    line === 'Last run 8:01 AM · Runs in Settings ›' &&
+      warns.length === 1 &&
+      warns[0].startsWith('Scheduled refreshes have stopped (the next run was due 9:15 AM).') &&
+      /run overdue$/.test(st.row) &&
+      st.late === warns[0],
+    'F52 R7: a stopped chain: no "next" in the line, the stopped warning stays, the row says overdue (' +
+      JSON.stringify([line, warns, st]) +
+      ')',
+  );
+  await p.close();
+  /* R8: before refresh/runs exists, the last run comes from refresh/skipped (a run's start, end and the chats left) */
+  p = await rOpen({ skipped: { keys: ['book'], why: 'time', at: tAt(-29), run: tAt(-59), last: {} } });
+  line = await rLine(p);
+  const card = await p.evaluate(() =>
+    [...document.querySelectorAll('.chatline')]
+      .map(x => x.textContent)
+      .find(t => /Not refreshed in the last run/.test(t)),
+  );
+  ok(
+    line === 'Last run 9:01 AM, Book Club not reached (your 30-minute limit)' + NEXT &&
+      /it reached the 30-minute limit/.test(card || '') &&
+      !p.errors.length,
+    "F52 R8: from refresh/skipped, and a chat's line names the limit from meta/chat.runMinutes (" +
+      JSON.stringify([line, card, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* R9: the line's link opens Settings at Runs; no "Last refreshed" anywhere; B66: the filter note only on a chat */
+  p = await rOpen({ runs: [rRun(59, 14)] });
+  const allNote = await mcText(p, '#refresh-st');
+  await p.click('#runs-link');
+  const opened = await until(p, () => {
+    const a = document.activeElement;
+    return !document.getElementById('settings').hidden && a && a.id === 'set-runs-h' && S.setScreen === 'all';
+  });
+  const noLast = await p.evaluate(() => !/Last refreshed/.test(document.body.textContent));
+  await p.evaluate(() => closeSettings());
+  await p.evaluate(() => openChat('cam'));
+  await until(p, () => !document.body.classList.contains('allchats'));
+  const chatNote = await mcText(p, '#refresh-st');
+  const noLast2 = await p.evaluate(() => !/Last refreshed/.test(document.body.textContent));
+  ok(
+    opened && noLast && noLast2,
+    'F52 R9: "Runs in Settings ›" opens Settings › For all chats at Runs; no "Last refreshed" on All chats, a chat or Settings',
+  );
+  ok(
+    !/The choice above/.test(allNote) && /The choice above only filters/.test(chatNote),
+    "F52 R9 (B66): All chats' refresh note leaves out the hidden Show messages box; a chat's keeps it (" +
+      JSON.stringify([allNote, chatNote]) +
+      ')',
+  );
+  /* R10: a run that ends updates the line and Runs without a reload */
+  await p.evaluate(() => openSettings('all'));
+  await p.evaluate(rs => __rt.write('refresh/runs', { runs: rs }), [rRun(59, 14), rRun(10, 9, { added: 2 })]);
+  const upd = await until(p, () => {
+    const l = document.getElementById('runline');
+    const r = document.getElementById('set-runs-last');
+    return l && /^Last run 9:50 AM/.test(l.textContent) && r && /9:50–9:59 AM · 9 min/.test(r.textContent);
+  });
+  ok(!!upd && !p.errors.length, 'F52 R10: a new run in refresh/runs updates the line and Runs without a reload');
+  await p.close();
+  /* R11: a phone, 390 px: the line, Settings › Runs with its chart and tables fit with no sideways scroll; dark too */
+  for (const scheme of ['light', 'dark']) {
+    p = await rOpen({ runs: rMany() }, { viewport: { width: 390, height: 800 }, colorScheme: scheme });
+    await rSettings(p);
+    await p.evaluate(() => document.getElementById('set-runs-h').scrollIntoView());
+    const fit = await p.evaluate(() => {
+      const sec = document.getElementById('set-runs');
+      const els = [...sec.querySelectorAll('*'), document.getElementById('runline')];
+      return {
+        sw: document.documentElement.scrollWidth,
+        ssw: document.getElementById('settings').scrollWidth,
+        iw: innerWidth,
+        right: Math.max(...els.map(x => x.getBoundingClientRect().right)),
+        svg: document.querySelector('#rh-chart svg').getBoundingClientRect().width,
+        fill: getComputedStyle(document.querySelector('#rh-chart g[data-k] path')).fill,
+      };
+    });
+    ok(
+      fit.sw <= fit.iw && fit.ssw <= fit.iw && fit.right <= fit.iw && fit.svg > 250 && !p.errors.length,
+      'F52 R11: 390 px, ' +
+        scheme +
+        ': the run line and Runs fit, no sideways scroll (' +
+        JSON.stringify([fit, p.errors]) +
+        ')',
+    );
+    await p.close();
+  }
+  /* R12: a one-chat page: Runs shows under For all chats too, the last run from refresh/status before any history */
+  const one = mcSeed({ one: true });
+  Object.assign(one['meta/chat'], { schedule: HOURLY, tz: 'America/Los_Angeles', pageVersion: PV });
+  one['refresh/schedule'] = { armId: 'a', nextAt: tAt(5) };
+  one['refresh/status'] = { state: 'done', startedAt: tAt(-59), finishedAt: tAt(-55), added: 3, step: 'scan' };
+  p = await open(one, PAGE, { clockAt: R_T0 });
+  line = await rLine(p);
+  st = await rSettings(p);
+  ok(
+    line === 'Last run 9:01 AM' + NEXT &&
+      st.last === 'Last run9:01–9:05 AM · 4 min · 1 chat · 3 new messages' &&
+      !p.errors.length,
+    'F52 R12: one chat: the line and Last run from refresh/status (' + JSON.stringify([line, st.last, p.errors]) + ')',
+  );
+  await p.close();
+}
+
 /* ---------- F14: the schedule on the page ----------
    meta/chat.schedule and refresh/schedule (the refresh skill's references/scheduling.md), shown under the status line.
    The clock is fixed at Fri Nov 13 2026, 10:00 AM in Los Angeles (the browser's and the chat's zone). */
@@ -9485,14 +9885,17 @@ const schedSeed = (schedule, live, extra) =>
     metaWith(schedule === undefined ? {} : { schedule }),
     Object.assign(live === undefined ? {} : { 'refresh/schedule': live }, extra),
   );
-/* {line, warns} as shown ({line:'', warns:[]} when the area is hidden); null when the page has no schedule area */
+/* {line, warns}: the schedule's line (F52: Settings › For all chats › Runs › Schedule shows it, and the chat its own
+   run line; F52's own tests check both on screen) and the warnings as shown under the chat's run line; null when the
+   page has no schedule area */
 const schedShown = p =>
   p.evaluate(() => {
     const b = document.getElementById('sched');
-    if (!b) return null;
-    if (b.hidden) return { line: '', warns: [] };
-    const line = b.querySelector('.line');
-    return { line: line ? line.textContent : '', warns: [...b.querySelectorAll('.warn')].map(x => x.textContent) };
+    if (!b || typeof schedNow !== 'function') return null;
+    return {
+      line: schedNow(Date.now()).line,
+      warns: b.hidden ? [] : [...b.querySelectorAll('.warn')].map(x => x.textContent),
+    };
   });
 const sopen = (seed, ctxOpts) => open(seed, PAGE, Object.assign({ clockAt: T0 }, ctxOpts));
 const STOP_TAIL = ' Ask Claude in chat to “refresh my catch-up”, and it offers to restart them.';
@@ -9597,7 +10000,7 @@ async function schedule() {
               scheduleView(undefined, { problem: 'x' }, null, Date.now(), 'r'),
               scheduleView({ tz: 'America/Los_Angeles', schedule: sc }, undefined, null, Date.now(), 'r'),
               scheduleView({ tz: 'America/Los_Angeles', schedule: sc }, null, null, Date.now(), 'r').warns.length,
-            ],
+            ].map(x => (typeof x === 'object' ? { line: x.line, warns: x.warns } : x)),
       [HOURLY, T0],
     );
     const empty = JSON.stringify({ line: '', warns: [] });
@@ -17028,6 +17431,9 @@ async function multiChat() {
       window: await mcText(p, '#window'),
       msgs: await msgsText(p),
     };
+    /* F52 dropped the window's "Last refreshed …" (the run line says when the last run was): a release before it
+       still has it */
+    was.window = was.window.replace(/ Last refreshed [^.]*(\.\d+)?[^.]*\.$/, '');
     const diff = Object.keys(was).filter(k => was[k] !== oneText[k]);
     ok(
       !diff.length,
@@ -17986,8 +18392,8 @@ async function multiChat2() {
   ok(
     trail54.length === 2 &&
       cam54.length === 2 &&
-      trail54.every(t => t.includes('Last refreshed Mon Nov 23, 9:04 AM.')) &&
-      cam54.every(t => t.includes('Last refreshed Mon Nov 23, 8:34 AM.')) &&
+      trail54.every(t => t.includes('Refreshed Mon Nov 23, 9:04 AM.')) &&
+      cam54.every(t => t.includes('Refreshed Mon Nov 23, 8:34 AM.')) &&
       !both.some(t => /2026-11-23T/.test(t)),
     'B54: an ISO lastRefresh shows as "Mon Nov 23, 9:04 AM" on the All chats card and the Settings row (' +
       JSON.stringify(both.map(t => t.slice(0, 160))) +
@@ -23755,6 +24161,7 @@ const SECTIONS = {
   notices,
   chromes,
   schedule,
+  runsF52,
   claims,
   deeper,
   deeperBudget,

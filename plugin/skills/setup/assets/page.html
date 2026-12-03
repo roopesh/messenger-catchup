@@ -8,7 +8,8 @@
   /* Layout: one reading column with a tab bar (Summary / Ask / Messages / By day / Views / Stats). Data lives in the artifact db; Claude seeds and refreshes it. Palette: warm olive neutrals with a bright-blue accent. */
   /* Stats charts (F31): --c1 to --c4 mark people in a stacked bar, in this order (--c1 is the accent, and the only colour
      of a one-series chart); each mode's four were checked as a set for colour-blind separation on its surface. --c0 is
-     "everyone else". */
+     "everyone else". F52's run chart: --c1 for a run, --runwarn for one that hit the limit or stopped (with a ▲ too);
+     the pair was checked the same way in each mode (the warn text colour --warn is too light for a mark on dark). */
   :root {
     --bg: #f5f4ef;
     --surface: #fbfaf6;
@@ -27,6 +28,7 @@
     --c2: #eb6834;
     --c3: #1baf7a;
     --c4: #eda100;
+    --runwarn: #a4561b;
     --display: "Barlow Condensed", "Arial Narrow", sans-serif;
     --body: "Source Sans 3", system-ui, -apple-system, "Segoe UI", sans-serif;
     --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
@@ -50,6 +52,7 @@
       --c2: #d95926;
       --c3: #199e70;
       --c4: #c98500;
+      --runwarn: #c7793f;
       color-scheme: dark;
     }
   }
@@ -71,6 +74,7 @@
     --c2: #d95926;
     --c3: #199e70;
     --c4: #c98500;
+    --runwarn: #c7793f;
     color-scheme: dark;
   }
   body {
@@ -2877,6 +2881,170 @@
   .chromes p.note {
     margin: 0;
   }
+  /* F52 (#189): the chat's run line, and Settings › For all chats › Runs with its run history */
+  .sched .runline .link {
+    font-size: inherit;
+  }
+  .sched .runline.late {
+    color: var(--warn);
+  }
+  .runs,
+  .runhist {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .runs > h4:focus {
+    outline: none;
+  }
+  .runs > h4:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .runrow {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .runrow > .k {
+    font-weight: 600;
+  }
+  .runrow > .v {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .runrow .sm,
+  .runhist .sum,
+  .runhist .rh-key {
+    color: var(--muted);
+    font-size: 0.88rem;
+  }
+  @media (min-width: 560px) {
+    .runrow {
+      grid-template-columns: 9.5rem minmax(0, 1fr);
+      column-gap: 12px;
+    }
+  }
+  .runs .warnbox {
+    margin: 4px 0 0;
+    padding: 8px 12px;
+    border-radius: 6px;
+    background: var(--warn-soft);
+    color: var(--fg);
+    font-size: 0.9rem;
+  }
+  .runhist {
+    margin-top: 6px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--bg);
+  }
+  .rh-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+  }
+  .rh-head h5 {
+    margin: 0;
+    font-size: 0.95rem;
+  }
+  .rh-seg {
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  .rh-seg button {
+    padding: 4px 10px;
+    border: 0;
+    background: var(--surface);
+    color: var(--fg);
+    font: 0.82rem var(--body);
+    cursor: pointer;
+  }
+  .rh-seg button + button {
+    border-left: 1px solid var(--line);
+  }
+  .rh-seg button[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .runhist p {
+    margin: 0;
+  }
+  .rh-key {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+  }
+  .rh-key i {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    margin-right: 5px;
+    border-radius: 2px;
+    vertical-align: -1px;
+  }
+  .rh-key i.o {
+    border: 1.5px solid var(--muted);
+    border-radius: 50%;
+    width: 8px;
+    height: 8px;
+  }
+  .rh-key i.live {
+    border: 1px dashed var(--c1);
+    background: var(--accent-soft);
+  }
+  .st-chart .rhref-t {
+    paint-order: stroke;
+    stroke: var(--surface);
+    stroke-width: 3px;
+  }
+  .st-chart .rhref {
+    stroke: var(--runwarn);
+    stroke-width: 1;
+    stroke-dasharray: 4 3;
+  }
+  .runhist h6 {
+    margin: 4px 0 0;
+    font-size: 0.85rem;
+  }
+  table.rh-runs {
+    width: 100%;
+    min-width: 0;
+    border-collapse: collapse;
+    font-size: 0.86rem;
+  }
+  table.rh-runs th,
+  table.rh-runs td {
+    padding: 3px 6px 3px 0;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+  }
+  table.rh-runs th {
+    color: var(--muted);
+    font-weight: 600;
+  }
+  table.rh-runs .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  table.rh-runs tr.has-note td {
+    border-bottom: 0;
+  }
+  table.rh-runs tr.note td {
+    padding-top: 0;
+    color: var(--warn);
+  }
+  table.rh-runs tr.live td {
+    color: var(--accent);
+  }
   /* F47: a chat's four switches for All chats */
   .allparts {
     display: grid;
@@ -3525,7 +3693,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "11.1";
+  const PAGE_VERSION = "11.2";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -4461,11 +4629,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const mt = S.meta || {};
       const n = Object.keys(S.gposts || {}).length;
       $("#window").textContent = n
-        ? plural(n, "post") +
-          " stored. Last refreshed " +
-          (refreshShown(mt.lastRefresh, mt.tz) || "—") +
-          "." +
-          (mt.caughtUpAt ? " Marked caught up " + fmtTs(mt.caughtUpAt) + "." : "")
+        ? plural(n, "post") + " stored." + (mt.caughtUpAt ? " Marked caught up " + fmtTs(mt.caughtUpAt) + "." : "")
         : CUR.state === "pending"
           ? "No posts stored yet. " + firstRefreshText(CUR, !!CUR.reason)
           : "No posts stored yet.";
@@ -4502,7 +4666,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         el("b", null, fmtTs(mt.markerFrom)),
         mt.markerTo ? " to " : " through ",
         el("b", null, mt.markerTo ? fmtTs(mt.markerTo) : last ? last.t + " (newest)" : "—"),
-        ". Last refreshed " + (refreshShown(mt.lastRefresh, mt.tz) || "—") + ".",
+        ".",
       );
     else
       w.append(
@@ -4519,7 +4683,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         ),
         " through ",
         el("b", null, end ? end.t : "—"),
-        ". Last refreshed " + (refreshShown(mt.lastRefresh, mt.tz) || "—") + ".",
+        ".",
       );
     const strip = $("#strip");
     strip.textContent = "";
@@ -15589,14 +15753,16 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       );
       return;
     }
+    /* F52: when it last ran is the run line's (#sched); B66: the Show messages box the note mentions is hidden on All
+       chats */
     setRS(
-      (S.meta && S.meta.lastRefresh ? "Last refreshed " + refreshShown(S.meta.lastRefresh, S.meta.tz) + ". " : "") +
-        (rr && rr.state === "done" && rr.due === 0 ? "Last scheduled run: no chat was due. " : "") +
+      (rr && rr.state === "done" && rr.due === 0 ? "Last scheduled run: no chat was due. " : "") +
         (isGroup(CUR)
           ? "To read new posts and comments, ask Claude in chat to “" + RP() + "”."
           : "To pull new messages, ask Claude in chat to “" +
             RP() +
-            "”. The choice above only filters what's shown; it doesn't fetch anything."),
+            "”." +
+            (S.view === "all" ? "" : " The choice above only filters what's shown; it doesn't fetch anything.")),
     );
   }
   setInterval(() => {
@@ -15605,6 +15771,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     renderSchedule();
     renderDays();
     refreshChatLines();
+    runsInPlace();
   }, 60000);
 
   /* ---------- update notices (F5) ----------
@@ -15851,6 +16018,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
      missing Chrome. Anything missing, older or odd shows nothing. Times are in the schedule's time zone. */
   const SCHED_MODES = ["chain", "recurring", "manual"];
   const STOPPED = "Scheduled refreshes have stopped"; /* a stopped chain's warning; schedOn reads it */
+  const RUN_LATE = 30; /* F52: minutes past its time before a run counts as overdue (as "stopped" waits for a chain) */
   /* "HH:MM" → minutes since midnight ("24:00" is the end of the day), or null */
   function hhmm(s) {
     const m = /^(\d{1,2}):(\d{2})$/.exec(typeof s === "string" ? s.trim() : "");
@@ -15924,11 +16092,20 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (day(d) === day(new Date(now))) return d.toLocaleTimeString("en-US", o);
     return d.toLocaleString("en-US", Object.assign({ month: "short", day: "numeric" }, o));
   }
-  /* Pure: meta/chat, refresh/schedule, refresh/status, the time and the refresh phrase in; {line, warns} out.
-     sched is undefined until its snapshot arrives (nothing about the live state yet) and null when the document doesn't
-     exist (a chain then has nothing armed). Nothing at all until meta/chat has loaded. */
-  function scheduleView(meta, sched, status, now, rp) {
-    const out = { line: "", warns: [] };
+  /* T, or the start of the hours after it when T falls outside them */
+  function windowFrom(w, t, tz) {
+    if (w.all || inHours(w, t, tz)) return t;
+    return t - (t % 60000) + ((w.from - minuteOfDay(t, tz) + 1440) % 1440) * 60000;
+  }
+  /* Pure: meta/chat, refresh/schedule, refresh/status, the time and the refresh phrase in; {line, warns, next,
+     overdue} out. sched is undefined until its snapshot arrives (nothing about the live state yet) and null when the
+     document doesn't exist (a chain then has nothing armed). Nothing at all until meta/chat has loaded. F52: lastStart
+     (the last run's start, from refresh/runs) gives a recurring task, which writes no nextAt, its next run: the later of
+     it and lastRunAt, plus `every`, at the window's start when that falls outside the hours. `next` is the next run
+     (ms, or null), `overdue` true when a recurring task's next run is over RUN_LATE minutes past inside the hours with
+     no run going (a chain that late is "stopped", in warns). */
+  function scheduleView(meta, sched, status, now, rp, lastStart) {
+    const out = { line: "", warns: [], next: null, overdue: false };
     if (!isObj(meta)) return out;
     const sc = isObj(meta.schedule) ? meta.schedule : null;
     const mode = sc && SCHED_MODES.includes(sc.mode) ? sc.mode : null;
@@ -15943,7 +16120,15 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const ev = mode ? everyText(sc.every) : null;
     const parts = [];
     if (ev && w) parts.push(ev + ", " + (w.all ? "all day" : clock12(w.from) + "–" + clock12(w.to) + lab) + ".");
-    const next = st && typeof st.nextAt === "string" ? Date.parse(st.nextAt) : NaN;
+    let next = st && typeof st.nextAt === "string" ? Date.parse(st.nextAt) : NaN;
+    const ago = v => (typeof v === "string" ? (now - Date.parse(v)) / 60000 : NaN);
+    const running = isObj(status) && status.state === "running" && ago(status.startedAt) < 20;
+    if (mode === "recurring" && ev && w && !Number.isFinite(next)) {
+      const bs = [lastStart, st ? Date.parse(st.lastRunAt) : NaN].filter(Number.isFinite);
+      if (bs.length) next = windowFrom(w, Math.max(...bs) + Number(sc.every) * 60000, tz);
+      out.overdue = Number.isFinite(next) && now - next > RUN_LATE * 60000 && inHours(w, now, tz) && !running;
+    }
+    if (mode && Number.isFinite(next)) out.next = next;
     /* the zone's name at that time (it can differ from now's across a daylight-saving change) */
     const at = ms => schedTime(ms, now, tz) + tzLabel(tz, ms);
     /* a wake-up outside the hours only arms the next one, so it isn't shown as a refresh */
@@ -15952,8 +16137,6 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (!st) return out;
     /* Chain stopped: inside the hours, nextAt missing or over 30 minutes past, and no run going (refresh/status isn't
        "running" from the last 20 minutes, and lastRunAt isn't from the last 30) */
-    const ago = v => (typeof v === "string" ? (now - Date.parse(v)) / 60000 : NaN);
-    const running = isObj(status) && status.state === "running" && ago(status.startedAt) < 20;
     const stopped =
       mode === "chain" &&
       !!w &&
@@ -15984,25 +16167,762 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       );
     return out;
   }
+  /* ---------- F52 (#189): runs ----------
+     refresh/runs {runs:[{run, end, n, of, added, why, sched, left?, failed?, later?, missed?}], at} is the run history
+     each run over every chat (and each run of a one-chat page) writes at its end (catchup.py run-plan --runs; the
+     refresh skill's references/chats.md › Run history): 14 days of runs, oldest first. `missed` lists the scheduled
+     starts no run made before that run, worked out from the schedule at the time: a run that never started writes
+     nothing, so the page says "missed: no run started", never more. From it and refresh/status (a running run's `run`,
+     `i`, `of`) the chat shows one short line (the last run and the next, or running, overdue, hit the limit) with a link
+     to Settings › For all chats › Runs: the last and next run, how long runs usually take, and the run history. Before
+     the first run that writes it, the last run comes from refresh/skipped (a run's start and end) or, on a one-chat
+     page, refresh/status. */
+  S.runs = undefined;
+  S.runChart = "runs"; /* the run history's chart: "runs" (3 days, each run) or "days" (14 days, by day) */
+  const RUN_DAYS = 14;
+  const RUN_RECENT = 6; /* rows in Recent runs */
+  const RUN_ODD = 20; /* rows in "Hit the limit, stopped or missed" */
+  const runMs = v => (typeof v === "string" ? Date.parse(v) : NaN);
+  const runTz = () => validTz((S.page || S.meta || {}).tz);
+  const strs = v => (Array.isArray(v) ? v.filter(x => typeof x === "string") : []);
+  const runInt = v => (Number.isInteger(v) && v >= 0 ? v : null);
+  /* the runs as {t0, t1, n, of, added, why, sched, left, failed, missed}, oldest first; anything unreadable left out */
+  function runsList() {
+    const rs = isObj(S.runs) && Array.isArray(S.runs.runs) ? S.runs.runs : [];
+    return rs
+      .filter(r => isObj(r) && Number.isFinite(runMs(r.run)))
+      .map(r => ({
+        t0: runMs(r.run),
+        t1: runMs(r.end) >= runMs(r.run) ? runMs(r.end) : NaN,
+        n: runInt(r.n),
+        of: runInt(r.of),
+        added: runInt(r.added),
+        why: ["limit", "error"].includes(r.why) ? r.why : "done",
+        sched: r.sched === true,
+        left: strs(r.left),
+        failed: strs(r.failed),
+        missed: strs(r.missed).map(runMs).filter(Number.isFinite),
+      }))
+      .sort((a, b) => a.t0 - b.t0);
+  }
+  const runMins = r => (Number.isFinite(r.t1) ? Math.round((r.t1 - r.t0) / 60000) : null);
+  /* the last run: refresh/runs' newest, else refresh/skipped's (a run over every chat before F52), else a one-chat
+     page's refresh/status (its lock's start is the run's) */
+  function lastRun() {
+    const rs = runsList();
+    if (rs.length) return rs[rs.length - 1];
+    const sk = S.skipped;
+    if (isObj(sk) && Number.isFinite(runMs(sk.run))) {
+      const left = skippedKeys();
+      const why = !left.length ? "done" : sk.why === "stopped" ? "error" : "limit";
+      const t1 = runMs(sk.at) >= runMs(sk.run) ? runMs(sk.at) : NaN;
+      return { t0: runMs(sk.run), t1, n: null, of: null, added: null, why, left, failed: [], missed: [] };
+    }
+    const st = S.refresh;
+    if (!multi() && isObj(st) && st.state === "done" && runMs(st.finishedAt) >= runMs(st.startedAt))
+      return {
+        t0: runMs(st.startedAt),
+        t1: runMs(st.finishedAt),
+        n: 1,
+        of: 1,
+        added: runInt(st.added),
+        why: "done",
+        left: [],
+        failed: [],
+        missed: [],
+      };
+    return null;
+  }
+  /* the run going now (not a reply run): its start, the chat it's on and that chat's place, from refresh/status */
+  function runNow(now) {
+    const st = S.refresh;
+    if (!isObj(st) || st.state !== "running" || st.step === "replies") return null;
+    const t = runMs(st.startedAt);
+    if (!(now - t < 25 * 60000)) return null;
+    const key = typeof st.by === "string" && st.by.startsWith("refresh ") ? st.by.slice(8) : "";
+    const c = S.chats.find(x => x.key === key);
+    const i = runInt(st.i),
+      of = runInt(st.of);
+    const t0 = runMs(st.run);
+    return { start: t0 <= t ? t0 : t, chat: c ? c.name : "", i: i && of && i <= of ? i : null, of };
+  }
+  const runWhen = (ms, now) => schedTime(ms, now, runTz()) + tzLabel(runTz(), ms);
+  /* "10:01–10:15 AM", or with the date when it isn't today */
+  function runSpan(r, now) {
+    const a = schedTime(r.t0, now, runTz());
+    if (!Number.isFinite(r.t1)) return a;
+    const b = new Date(r.t1).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: runTz() });
+    const sameDay = schedTime(r.t1, r.t0, runTz()) === b;
+    return (sameDay && a.slice(-3) === b.slice(-3) ? a.slice(0, -3) : a) + "–" + b;
+  }
+  /* the chats' names for keys: "Ben", "Ben and Cy", "Ben, Cy and Dee", "Ben, Cy and 2 more" */
+  function runNames(keys) {
+    const ns = keys.map(k => (S.chats.find(c => c.key === k) || {}).name || k);
+    if (ns.length <= 1) return ns.join("");
+    if (ns.length <= 3) return ns.slice(0, -1).join(", ") + " and " + ns[ns.length - 1];
+    return ns.slice(0, 2).join(", ") + " and " + (ns.length - 2) + " more";
+  }
+  const runChats = r =>
+    r.n == null || r.of == null ? "" : r.n === r.of ? plural(r.n, "chat") : r.n + " of " + plural(r.of, "chat");
+  /* how long runs usually take: the last 10 that reached every chat due, from 3 of them */
+  function runTypical(rs, k = 10) {
+    const c = rs
+      .filter(r => r.why === "done" && runMins(r) != null)
+      .slice(-k)
+      .map(runMins);
+    if (c.length < 3) return { k: c.length };
+    const s = c.slice().sort((a, b) => a - b);
+    const med = s.length % 2 ? s[(s.length - 1) / 2] : Math.round((s[s.length / 2 - 1] + s[s.length / 2]) / 2);
+    return { med, lo: s[0], hi: s[s.length - 1], k: c.length };
+  }
+  function schedNow(now) {
+    const L = lastRun();
+    const pm = S.page || S.meta;
+    return scheduleView(pm, S.sched, S.refresh, now, (pm || {}).refreshPhrase || "refresh my catch-up", L ? L.t0 : NaN);
+  }
+  /* the chat's one line: {text, late} (null before meta/chat loads) */
+  function runLine(now, v) {
+    const pm = S.page || S.meta;
+    if (!isObj(pm)) return null;
+    const L = lastRun();
+    const R = runNow(now);
+    const last = L ? runWhen(L.t0, now) : pm.lastRefresh ? refreshShown(pm.lastRefresh, pm.tz) : "";
+    const lastBit = last ? "last run " + last : "";
+    const stopped = v.warns.some(t => t.startsWith(STOPPED));
+    if (R)
+      return {
+        text: ["Running now" + (R.chat ? ": " + R.chat + (R.i ? ", chat " + R.i + " of " + R.of : "") : ""), lastBit],
+        late: false,
+      };
+    if (v.overdue)
+      return { text: ["Overdue: the " + runWhen(v.next, now) + " run hasn't started", lastBit], late: true };
+    let head = last ? "Last run " + last : "No run yet";
+    if (L && L.why === "limit" && L.left.length)
+      head += ", " + runNames(L.left) + " not reached (your " + runLimit() + "-minute limit)";
+    else if (L && L.why === "error")
+      head += " stopped early" + (L.left.length ? ", " + runNames(L.left) + " not reached" : "");
+    const next = v.next != null && v.next > now - 2 * 60000 && !stopped ? "next about " + runWhen(v.next, now) : "";
+    return { text: [head, next], late: false };
+  }
   /* rebuilt only when something changed, so the status region isn't announced again every minute */
   let schedShown = null;
   function renderSchedule() {
     const box = $("#sched");
     if (!box) return;
-    const v = scheduleView(
-      S.page || S.meta,
-      S.sched,
-      S.refresh,
-      Date.now(),
-      (S.page || {}).refreshPhrase || "refresh my catch-up",
-    );
-    const sig = JSON.stringify(v);
+    const now = Date.now();
+    const v = schedNow(now);
+    const rl = runLine(now, v);
+    allRowFill();
+    const sig = JSON.stringify([rl, v.warns]);
     if (sig === schedShown) return;
     schedShown = sig;
     box.textContent = "";
-    if (v.line) box.append(el("p", "line", v.line));
+    if (rl) {
+      const p = el("p", "line runline" + (rl.late ? " late" : ""));
+      p.id = "runline";
+      p.append(rl.text.filter(Boolean).join(" · ") + " · ");
+      const b = el("button", "link", "Runs in Settings ›");
+      b.type = "button";
+      b.id = "runs-link";
+      b.onclick = openRuns;
+      p.append(b);
+      box.append(p);
+    }
     v.warns.forEach(t => box.append(el("p", "warn", t)));
-    box.hidden = !v.line && !v.warns.length;
+    box.hidden = !rl && !v.warns.length;
+  }
+  /* Settings at For all chats › Runs (the run line's link) */
+  function openRuns() {
+    openSettings("all");
+    const h = $("#set-runs-h");
+    if (!h) return;
+    h.scrollIntoView({ block: "start" });
+    h.focus({ preventScroll: true });
+  }
+  /* the For all chats row's line: its defaults, then the last run, or a chip for a run going or overdue */
+  function allRowFill(def, sub = document.querySelector("#set-row-all > .sub")) {
+    if (!sub) return;
+    const now = Date.now();
+    const v = schedNow(now);
+    const L = lastRun();
+    const late = v.overdue || v.warns.some(t => t.startsWith(STOPPED));
+    const chip = runNow(now) ? ["running now", 0] : late ? ["run overdue", 1] : null;
+    const t = allSub(def) + (L && !chip ? " · last run " + runWhen(L.t0, now) : "");
+    const sig = JSON.stringify([t, chip]);
+    if (sub.dataset.sig === sig) return;
+    sub.dataset.sig = sig;
+    sub.textContent = "";
+    sub.append(el("span", null, t));
+    if (chip) sub.append(el("span", "badge" + (chip[1] ? " warn" : ""), chip[0]));
+  }
+  function runRow(id, label, ...parts) {
+    const r = el("div", "runrow");
+    r.id = id;
+    const v = el("div", "v");
+    v.append(...parts);
+    r.append(el("span", "k", label), v);
+    return r;
+  }
+  /* Settings › For all chats › Runs */
+  function runsSection() {
+    const now = Date.now();
+    const v = schedNow(now);
+    const pm = S.page || S.meta || {};
+    const w = el("section", "runs");
+    w.id = "set-runs";
+    w.setAttribute("aria-labelledby", "set-runs-h");
+    const h = el("h4", "set-sec", "Runs");
+    h.id = "set-runs-h";
+    h.tabIndex = -1;
+    w.append(h);
+    const R = runNow(now);
+    if (R)
+      w.append(
+        runRow(
+          "set-runs-now",
+          "Now",
+          "Running" +
+            (R.chat ? ": " + R.chat + (R.i ? " (chat " + R.i + " of " + R.of + ")" : "") : "") +
+            ", started " +
+            runWhen(R.start, now) +
+            ", " +
+            Math.max(0, Math.round((now - R.start) / 60000)) +
+            " min so far.",
+        ),
+      );
+    const stopped = v.warns.find(t => t.startsWith(STOPPED));
+    if (stopped || v.overdue) {
+      const b = el(
+        "p",
+        "warnbox",
+        stopped ||
+          "Overdue: the run due about " +
+            runWhen(v.next, now) +
+            " hasn't started. Scheduled runs need the computer awake and Chrome open. Ask Claude in chat to “" +
+            (pm.refreshPhrase || "refresh my catch-up") +
+            "”: it checks the scheduled task.",
+      );
+      b.id = "set-runs-late";
+      w.append(b);
+    }
+    const L = lastRun();
+    const lastParts = [];
+    if (L) {
+      const m = runMins(L);
+      lastParts.push(
+        [
+          runSpan(L, now),
+          m != null ? m + " min" : "",
+          runChats(L),
+          L.added != null ? plural(L.added, "new message") : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+      const note = [];
+      if (L.why === "limit" && L.left.length)
+        note.push(
+          runNames(L.left) +
+            (L.left.length > 1 ? " weren't" : " wasn't") +
+            " reached: the run hit your " +
+            runLimit() +
+            "-minute limit, so the next run starts with " +
+            (L.left.length > 1 ? "them." : "it."),
+        );
+      if (L.why === "error")
+        note.push(
+          "The run stopped early" +
+            (L.left.length ? ": " + runNames(L.left) + (L.left.length > 1 ? " weren't" : " wasn't") + " reached" : "") +
+            ". The next run starts with " +
+            (L.left.length ? (L.left.length > 1 ? "them." : "it.") : "the first chat."),
+        );
+      if (L.failed.length) note.push(runNames(L.failed) + " failed; the next run tries again.");
+      if (note.length) lastParts.push(el("p", "warnbox", note.join(" ")));
+    } else
+      lastParts.push(
+        pm.lastRefresh
+          ? refreshShown(pm.lastRefresh, pm.tz) + " (the last refresh; runs record their times from this version on)"
+          : "No run yet.",
+      );
+    w.append(runRow("set-runs-last", "Last run", ...lastParts));
+    const mode = isObj(pm.schedule) ? pm.schedule.mode : null;
+    w.append(
+      runRow(
+        "set-runs-next",
+        "Schedule",
+        v.line ||
+          (SCHED_MODES.includes(mode)
+            ? "Can't read the schedule."
+            : "None: runs happen when you ask Claude to “" + (pm.refreshPhrase || "refresh my catch-up") + "”."),
+      ),
+    );
+    const rs = runsList();
+    const t = runTypical(rs);
+    w.append(
+      runRow(
+        "set-runs-usual",
+        "Usually",
+        t.med != null
+          ? "About " + t.med + " min "
+          : "Shows after 3 runs that reach every chat (" + plural(t.k, "run") + " so far).",
+        ...(t.med != null ? [el("span", "sm", "(" + t.lo + "–" + t.hi + " over the last " + t.k + " runs)")] : []),
+      ),
+    );
+    w.append(runHist(now, rs, R));
+    return w;
+  }
+  /* the runs, the missed starts they recorded and the run going now, as one time line over RUN_DAYS days */
+  function runEvents(rs, R, now) {
+    const from = now - RUN_DAYS * 86400000;
+    const ev = [];
+    const seen = new Set();
+    rs.forEach(r => {
+      if (r.t0 >= from) ev.push({ kind: "run", t: r.t0, r });
+      r.missed.forEach(t => {
+        if (t >= from && t < r.t0 && !seen.has(t)) {
+          seen.add(t);
+          ev.push({ kind: "missed", t });
+        }
+      });
+    });
+    if (R) ev.push({ kind: "live", t: R.start, R, mins: Math.max(0, Math.round((now - R.start) / 60000)) });
+    return ev.sort((a, b) => a.t - b.t);
+  }
+  /* the start of T's day in the page's zone */
+  const runDay0 = t => t - (t % 60000) - minuteOfDay(t, runTz()) * 60000;
+  const runDayKey = t => new Date(t).toLocaleDateString("en-US", { timeZone: runTz() });
+  const runDayName = (t, o) => new Date(t).toLocaleDateString("en-US", Object.assign({ timeZone: runTz() }, o));
+  const runBad = e => e.kind === "run" && e.r.why !== "done";
+  function runNote(e) {
+    if (e.kind === "missed") return "Missed: no run started";
+    if (e.kind !== "run") return "";
+    const r = e.r;
+    if (r.why === "limit")
+      return (
+        "Hit your " + runLimit() + "-minute limit" + (r.left.length ? ": " + runNames(r.left) + " not reached" : "")
+      );
+    if (r.why === "error") return "Stopped early" + (r.left.length ? ": " + runNames(r.left) + " not reached" : "");
+    return r.failed.length ? runNames(r.failed) + " failed" : "";
+  }
+  function runHist(now, rs, R) {
+    const w = el("div", "runhist");
+    w.id = "set-runhist";
+    const hd = el("div", "rh-head");
+    hd.append(el("h5", null, "Run history"));
+    w.append(hd);
+    const ev = runEvents(rs, R, now);
+    if (!ev.some(e => e.kind === "run")) {
+      const p = el(
+        "p",
+        "note rh-empty",
+        "No runs recorded yet. From this version on, each run over your chats records itself here when it ends, and the chart fills in as runs happen.",
+      );
+      p.id = "rh-empty";
+      w.append(p);
+      return w;
+    }
+    const seg = el("div", "rh-seg");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Chart range");
+    [
+      ["runs", "3 days, each run"],
+      ["days", "14 days, by day"],
+    ].forEach(([m, t]) => {
+      const b = el("button", null, t);
+      b.type = "button";
+      b.id = "rh-" + m;
+      b.setAttribute("aria-pressed", String(S.runChart === m));
+      b.onclick = () => {
+        S.runChart = m;
+        const old = $("#set-runhist");
+        if (!old) return;
+        const nw = runHist(Date.now(), runsList(), runNow(Date.now()));
+        old.replaceWith(nw);
+        const f = document.getElementById("rh-" + m);
+        if (f) f.focus();
+      };
+      seg.append(b);
+    });
+    hd.append(seg);
+    const runs = ev.filter(e => e.kind === "run");
+    const lens = runs
+      .filter(e => e.r.why === "done")
+      .map(e => runMins(e.r))
+      .filter(x => x != null);
+    const typ = runTypical(
+      runs.map(e => e.r),
+      lens.length,
+    );
+    const nLim = runs.filter(e => e.r.why === "limit").length;
+    const nErr = runs.filter(e => e.r.why === "error").length;
+    const nMiss = ev.filter(e => e.kind === "missed").length;
+    const sum = el(
+      "p",
+      "sum",
+      "Last " +
+        RUN_DAYS +
+        " days: " +
+        plural(runs.length, "run") +
+        (typ.med != null ? ", typically " + typ.med + " min (" + typ.lo + "–" + typ.hi + ")" : "") +
+        ". " +
+        plural(nLim, "run") +
+        " hit your " +
+        runLimit() +
+        "-minute limit, " +
+        nErr +
+        " stopped early, " +
+        nMiss +
+        " missed.",
+    );
+    sum.id = "rh-sum";
+    w.append(sum);
+    w.append(S.runChart === "days" ? runDaysChart(ev, now) : runRunsChart(ev, now));
+    const key = el("p", "rh-key");
+    const keyBit = (cls, bg, t) => {
+      const s = el("span");
+      const i = el("i", cls);
+      if (bg) i.style.background = bg;
+      s.append(i, t);
+      return s;
+    };
+    if (S.runChart === "days")
+      key.append(
+        keyBit("", "var(--c1)", "Shortest to longest run that day, ● typical"),
+        keyBit("", "var(--runwarn)", "▲ Hit the limit or stopped early"),
+        keyBit("o", "", "Missed"),
+      );
+    else {
+      key.append(
+        keyBit("", "var(--c1)", "Minutes per run"),
+        keyBit("", "var(--runwarn)", "▲ Hit the limit or stopped early"),
+        keyBit("o", "", "Missed"),
+      );
+      if (R) key.append(keyBit("live", "", "Running now"));
+    }
+    w.append(key);
+    w.append(runTables(ev, now));
+    return w;
+  }
+  /* draws a chart once it has a width, and again when the width changes */
+  function runMount(box) {
+    if (typeof ResizeObserver !== "function") {
+      requestAnimationFrame(() => box._draw());
+      return box;
+    }
+    new ResizeObserver(() => {
+      const wd = Math.round(box.clientWidth);
+      if (!wd || wd === box._w) return;
+      box._w = wd;
+      box._draw();
+    }).observe(box);
+    return box;
+  }
+  const RUN_TRI = (g, cx, yt) =>
+    g.append(
+      stSvg("path", {
+        d:
+          "M" +
+          r1(cx - 4) +
+          " " +
+          r1(yt - 2) +
+          "L" +
+          r1(cx) +
+          " " +
+          r1(yt - 9) +
+          "L" +
+          r1(cx + 4) +
+          " " +
+          r1(yt - 2) +
+          "Z",
+        fill: "var(--runwarn)",
+      }),
+    );
+  const RUN_O = (g, cx, cy) =>
+    g.append(
+      stSvg("circle", {
+        cx: r1(cx),
+        cy: r1(cy),
+        r: 4,
+        fill: "var(--surface)",
+        stroke: "var(--muted)",
+        "stroke-width": 1.5,
+      }),
+    );
+  /* the last 3 days (today and the two before), one bar per run in time order, missed starts as rings */
+  function runRunsChart(ev, now) {
+    const from = runDay0(runDay0(now) - 2 * 86400000 + 3 * 3600000);
+    const sl = ev.filter(e => e.t >= from);
+    if (!sl.length) {
+      const p = el("p", "note", "No runs in the last 3 days.");
+      p.id = "rh-none3";
+      return p;
+    }
+    const val = k => (sl[k].kind === "run" ? runMins(sl[k].r) || 0 : sl[k].kind === "live" ? sl[k].mins : 0);
+    const box = stBarChart({
+      name: "runs3",
+      n: sl.length,
+      h: 140,
+      val,
+      sparse: true,
+      ref: { v: runLimit(), label: "your " + runLimit() + "-min limit" },
+      label:
+        "Minutes per run over the last 3 days, " +
+        plural(sl.filter(e => e.kind === "run").length, "run") +
+        "; the table below lists the recent ones.",
+      segs: k => {
+        const e = sl[k];
+        if (e.kind !== "run") return [];
+        return [[runBad(e) ? "var(--runwarn)" : "var(--c1)", val(k)]];
+      },
+      extra: (k, g, m) => {
+        const e = sl[k];
+        const cx = m.x + m.bw / 2;
+        if (e.kind === "missed") RUN_O(g, cx, m.base - 5);
+        else if (e.kind === "live")
+          g.append(
+            stSvg("rect", {
+              x: r1(m.x),
+              y: r1(m.y(Math.max(0.5, e.mins))),
+              width: r1(m.bw),
+              height: r1(m.base - m.y(Math.max(0.5, e.mins))),
+              rx: 2,
+              fill: "var(--accent-soft)",
+              stroke: "var(--c1)",
+              "stroke-dasharray": "2 1.5",
+            }),
+          );
+        else if (runBad(e)) RUN_TRI(g, cx, m.y(val(k)));
+      },
+      tick: k => {
+        const d = runDayKey(sl[k].t);
+        if (k && runDayKey(sl[k - 1].t) === d) return "";
+        return runDayName(sl[k].t, { weekday: "short" }) + " " + runDayName(sl[k].t, { day: "numeric" });
+      },
+      tip: k => {
+        const e = sl[k];
+        const day = runDayName(e.t, { weekday: "short", month: "short", day: "numeric" });
+        if (e.kind === "missed") return [day + ", about " + runClock(e.t), runNote(e)];
+        if (e.kind === "live")
+          return [
+            "Running now, started " + runClock(e.t),
+            e.mins +
+              " min so far" +
+              (e.R.chat ? " · on " + e.R.chat + (e.R.i ? " (chat " + e.R.i + " of " + e.R.of + ")" : "") : ""),
+          ];
+        const r = e.r;
+        const out = [
+          day + ", " + runSpan(r, r.t0).replace(/^.*?, /, ""),
+          [
+            runMins(r) != null ? runMins(r) + " min" : "",
+            runChats(r),
+            r.added != null ? r.added + " new" : "",
+            r.sched ? "" : "you asked",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ];
+        const n = runNote(e);
+        if (n) out.push([runBad(e) ? "var(--runwarn)" : "var(--muted)", n]);
+        return out;
+      },
+    });
+    box.id = "rh-chart";
+    return runMount(box);
+  }
+  const runClock = t =>
+    new Date(t).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: runTz() });
+  /* the last 14 days, one column per day: the range from its shortest to its longest run, a dot at the typical one */
+  function runDaysChart(ev, now) {
+    const days = [];
+    for (let d = RUN_DAYS - 1; d >= 0; d--) days.push(runDay0(runDay0(now) - d * 86400000 + 3 * 3600000));
+    const of = days.map(t0 => {
+      const k = runDayKey(t0);
+      const es = ev.filter(e => runDayKey(e.t) === k);
+      const rs = es.filter(e => e.kind === "run").map(e => e.r);
+      const ls = rs
+        .filter(r => r.why === "done")
+        .map(runMins)
+        .filter(x => x != null)
+        .sort((a, b) => a - b);
+      const med = ls.length
+        ? ls.length % 2
+          ? ls[(ls.length - 1) / 2]
+          : Math.round((ls[ls.length / 2 - 1] + ls[ls.length / 2]) / 2)
+        : null;
+      return {
+        t0,
+        n: rs.length,
+        lo: ls[0],
+        hi: ls[ls.length - 1],
+        med,
+        bad: es.filter(runBad),
+        miss: es.filter(e => e.kind === "missed"),
+        top: Math.max(0, ...rs.map(r => runMins(r) || 0)),
+      };
+    });
+    const box = stBarChart({
+      name: "runs14",
+      n: days.length,
+      h: 140,
+      val: k => of[k].top,
+      sparse: true,
+      ref: { v: runLimit(), label: "your " + runLimit() + "-min limit" },
+      label:
+        "Run lengths per day over the last " +
+        RUN_DAYS +
+        " days; the table below lists the runs that hit the limit, stopped or were missed.",
+      segs: () => [],
+      extra: (k, g, m) => {
+        const d = of[k];
+        const cx = m.x + m.bw / 2;
+        const bw = Math.min(8, m.bw);
+        if (d.med != null) {
+          const yt = m.y(d.hi),
+            yb = m.y(d.lo);
+          g.append(
+            stSvg("rect", {
+              x: r1(cx - bw / 2),
+              y: r1(yt - 2),
+              width: r1(bw),
+              height: r1(yb - yt + 4),
+              rx: r1(bw / 2),
+              fill: "var(--c1)",
+              opacity: 0.35,
+            }),
+            stSvg("circle", {
+              cx: r1(cx),
+              cy: r1(m.y(d.med)),
+              r: 4,
+              fill: "var(--c1)",
+              stroke: "var(--surface)",
+              "stroke-width": 2,
+            }),
+          );
+        }
+        if (d.bad.length) RUN_TRI(g, cx, m.y(Math.max(...d.bad.map(e => runMins(e.r) || 0))));
+        if (d.miss.length) RUN_O(g, cx, m.base - 5);
+      },
+      tick: k => {
+        const t = days[k];
+        const dn = runDayName(t, { day: "numeric" });
+        return k === 0 || dn === "1" ? runDayName(t, { month: "short", day: "numeric" }) : dn;
+      },
+      tip: k => {
+        const d = of[k];
+        const out = [runDayName(d.t0, { weekday: "short", month: "short", day: "numeric" })];
+        out.push(
+          !d.n
+            ? "No runs"
+            : plural(d.n, "run") + (d.med != null ? " · typically " + d.med + " min (" + d.lo + "–" + d.hi + ")" : ""),
+        );
+        d.bad.forEach(e => out.push(["var(--runwarn)", runClock(e.t) + ": " + runNote(e)]));
+        d.miss.slice(0, 3).forEach(e => out.push(["var(--muted)", runClock(e.t) + ": " + runNote(e)]));
+        if (d.miss.length > 3) out.push("and " + (d.miss.length - 3) + " more missed");
+        return out;
+      },
+    });
+    box.id = "rh-chart";
+    return runMount(box);
+  }
+  /* Recent runs, then the runs that hit the limit, stopped or were missed (the charts' numbers, without hovering) */
+  function runTables(ev, now) {
+    const w = el("div");
+    const today = runDayKey(now);
+    const when = e => {
+      const d = runDayKey(e.t) === today ? "" : runDayName(e.t, { weekday: "short" }) + " ";
+      if (e.kind === "run") return d + runSpan(e.r, e.r.t0).replace(/^.*?, /, "");
+      if (e.kind === "live") return runClock(e.t) + "–now";
+      return d + "about " + runClock(e.t);
+    };
+    const td = (t, c) => el("td", c || null, t);
+    const tbl = (id, head) => {
+      const t = el("table", "rh-runs");
+      t.id = id;
+      if (head) {
+        const tr = el("tr");
+        head.forEach(([h, c]) => tr.append(el("th", c || null, h)));
+        const th = el("thead");
+        th.append(tr);
+        t.append(th);
+      }
+      t.append(el("tbody"));
+      return t;
+    };
+    w.append(el("h6", null, "Recent runs"));
+    const rec = tbl("rh-recent", [["When"], ["Took", "num"], ["Chats", "num"], ["New", "num"]]);
+    ev.slice(-RUN_RECENT)
+      .reverse()
+      .forEach(e => {
+        const n = runNote(e);
+        const tr = el("tr", e.kind === "live" ? "live" : n ? "has-note" : "");
+        const r = e.r;
+        tr.append(
+          td(when(e)),
+          td(
+            e.kind === "run"
+              ? runMins(r) != null
+                ? runMins(r) + " min"
+                : "—"
+              : e.kind === "live"
+                ? e.mins + " min"
+                : "—",
+            "num",
+          ),
+          td(
+            e.kind === "run" && r.n != null && r.of != null
+              ? r.n + "/" + r.of
+              : e.kind === "live" && e.R.i
+                ? e.R.i - 1 + "/" + e.R.of
+                : "—",
+            "num",
+          ),
+          td(e.kind === "run" && r.added != null ? String(r.added) : e.kind === "live" ? "…" : "—", "num"),
+        );
+        rec.tBodies[0].append(tr);
+        if (n) {
+          const nr = el("tr", "note");
+          const c = td(n);
+          c.colSpan = 4;
+          nr.append(c);
+          rec.tBodies[0].append(nr);
+        }
+      });
+    w.append(rec);
+    w.append(el("h6", null, "Hit the limit, stopped or missed (" + RUN_DAYS + " days)"));
+    const odd = ev.filter(e => runBad(e) || e.kind === "missed").reverse();
+    const ot = tbl("rh-odd");
+    odd.slice(0, RUN_ODD).forEach(e => {
+      const tr = el("tr");
+      tr.append(
+        td(runDayName(e.t, { weekday: "short", month: "short", day: "numeric" }) + ", " + runClock(e.t)),
+        td(runNote(e)),
+      );
+      ot.tBodies[0].append(tr);
+    });
+    if (!odd.length) {
+      const tr = el("tr");
+      tr.append(td("None"));
+      ot.tBodies[0].append(tr);
+    } else if (odd.length > RUN_ODD) {
+      const tr = el("tr");
+      const c = td("and " + (odd.length - RUN_ODD) + " more");
+      c.colSpan = 2;
+      tr.append(c);
+      ot.tBodies[0].append(tr);
+    }
+    w.append(ot);
+    return w;
+  }
+  /* the Runs section again, in place, when a run's documents change or a minute passes; never under a pointer or
+     while focus is inside it (except on its heading, which keeps focus) */
+  function runsInPlace() {
+    const sec = $("#set-runs");
+    if (!sec) return;
+    const ae = document.activeElement;
+    const onH = ae && ae.id === "set-runs-h";
+    if ((ae && sec.contains(ae) && !onH) || sec.matches(":hover")) return;
+    sec.replaceWith(runsSection());
+    if (onH) $("#set-runs-h").focus({ preventScroll: true });
   }
 
   /* ---------- threading and summary documents (v1.17) ----------
@@ -17169,7 +18089,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   /* A bar chart. o: {name, n, val(k), segs(k) [[colour, count], ...] bottom up for stacked bars, tip(k) its tooltip
      lines, tick(k) its axis label or "", strides, label (what it shows, for screen readers), pick(k) for a click, a
-     tap or Enter on a bar, zoom(a, b) for a drag across bars a to b}. Hover, a tap or the arrow keys show a bar's
+     tap or Enter on a bar, zoom(a, b) for a drag across bars a to b}. F52 adds three: ref {v, label}, a dashed
+     reference line (the axis reaches past it); extra(k, g, {x, bw, y, base}) to add marks to bar k's group; sparse,
+     to label only the bars whose tick isn't "" (each where it fits after the last one) instead of every stride. Hover, a tap or the arrow keys show a bar's
      numbers. Pointer events, so a finger drags too; the box lets the page scroll up and down (touch-action: pan-y). */
   function stBarChart(o) {
     const keys = o.pick ? " Arrow keys step through the bars; Enter opens one." : " Arrow keys step through the bars.";
@@ -17187,7 +18109,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const n = o.n;
       const vals = [];
       for (let k = 0; k < n; k++) vals.push(o.val(k));
-      const { top, ticks } = stTicks(Math.max(0, ...vals));
+      const { top, ticks } = stTicks(Math.max(0, ...vals, o.ref ? o.ref.v * 1.15 : 0));
       const band = (W - PL - PR) / n;
       const bw = Math.max(1, Math.min(24, band - (band >= 8 ? 2 : band >= 4 ? 1 : 0)));
       const y = v => PT + H - (H * v) / top;
@@ -17198,6 +18120,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         tx.textContent = stCompact(t);
         svg.append(tx);
       });
+      if (o.ref) {
+        const yr = r1(y(o.ref.v));
+        svg.append(stSvg("line", { class: "rhref", x1: PL, x2: W - PR, y1: yr, y2: yr }));
+        const tx = stSvg("text", { class: "rhref-t", x: PL + 4, y: r1(yr - 4) });
+        tx.textContent = o.ref.label;
+        svg.append(tx);
+      }
       const hl = stSvg("rect", { class: "hl", x: -999, y: PT, width: r1(band), height: H });
       const sel = stSvg("rect", { class: "sel", x: 0, y: PT, width: 0, height: H });
       svg.append(hl, sel);
@@ -17218,6 +18147,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           );
           base -= h;
         });
+        if (o.extra) o.extra(k, g, { x, bw, y, base: PT + H });
         g.append(stSvg("rect", { class: "hit", x: r1(PL + k * band), y: 0, width: r1(band), height: PT + H + PB }));
         g.lastChild.setAttribute("fill", "transparent");
         svg.append(g);
@@ -17229,9 +18159,15 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         lw = Math.max(lw, labs[k].length);
       }
       lw = lw * 6.4 + 10;
-      const stride = (o.strides || [1, 2, 5, 10]).find(s => s * band >= lw) || Math.ceil(lw / band);
+      const stride = o.sparse ? 1 : (o.strides || [1, 2, 5, 10]).find(s => s * band >= lw) || Math.ceil(lw / band);
+      let edge = -Infinity;
       for (let k = 0; k < n; k += stride) {
         if (!labs[k]) continue;
+        if (o.sparse) {
+          const l0 = PL + (k + 0.5) * band - (labs[k].length * 6.4) / 2;
+          if (l0 < edge + 6) continue;
+          edge = l0 + labs[k].length * 6.4;
+        }
         let cx = PL + (k + 0.5) * band,
           anchor = "middle";
         if (cx + lw / 2 > W) {
@@ -19761,11 +20697,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const m = metaOf(c) || {};
     return (
       (m.lastRefresh
-        ? "Last refreshed " + refreshShown(m.lastRefresh, m.tz || (S.page || {}).tz) + "."
+        ? "Refreshed " + refreshShown(m.lastRefresh, m.tz || (S.page || {}).tz) + "."
         : "Not refreshed yet.") +
       (skippedKeys().includes(c.key)
         ? " Not refreshed in the last run: " +
-          ((S.skipped || {}).why === "stopped" ? "the run stopped early" : "it reached the 15-minute limit") +
+          ((S.skipped || {}).why === "stopped"
+            ? "the run stopped early"
+            : "it reached the " + runLimit() + "-minute limit") +
           ". The next run starts with this chat."
         : "") +
       everyLine(c)
@@ -20777,7 +21715,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
      and the Add rows */
   function setList() {
     const w = el("div", "set-list");
-    w.append(setRow("all", { lead: "", name: "For all chats", sub: allSub() }));
+    const all = setRow("all", { lead: "", name: "For all chats", sub: allSub() });
+    allRowFill(undefined, all.querySelector(".sub"));
+    w.append(all);
     const list = S.chats.filter(c => c.state !== "deleted");
     w.append(el("h3", "set-sec", list.some(isGroup) ? "Chats and groups" : "Chats"), setNoteEl("list"));
     list.forEach(c => w.append(setRow(c.key, { c })));
@@ -20997,7 +21937,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         setNoteEl("run"),
       );
     }
-    out.push(chromesSection());
+    out.push(runsSection(), chromesSection());
     return out;
   }
   /* B100 (#193) + B81 (#137): Your Chromes. Each Chrome a refresh recorded (meta/chat.versions.browsers, keyed by
@@ -21470,9 +22410,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     document.querySelectorAll('#set-body select[id^="every-"] option[value=""]').forEach(o => {
       if (o.textContent !== t) o.textContent = t;
     });
-    const a = document.querySelector("#set-row-all > .sub");
-    const at = allSub(def);
-    if (a && a.textContent !== at) a.textContent = at;
+    allRowFill(def);
   }
   /* the chats the order moves: after the first, not hidden or deleted (pending ones too) */
   const movableChats = () => S.chats.filter(c => !c.home && c.state !== "deleted" && c.state !== "hidden");
@@ -22062,6 +23000,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         renderSchedule();
         refreshChatLines();
         chromeRunLines();
+        runsInPlace();
       },
       () => {},
     );
@@ -22070,6 +23009,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         S.sched = s.exists ? s.data() : null;
         renderSchedule();
         refreshChatLines();
+        runsInPlace();
       },
       () => {},
     );
@@ -22077,6 +23017,17 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       s => {
         S.skipped = s.exists ? s.data() : null;
         refreshChatLines();
+        renderSchedule();
+        runsInPlace();
+      },
+      () => {},
+    );
+    /* F52: the run history (Settings › For all chats › Runs, and the chat's run line) */
+    db.doc("refresh/runs").onSnapshot(
+      s => {
+        S.runs = s.exists ? s.data() : null;
+        renderSchedule();
+        runsInPlace();
       },
       () => {},
     );

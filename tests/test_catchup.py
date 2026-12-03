@@ -5951,7 +5951,9 @@ class TestRunPlan(unittest.TestCase):
         p = self.plan({})
         self.assertEqual(p["order"], ["trail", "book", "cam", "chess"])
         self.assertEqual((p["next"], p["chatArg"], p["pending"], p["runAt"]), ("trail", "", False, start))
-        self.assertEqual(p["status"], {"state": "running", "startedAt": start, "step": "scan", "by": "refresh trail"})
+        lock = {"state": "running", "startedAt": start, "step": "scan", "by": "refresh trail"}
+        # F52: the lock also says which run it is and the chat's place among the chats due ("chat 1 of 4")
+        self.assertEqual(p["status"], dict(lock, run=start, i=1, of=4))
         self.assertEqual((p["skipped"], p["skippedDoc"]), ([], None))
 
     def test_a_facebook_group_is_planned_like_a_chat_and_chats_gives_its_seed(self):
@@ -6034,7 +6036,8 @@ class TestRunPlan(unittest.TestCase):
         now = self.at(6)
         p = self.plan({}, ["trail"], start)
         self.assertEqual((p["next"], p["chatArg"], p["minutes"]), ("book", "--chat=book", 6.0))
-        self.assertEqual(p["status"], {"state": "running", "startedAt": now, "step": "scan", "by": "refresh book"})
+        lock = {"state": "running", "startedAt": now, "step": "scan", "by": "refresh book"}
+        self.assertEqual(p["status"], dict(lock, run=start, i=2, of=4))
         self.assertIsNone(p["skippedDoc"])
 
     def test_a_pending_chat_gets_its_first_refresh_after_the_active_ones(self):
@@ -6067,7 +6070,8 @@ class TestRunPlan(unittest.TestCase):
         now = self.at(16)
         p = self.plan({}, ["trail"], start, scheduled=False)
         self.assertEqual((p["next"], p["chatArg"], p["skipped"], p["skippedDoc"]), ("book", "--chat=book", [], None))
-        self.assertEqual(p["status"], {"state": "running", "startedAt": now, "step": "scan", "by": "refresh book"})
+        lock = {"state": "running", "startedAt": now, "step": "scan", "by": "refresh book"}
+        self.assertEqual(p["status"], dict(lock, run=start, i=2, of=4))
         done, p = self.run_all({"keys": ["cam"]}, [10, 20, 30, 40], scheduled=False)
         self.assertEqual(done, ["trail", "cam", "book", "chess"])
         end = self.at(40)
@@ -6382,6 +6386,182 @@ class TestRunPlan(unittest.TestCase):
         self.assertIn('`update` `refresh/skipped` with `{last:{"<key>":"<its lock\'s startedAt>"}}`', chats)
         self.assertIn('nothing is due (`status` is `{state:"done",…,due:0}`: `set` it', chats)
         self.assertIn("the first chat and a pending chat never wait", chats)
+
+
+class TestRunHistory(unittest.TestCase):
+    """F52 (#189): every run over every chat ends with one more write, refresh/runs {runs, at}: the runs of the last 14
+    days, oldest first, each {run, end, n, of, added, why, sched, left?, failed?, later?, missed?}. `run-plan --runs
+    --added` builds it at the run's end from the document as the run read it, into runs-doc.json (the run sets it with
+    `file_path`, so the document never passes through the conversation). Missed starts come from meta/chat.schedule
+    against the last recorded run. Every case runs on a fixed clock (catchup.NOW)."""
+
+    T0 = "2026-11-23T18:00:00"  # Mon Nov 23, 10:00 AM in Los Angeles
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.meta = {"thread": "4242", "threadName": "Trail Crew", "tz": "America/Los_Angeles"}
+        self.meta["chats"] = {
+            "trail": {"name": "Trail Crew", "tag": "Trail", "home": True, "state": "active", "order": 0},
+            "book": {"name": "Book Club", "tag": "Book", "state": "active", "order": 1},
+            "cam": {"name": "Camera Club", "tag": "Cam", "state": "active", "order": 2, "every": 240},
+        }
+        self.meta["schedule"] = {"mode": "chain", "every": 60, "hours": {"from": "07:00", "to": "23:00"}}
+        self.runs = os.path.join(self.t.name, "refresh", "runs.json")
+
+    def tearDown(self):
+        catchup.NOW = None
+        self.t.cleanup()
+
+    def at(self, minutes):
+        catchup.NOW = utc(self.T0) + catchup.datetime.timedelta(minutes=minutes)
+        return catchup._now_iso()
+
+    def end(self, done, start, runs=None, skipped=None, stop=False, scheduled=True, failed=(), added=7):
+        """the run's last run-plan: the chats done so far, refresh/runs as read (None: no document yet)"""
+        if runs is not None:
+            w(self.runs, runs)
+        w(os.path.join(self.t.name, "chat.json"), self.meta)
+        w(os.path.join(self.t.name, "skipped.json"), skipped or {})
+        args = (os.path.join(self.t.name, "chat.json"), os.path.join(self.t.name, "skipped.json"), done, start)
+        out = json.loads(quiet(catchup.run_plan_cmd, *args, stop, scheduled, failed, self.runs, added))
+        with open(out["runsDoc"], encoding="utf-8") as fh:
+            return out, json.load(fh)
+
+    def test_a_run_that_reached_every_chat_records_itself(self):
+        start = self.at(0)
+        end = self.at(14)
+        out, doc = self.end(["trail", "book"], start, skipped={"last": {"cam": start}})
+        want = {"run": start, "end": end, "n": 2, "of": 2, "added": 7, "why": "done", "sched": True, "later": 1}
+        self.assertEqual(out["run"], want)
+        self.assertEqual(doc, {"runs": [want], "at": end})
+        self.assertEqual(os.path.dirname(out["runsDoc"]), os.path.dirname(self.runs))
+        self.assertEqual(out["status"], {"state": "done", "finishedAt": end})
+
+    def test_the_time_limit_a_failure_and_a_stopped_run(self):
+        start = self.at(0)
+        self.at(16)
+        out, _ = self.end(["trail"], start, failed=["trail"])
+        r = out["run"]
+        self.assertEqual(
+            (r["why"], r["n"], r["of"], r["left"], r["failed"]), ("limit", 1, 3, ["book", "cam"], ["trail"])
+        )
+        out, _ = self.end(["trail"], start, stop=True, scheduled=False, added=0)
+        r = out["run"]
+        self.assertEqual((r["why"], r["sched"], r["added"], r["left"]), ("error", False, 0, ["book", "cam"]))
+        # Chrome unreachable before the first chat: a run that reached nothing is still recorded
+        out, _ = self.end([], start, stop=True)
+        self.assertEqual((out["run"]["n"], out["run"]["why"]), (0, "error"))
+
+    def test_fourteen_days_kept_oldest_first_and_a_retried_write_replaces_its_own_entry(self):
+        start = self.at(0)
+        old = lambda d, h=0: (utc(self.T0) - catchup.datetime.timedelta(days=d, hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = [
+            {"run": old(1), "n": 3},
+            {"run": old(15), "n": 3},  # older than 14 days: dropped
+            {"run": old(13, 23), "n": 3},  # 13 days 23 hours: kept
+            {"run": start, "n": 0, "why": "error"},  # this run's own entry from a write that was refused: replaced
+            {"run": "soon"},  # not a time: dropped
+            "junk",
+        ]
+        self.at(10)
+        _, doc = self.end(["trail", "book", "cam"], start, runs={"runs": runs})
+        self.assertEqual([r["run"] for r in doc["runs"]], [old(13, 23), old(1), start])
+        self.assertEqual((doc["runs"][-1]["n"], doc["runs"][-1]["why"]), (3, "done"))
+
+    def test_at_most_runs_max(self):
+        start = self.at(0)
+        many = [
+            {"run": (utc(self.T0) - catchup.datetime.timedelta(minutes=10 * k)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            for k in range(1, catchup.RUNS_MAX + 50)
+        ]
+        self.at(5)
+        _, doc = self.end(["trail", "book", "cam"], start, runs={"runs": many})
+        self.assertEqual(len(doc["runs"]), catchup.RUNS_MAX)
+        self.assertEqual(doc["runs"][-1]["run"], start)
+        self.assertEqual(doc["runs"][-2]["run"], many[0]["run"])
+
+    def test_no_runs_document_yet_and_no_refresh_skipped(self):
+        """a first run (refresh/runs missing) and a one-chat page (no refresh/skipped: SKIPPED.json missing)"""
+        self.meta["chats"] = {"trail": self.meta["chats"]["trail"]}
+        start = self.at(0)
+        self.at(3)
+        w(os.path.join(self.t.name, "chat.json"), self.meta)
+        a = (os.path.join(self.t.name, "chat.json"), os.path.join(self.t.name, "none.json"), ["trail"], start)
+        out = json.loads(quiet(catchup.run_plan_cmd, *a, False, False, (), self.runs, 2))
+        self.assertEqual((out["run"]["n"], out["run"]["of"], out["run"]["added"]), (1, 1, 2))
+        self.assertTrue(os.path.exists(out["runsDoc"]))
+
+    def test_without_runs_nothing_changes(self):
+        start = self.at(0)
+        self.at(4)
+        w(os.path.join(self.t.name, "chat.json"), self.meta)
+        w(os.path.join(self.t.name, "skipped.json"), {})
+        a = (
+            os.path.join(self.t.name, "chat.json"),
+            os.path.join(self.t.name, "skipped.json"),
+            ["trail", "book"],
+            start,
+        )
+        out = json.loads(quiet(catchup.run_plan_cmd, *a))
+        self.assertNotIn("runsDoc", out)
+        self.assertNotIn("run", out)
+
+    def missed(self, prev, cur):
+        t = lambda m: utc(self.T0) + catchup.datetime.timedelta(minutes=m)
+        return catchup.missed_runs(self.meta, t(prev), t(cur))
+
+    def test_missed_starts_from_the_schedule(self):
+        import zoneinfo
+
+        la = zoneinfo.ZoneInfo("America/Los_Angeles")
+        hm = lambda iso: utc(iso.rstrip("Z")).astimezone(la).strftime("%a %H:%M")
+        # a chain, hourly 7 AM–11 PM: runs start 57 minutes apart (each arms the next as it starts)
+        self.assertEqual(self.missed(0, 57), [])
+        self.assertEqual(self.missed(0, 80), [])  # late, but within half a step of 10:57
+        self.assertEqual([hm(x) for x in self.missed(0, 3 * 60)], ["Mon 10:57", "Mon 11:54"])
+        # overnight: 10:40 PM, then 7 AM the next day: none (the hours end at 11 PM, the next run is due at 7 AM)
+        self.assertEqual(self.missed(12 * 60 + 40, 21 * 60), [])
+        # 10:40 PM, then 9 AM: the 7 AM start (the window's) and 7:57 were missed
+        self.assertEqual([hm(x) for x in self.missed(12 * 60 + 40, 23 * 60)], ["Tue 07:00", "Tue 07:57"])
+        # recurring: `every` apart
+        self.meta["schedule"]["mode"] = "recurring"
+        self.assertEqual([hm(x) for x in self.missed(0, 3 * 60)], ["Mon 11:00", "Mon 12:00"])
+        # all day, past midnight
+        self.meta["schedule"]["hours"] = None
+        self.assertEqual(len(self.missed(12 * 60, 18 * 60)), 5)
+        # never more than RUNS_MISSED_MAX; nothing for a manual schedule, odd hours, no every, or a gap over 14 days
+        self.assertEqual(len(self.missed(0, 5 * 24 * 60)), catchup.RUNS_MISSED_MAX)
+        self.assertEqual(self.missed(0, 15 * 24 * 60), [])
+        for sc in (
+            {"mode": "manual", "every": 60},
+            {"mode": "chain", "every": 60, "hours": {"from": "7", "to": "23:00"}},
+            {"mode": "chain"},
+            "B",
+        ):
+            self.meta["schedule"] = sc
+            self.assertEqual(self.missed(0, 3 * 60), [], sc)
+
+    def test_a_run_records_the_starts_missed_since_the_last_one(self):
+        start = self.at(3 * 60)
+        prev = self.at(0)
+        self.at(3 * 60 + 12)
+        out, doc = self.end(["trail", "book", "cam"], start, runs={"runs": [{"run": prev, "n": 3}]})
+        self.assertEqual(out["run"]["missed"], ["2026-11-23T18:57:00Z", "2026-11-23T19:54:00Z"])
+        self.assertEqual([r["run"] for r in doc["runs"]], [prev, start])
+
+    def test_the_cli_takes_runs_and_added(self):
+        import subprocess
+
+        w(os.path.join(self.t.name, "chat.json"), self.meta)
+        cmd = [sys.executable, os.path.join(ROOT, "plugin", "skills", "refresh", "scripts", "catchup.py"), "run-plan"]
+        cmd += [os.path.join(self.t.name, "chat.json"), os.path.join(self.t.name, "skipped.json")]
+        cmd += ["--done=trail,book,cam", "--started=2026-11-23T18:00:00Z", "--runs=" + self.runs, "--added=12"]
+        out = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout)
+        self.assertEqual((out["run"]["added"], out["run"]["why"], out["run"]["sched"]), (12, "done", False))
+        with open(out["runsDoc"], encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["runs"], [out["run"]])
+        bad = subprocess.run(cmd[:-1] + ["--added=x"], capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
 
 
 class TestAllChatsSummary(unittest.TestCase):

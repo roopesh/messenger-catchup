@@ -37,6 +37,7 @@ You can ask in plain words; each also runs as a slash command.
 - **Chrome** with the **Claude in Chrome** extension, signed in to the same Claude account.
 - Keep the **Claude Desktop app** open on that computer, signed in to the same account (Claude in Chrome needs it when Claude runs from claude.ai, the phone, Cowork or a scheduled run).
 - **Facebook signed in**, language set to **English**.
+- **When runs happen:** one short line at the top of the chat says when the last run was and when the next is about due ("Last run 10:01 AM · next about 10:58 AM"), or that a run is going, is overdue, or left a chat at your time limit. **Runs in Settings ›** opens Settings › For all chats › **Runs**: the last run (its times, length, chats and new messages), the schedule and next run, how long runs usually take, and a run history: a chart of each run over 3 days with your time limit drawn in, one by day over 14 days, recent runs, and the runs that hit the limit, stopped early or never started.
 - **Several Chromes?** Settings › For all chats › **Your Chromes** lists the Chromes your refreshes ran in. Name each one (the page and Claude's reports use your names, never Claude in Chrome's own labels, which change when it reconnects) and choose the Chrome for runs: refreshes and reply runs then use it, and stop with a note when it isn't connected. With no choice, Claude asks when several are connected, and a scheduled run stops.
 - Keep the Messenger tab Claude opens **open and in front** in its window.
 - Missed runs are skipped; the next run catches up.
