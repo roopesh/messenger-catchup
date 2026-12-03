@@ -2894,6 +2894,9 @@
     gap: 8px;
     min-width: 0;
   }
+  .runs > h4 {
+    scroll-margin-top: 80px; /* clear of the sheet's sticky heading when the run line's link scrolls here */
+  }
   .runs > h4:focus {
     outline: none;
   }
@@ -16809,7 +16812,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       tick: k => {
         const t = days[k];
         const dn = runDayName(t, { day: "numeric" });
-        return k === 0 || dn === "1" ? runDayName(t, { month: "short", day: "numeric" }) : dn;
+        /* the month on the first column only: a longer "Dec 1" would crowd out its neighbours at phone width */
+        return k === 0 ? runDayName(t, { month: "short", day: "numeric" }) : dn;
       },
       tip: k => {
         const d = of[k];
