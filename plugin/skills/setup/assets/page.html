@@ -16603,18 +16603,17 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     w.append(runTables(ev, now));
     return w;
   }
-  /* draws a chart once it has a width, and again when the width changes */
+  /* draws a chart as soon as it's on the page (a microtask: the sheet that holds it is attached in the same task, so
+     it never shows without its bars), and again when its width changes */
   function runMount(box) {
-    if (typeof ResizeObserver !== "function") {
-      requestAnimationFrame(() => box._draw());
-      return box;
-    }
-    new ResizeObserver(() => {
+    const draw = () => {
       const wd = Math.round(box.clientWidth);
-      if (!wd || wd === box._w) return;
+      if (!box.isConnected || !wd || wd === box._w) return;
       box._w = wd;
       box._draw();
-    }).observe(box);
+    };
+    queueMicrotask(draw);
+    if (typeof ResizeObserver === "function") new ResizeObserver(draw).observe(box);
     return box;
   }
   const RUN_TRI = (g, cx, yt) =>

@@ -9544,7 +9544,11 @@ const rLine = p => p.evaluate(() => (document.getElementById('runline') || {}).t
 /* Settings › For all chats, then the Runs section's rows as text */
 async function rSettings(p) {
   await p.evaluate(() => openSettings('all'));
-  await until(p, () => !!document.getElementById('set-runs'));
+  /* the chart draws once it's on the page: wait for its bars (or for no chart) */
+  await until(p, () => {
+    const c = document.getElementById('rh-chart');
+    return !!document.getElementById('set-runs') && (!c || !!c.querySelector('svg'));
+  });
   return p.evaluate(() => {
     const t = id => (document.getElementById(id) || {}).textContent || null;
     return {
@@ -9678,7 +9682,10 @@ async function runsF52() {
   await p.click('#rh-days');
   await until(
     p,
-    () => document.querySelector('#rh-chart') && document.querySelector('#rh-chart').dataset.chart === 'runs14',
+    () =>
+      document.querySelector('#rh-chart') &&
+      document.querySelector('#rh-chart').dataset.chart === 'runs14' &&
+      !!document.querySelector('#rh-chart svg'),
   );
   const days = await p.evaluate(() => ({
     cols: document.querySelectorAll('#rh-chart g[data-k]').length,
