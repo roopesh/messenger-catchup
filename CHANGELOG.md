@@ -2,6 +2,20 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.88.0] - 2026-12-03
+**Needs you: a ✓ Done on each item, on every device, with Dismissed (N) and Undo** (F53 #201, the owner's pick: option B). MINOR (page features, skill procedure). Page 11.1; helper 5.4 (unchanged).
+
+### Added
+- **✓ Done on each Needs you item (page):** a chat's Summary, a group's Summary and All chats' cards. A done item leaves Needs you and every count (the strip's "mentions of you", All chats' cards and total, the chat column) and folds into a closed "Dismissed (N)" under Needs you, each with when it was done and Undo.
+- **Kept page-only per chat (page):** `meta/needs` (`meta/needs-KEY` for an added chat or group), one field per item, as `meta/read` (F50): a chat's mention as `m<its message numbers>` `{i, top, at}`, done while every one of its numbers is stored; a group's comment as `c<rid or cid>` `{t, p, k, n, at}` with the notifications matched to it, so All chats drops them too; a notification as `n<id>` `{t: its at, n, at}`. One `update` per press (a `set` only to create it), `{"__delete__": true}` for Undo, and entries at or below the marker (`caughtUpI`; a group's `caughtUpAt`) dropped at each write. Every device's open page follows it live (a listener on the open chat's document and one per chat for All chats).
+- **Comes back (option B):** a done item shows again as before when a newer message joins its conversation or replies to one of its messages (the chat's threading), when a comment stored after the press joins a group comment's thread, when Claude's rebuilt mention gains a newer number, or when Facebook re-tops its notification with a newer `at`. All chats reads another chat's threading (a group's comments) only while that chat has done items: one more listener for each such chat, none otherwise.
+
+### Changed
+- **The summary across chats leaves done mentions out (skill):** `references/chats.md` step 1 also reads each chat's `meta/needs`/`meta/needs-KEY`. `references/database.md` documents `meta/needs` (page-only). Copies in setup and replies by `npm run sync`. README, STATUS, ARCHITECTURE, DECISIONS. Backlog: F53 done.
+
+### Tests
+- Page: new section `needsDone`: a Done on All chats' card writes `meta/needs-cam` (`set`, one field) and drops the item from the card, the column and All's total into a closed Dismissed (1), with only that chat getting the extra listener; Undo removes the field and stops it; a chat's Summary Done writes one field to `meta/needs` (never `meta/chat`) and drops it from the list, the strip and the column; a second device at 390 px shows it done, scrolls no wider than the screen with Dismissed open, and its Done reaches the open page live; come-backs: a newer conversation member, a newer reply on another chat seen from All chats, a rebuilt mention with a new number, a newer reply in a group comment's thread (from All chats, reading the group's comments), a re-topped notification; a group comment's Done stores its matched notification and the group's All chats count drops it; entries at or below `caughtUpI` and a group's `caughtUpAt` are dropped in the next write; `chatPath` gives `meta/needs-KEY`; All chats at 390 px with every Dismissed open.
+- Python (`test_tools.py`): `references/chats.md` step 1 leaves done mentions out; `meta/needs` documented.
 ## [1.87.0] - 2026-12-03
 **One rule for `versions` and `coverage`, whichever chat or group a run refreshed** (B102 #200, the owner's pick: option A). MINOR (skill procedure; the `coverage` sentence users see). Page 11.0 and helper 5.4 (both unchanged).
 
