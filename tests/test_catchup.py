@@ -5637,6 +5637,10 @@ def chats_out(*a):
     return json.loads(quiet(catchup.chats_cmd, *a))
 
 
+DEV = "6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5"
+WHEN = r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M"
+
+
 class TestVersionsCmd(unittest.TestCase):
     """v1.35.1: `catchup.py versions` prints what the skill ships, for meta/chat.versions (refreshes had kept writing a
     stale helper version by hand)."""
@@ -5649,14 +5653,111 @@ class TestVersionsCmd(unittest.TestCase):
             helper = re.search(r"@version\s+(\S+)", f.read()).group(1)
         self.assertEqual(json.loads(quiet(catchup.versions_cmd)), {"page": page, "helper": helper})
         # B54: with the chat's zone, the ready-made step 7 fields: lastRefresh in the page's display form, and
-        # versions.refresh exactly the same string
-        out = json.loads(quiet(catchup.versions_cmd, "America/New_York"))
-        self.assertEqual(sorted(out), ["lastRefresh", "versions"])
-        self.assertEqual(out["versions"], {"page": page, "helper": helper, "refresh": out["lastRefresh"]})
-        self.assertRegex(
-            out["lastRefresh"], r"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$"
-        )
+        # versions.refresh exactly the same string; #200: coverage and this Chrome's browsers entry with them
+        out = json.loads(quiet(catchup.versions_cmd, "America/New_York", 3, DEV, "5.1"))
+        self.assertEqual(sorted(out), ["meta/chat"])
+        mc = out["meta/chat"]
+        self.assertEqual(sorted(mc), ["coverage", "lastRefresh", "versions"])
+        self.assertEqual(sorted(mc["versions"]), ["browsers", "helper", "page", "refresh"])
+        self.assertEqual((mc["versions"]["page"], mc["versions"]["helper"]), (page, helper))
+        self.assertEqual(mc["versions"]["refresh"], mc["lastRefresh"])
+        self.assertRegex(mc["lastRefresh"], "^" + WHEN + "$")
+        self.assertEqual(mc["coverage"], "Refreshed %s: 3 new messages." % mc["lastRefresh"])
+        self.assertEqual(sorted(mc["versions"]["browsers"]), [DEV])
+        entry = mc["versions"]["browsers"][DEV]
+        self.assertEqual(entry["helper"], "5.1")
+        self.assertRegex(entry["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(catchup.TZ, "America/Los_Angeles", "the chat's zone for other commands is untouched")
+
+    def versions(self, *a, chat=None, **kw):
+        catchup.set_chat(chat)
+        try:
+            return json.loads(quiet(lambda: catchup.versions_cmd("America/Los_Angeles", *a, **kw)))
+        finally:
+            catchup.set_chat(None)
+
+    def test_every_coverage_starts_with_the_runs_date_and_time(self):
+        """#200: every coverage line catchup.py prints starts "Refreshed <date>, <time>:" with the run's own lastRefresh,
+        for every path: the first chat, an added chat and a group, with new messages or nothing new."""
+        cases = {
+            ("first chat", 0): (self.versions(0, DEV, "5.4"), "meta/chat", "nothing new."),
+            ("first chat", 1): (self.versions(1, DEV, "5.4"), "meta/chat", "1 new message."),
+            ("first chat", 12): (self.versions(12, DEV, "5.4"), "meta/chat", "12 new messages."),
+            ("added chat", 0): (self.versions(0, DEV, "5.4", chat="cam"), "meta/chat-cam", "nothing new."),
+            ("added chat", 7): (self.versions(7, DEV, "5.4", chat="cam"), "meta/chat-cam", "7 new messages."),
+            ("group", "0/0"): (
+                self.versions(None, DEV, "5.4", posts=0, comments=0, chat="grp"),
+                "meta/chat-grp",
+                "nothing new.",
+            ),
+            ("group", "1/0"): (
+                self.versions(None, DEV, "5.4", posts=1, comments=0, chat="grp"),
+                "meta/chat-grp",
+                "1 new post.",
+            ),
+            ("group", "0/1"): (
+                self.versions(None, DEV, "5.4", posts=0, comments=1, chat="grp"),
+                "meta/chat-grp",
+                "1 new comment.",
+            ),
+            ("group", "2/5"): (
+                self.versions(None, DEV, "5.4", posts=2, comments=5, chat="grp"),
+                "meta/chat-grp",
+                "2 new posts and 5 new comments.",
+            ),
+        }
+        for case, (out, doc, brought) in cases.items():
+            cov = out[doc]["coverage"]
+            self.assertRegex(cov, r"^Refreshed " + WHEN + ": ", case)
+            self.assertEqual(cov, "Refreshed %s: %s" % (out[doc]["lastRefresh"], brought), case)
+        for added in (0, 1, 2, 99):
+            line = catchup.coverage_line("Wed Dec 2, 1:58 PM", added)
+            self.assertTrue(line.startswith("Refreshed Wed Dec 2, 1:58 PM: "), line)
+            self.assertTrue(line.endswith("."), line)
+
+    def test_an_added_chat_or_group_writes_its_record_and_meta_chat_versions(self):
+        """#200: the run on an added chat or a group gets two updates, its own record {lastRefresh, coverage} and
+        meta/chat {versions} without refresh (the first chat's copy of meta/chat.lastRefresh), so every run moves its
+        Chrome's browsers entry."""
+        for kw in ({"chat": "cam"}, {"chat": "grp", "posts": 0, "comments": 2}):
+            out = self.versions(None if "posts" in kw else 0, DEV, "5.4", **kw)
+            key = "meta/chat-" + kw["chat"]
+            self.assertEqual(list(out), [key, "meta/chat"])
+            self.assertEqual(sorted(out[key]), ["coverage", "lastRefresh"])
+            self.assertEqual(list(out["meta/chat"]), ["versions"])
+            self.assertEqual(sorted(out["meta/chat"]["versions"]), ["browsers", "helper", "page"])
+            self.assertEqual(out["meta/chat"]["versions"]["browsers"][DEV]["helper"], "5.4")
+
+    def test_with_tz_it_needs_the_runs_counts_and_chrome(self):
+        """A run can't get the record without saying what it brought and which Chrome ran it."""
+        bad = (
+            ((None, DEV, "5.4"), {}),  # no --added
+            ((0, None, "5.4"), {}),  # no --chrome
+            ((0, DEV, None), {}),  # no --helper
+            ((None, DEV, "5.4"), {"posts": 1, "comments": 0}),  # a group's counts on the first chat
+            ((0, DEV, "5.4"), {"posts": 1, "comments": 0, "chat": "grp"}),  # both kinds of count
+        )
+        for a, kw in bad:
+            with self.assertRaises(SystemExit, msg=(a, kw)) as e:
+                self.versions(*a, **kw)
+            self.assertIn("needs --added=N", str(e.exception))
+
+    def test_the_cli(self):
+        """The command as a run types it: an added chat's nothing-new run, a group's, and bad counts refused."""
+        import subprocess
+
+        cmd = [sys.executable, os.path.join(ROOT, "plugin", "skills", "refresh", "scripts", "catchup.py"), "versions"]
+        cmd += ["America/Los_Angeles", "--chrome=" + DEV, "--helper=none"]
+        out = json.loads(
+            subprocess.run(cmd + ["--added=0", "--chat=cam"], capture_output=True, text=True, check=True).stdout
+        )
+        self.assertEqual(list(out), ["meta/chat-cam", "meta/chat"])
+        self.assertRegex(out["meta/chat-cam"]["coverage"], r"^Refreshed " + WHEN + r": nothing new\.$")
+        self.assertEqual(out["meta/chat"]["versions"]["browsers"][DEV]["helper"], "none")
+        grp = subprocess.run(cmd + ["--posts=2", "--comments=0", "--chat=grp"], capture_output=True, text=True)
+        self.assertRegex(json.loads(grp.stdout)["meta/chat-grp"]["coverage"], r": 2 new posts\.$")
+        for bad in (["--added=x"], ["--added=-1"], []):
+            self.assertNotEqual(subprocess.run(cmd + bad, capture_output=True, text=True).returncode, 0, bad)
 
     def test_missing_assets_exit_with_a_message(self):
         """PR #61 review 7: a copy of catchup.py without the skill's assets beside it says so (no bare assert)."""

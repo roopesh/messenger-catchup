@@ -102,10 +102,15 @@
                                      page, no bare [#n]) and prints the allchats/summary document to write, with each
                                      chat's state in that run; {"doc": null} when no chat brought new messages.
                                      references/chats.md › The summary across chats.
-  catchup.py versions [TZ]           `versions.page` and `versions.helper` for meta/chat (references/database.md ›
+  catchup.py versions [TZ --added=N --chrome=ID --helper=V]  (a group: --posts=N --comments=M for --added)
+                                     `versions.page` and `versions.helper` for meta/chat (references/database.md ›
                                      Versions), read from this skill's assets/page.html and assets/helper.user.js.
-                                     With TZ (meta/chat.tz): {lastRefresh, versions:{page, helper, refresh}}, lastRefresh
-                                     now in TZ ("Mon Nov 23, 9:04 AM") and refresh the same string, ready for step 7.
+                                     With TZ (meta/chat.tz): the run's record writes for step 7, every path (nothing new:
+                                     --added=0), one update per document: the first chat's meta/chat {lastRefresh,
+                                     coverage, versions}; with --chat=KEY, meta/chat-KEY {lastRefresh, coverage} and
+                                     meta/chat {versions} without refresh. lastRefresh is now in TZ ("Mon Nov 23, 9:04
+                                     AM"), coverage "Refreshed Mon Nov 23, 9:04 AM: 12 new messages." (or "nothing
+                                     new."), browsers this Chrome's {helper, at} (ID: its deviceId; V: data-mc-helper).
   --chat=KEY (any command above)     Work on the added chat KEY: out_dirs hold its documents under their own names
                                      (cam_chunks/, meta/chat-cam.json), manifests name its collections, and a WORK
                                      belongs to one chat. Without it, the page's first chat, as before.
@@ -2477,7 +2482,7 @@ def build(work, run, specp):
                 % (base, max(m["i"] for m in ms))
             )
         raise AssertionError(
-            "nothing left to build: WORK already covers RUN (through #%d; another build did it). Write only meta/chat {lastRefresh, coverage, versions} (an added chat: references/chats.md › Writes) and refresh/status"
+            "nothing left to build: WORK already covers RUN (through #%d; another build did it). Write only the updates catchup.py versions TZ --added=0 --chrome=ID --helper=V prints (meta/chat {lastRefresh, coverage, versions}; an added chat: meta/chat-KEY {lastRefresh, coverage} and meta/chat {versions}) and refresh/status"
             % base
         )
     ids = [m["i"] for m in new]
@@ -3953,11 +3958,29 @@ def restore_summary(work, run, bdir, decp=None, dry=False, name=None):
     print("write: " + told)
 
 
-def versions_cmd(tz=None):
+def coverage_line(when, added=0, posts=None, comments=None):
+    """meta/chat.coverage (or meta/chat-KEY's): what this run brought, starting with the run's lastRefresh, so a line
+    never names an older run by its time alone (#200: runs wrote "Refresh 798 (6:00 AM, scheduled): …" by copying the
+    line they found, and a quiet run left the night before's)."""
+    if posts is None and comments is None:
+        got = ["%d new message%s" % (added, "" if added == 1 else "s")] if added else []
+    else:
+        got = [
+            "%d new %s%s" % (n, what, "" if n == 1 else "s")
+            for n, what in ((posts, "post"), (comments, "comment"))
+            if n
+        ]
+    return "Refreshed %s: %s." % (when, " and ".join(got) or "nothing new")
+
+
+def versions_cmd(tz=None, added=None, chrome=None, helper=None, posts=None, comments=None):
     """What this skill ships, for meta/chat.versions: copied from here, never typed from memory or an earlier write
     (v1.35.0 refreshes kept writing helper 2.1 while shipping 2.3, which hid the page's helper notices). With the chat's
-    time zone, the ready-made fields for a refresh's meta/chat update: lastRefresh as now in that zone, and versions with
-    refresh the same string (B54: a scheduled run wrote an ISO lastRefresh and a stale helper)."""
+    time zone, every write of a run's record, ready-made (B54: a scheduled run wrote an ISO lastRefresh and a stale
+    helper; #200: runs on added chats left coverage stale, worded it their own way, and skipped meta/chat's versions):
+    one update per document, keyed by its name. The first chat: meta/chat {lastRefresh, coverage, versions} with
+    refresh the same string as lastRefresh. An added chat or a group (--chat=KEY): meta/chat-KEY {lastRefresh, coverage}
+    and meta/chat {versions} without refresh (that stays the first chat's copy of meta/chat.lastRefresh)."""
     assets = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets")
 
     def find(name, pat):
@@ -3968,18 +3991,34 @@ def versions_cmd(tz=None):
             return None
 
     page = find("page.html", r'const PAGE_VERSION\s*=\s*"([^"]+)"')
-    helper = find("helper.user.js", r"@version\s+(\S+)")
-    if not (page and helper):
+    hv = find("helper.user.js", r"@version\s+(\S+)")
+    if not (page and hv):
         sys.exit(
             "catchup.py versions: PAGE_VERSION or the helper's @version not found in "
             + assets
             + "; run it from the refresh skill's scripts folder, with its assets beside it"
         )
-    v = {"page": page.group(1), "helper": helper.group(1)}
-    if tz:
-        v["refresh"] = _ts(tz)
-        v = {"lastRefresh": v["refresh"], "versions": v}
-    print(json.dumps(v))
+    v = {"page": page.group(1), "helper": hv.group(1)}
+    if not tz:
+        print(json.dumps(v))
+        return
+    group = posts is not None or comments is not None
+    if not chrome or not helper or (added is None) == (not group) or (group and not CHAT):
+        sys.exit(
+            "catchup.py versions TZ needs --added=N (the run's new messages, 0 for nothing new; a group: --posts=N"
+            " --comments=M with --chat=KEY), --chrome=<deviceId from list_connected_browsers, or Chrome> and"
+            " --helper=<data-mc-helper read at step 2, or none>"
+        )
+    when = _ts(tz)
+    at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    v["browsers"] = {chrome: {"helper": helper, "at": at}}
+    record = {"lastRefresh": when, "coverage": coverage_line(when, added or 0, posts, comments)}
+    if CHAT:
+        out = {"meta/chat-" + CHAT: record, "meta/chat": {"versions": v}}
+    else:
+        v["refresh"] = when
+        out = {"meta/chat": dict(record, versions=v)}
+    print(json.dumps(out, ensure_ascii=False))
 
 
 if __name__ == "__main__":
@@ -4044,7 +4083,14 @@ if __name__ == "__main__":
         sa = opt("--started")
         allchats_cmd(a[0], a[1], opt("--done"), opt("--new"), opt("--failed"), opt("--later"), sa[0] if sa else None)
     elif cmd == "versions":
-        versions_cmd(sys.argv[2] if len(sys.argv) > 2 else None)
+        a = [x for x in sys.argv[2:] if not x.startswith("--")]
+        opt = lambda f: ([x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith(f + "=")] or [None])[0]
+        num = lambda f: None if opt(f) is None else int(opt(f))
+        if len(a) > 1 or any(opt(f) is not None and not opt(f).isdigit() for f in ("--added", "--posts", "--comments")):
+            sys.exit(__doc__)
+        versions_cmd(
+            a[0] if a else None, num("--added"), opt("--chrome"), opt("--helper"), num("--posts"), num("--comments")
+        )
     elif cmd == "scan-args":
         a = [x for x in sys.argv[2:] if x != "--no-backfill"]
         if len(a) != 3 or len(sys.argv) - 2 - len(a) > 1:
