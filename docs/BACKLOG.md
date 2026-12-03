@@ -11,7 +11,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
-| B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -21,14 +20,11 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | R17 | P3 | risk | Between a merge and its release, the page's "helper is behind" notice points at the old helper: marketplace installs get the new skill at the merge, but `releases/latest` still serves the old userscript |
 | F1 | P3 | feature | Several chats per page: stages A (v1.35.0), B (v1.38.0, v1.39.0) and C (v1.55.0, v1.57.0) shipped; left: the polish noticed in stage A and the options not built |
 | F25 | P2 | feature | Facebook groups on the page: stage G1 (read groups) shipped in v1.47.0–v1.48.0, G2 (find: Ask, Stats, By day, linked stats with a chat, Probably links) in v1.61.0–v1.63.0 and G3a (text comments and replies from the page) in v1.66.0; next G3b (photos in comments) |
-| F52 | P2 | feature | Run stats in Settings › For all chats, not on the chat: the last and next run, and (option B) how long runs usually take; the chat drops both "Last refreshed" lines and shows one short line or nothing (#189; folds in B66) |
 | F30 | P2 | feature | Send queued replies without a full refresh: part 1 ("send replies", replies first) in v1.27.0; option C step 1 (the `reply-check` skill) in v1.34.0; measured (0.2% of a 5-hour session per check); scheduling it ("schedule reply checks") in v1.37.0; left: make the interval and hours changeable in the page |
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
-
-### B66 · P3 · A refresh note about a hidden box on All chats
-- **Seen (Nov 26, B56's scratch check on claude.ai):** under All chats, `renderRefresh` still ends the note with "The choice above only filters what's shown; it doesn't fetch anything.", but the Show messages box is hidden there (`body.allchats` hides the window, marker and strip). To do: leave that sentence out under All chats, or hide the note's second half there, with a page test.
+None open.
 
 ---
 
@@ -86,14 +82,6 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 - **Stage G3 (comment):** a comment on a post or a reply to a comment from the page, through the outbox. **G3a (text) shipped in v1.66.0** (#131): Comment here and Reply here on a group's Posts, `kind:"comment"` rows in `KEY_outbox`, the helper's `groupComment` (4.4), settling from the group's next read. Its live check, L-06, is in L1; nothing is posted on real Facebook before it. **Next, G3b:** photos (one per comment; several as a thread under your comment).
 - **Known limits (G1):** a reply to a reply gets a reply as its parent, though not always the one it names (Facebook's indent and labels don't say which); comment counts include hidden ones the page can't read (26 said, 22 loaded); notifications were only read in the survey (opening the page clears the red badge).
 
-### F52 · P2 · Run stats in Settings, not on the chat (#189)
-- **Asked (owner, Dec 2):** the header mentions the last run twice and never the next; show run stats, such as the next run and how long runs are taking. On the first prototype's run line and run history (board, Dec 2): the info belongs in the relevant settings, not on the main chat.
-- **Today (page 10.3):** "Last refreshed" in both `#window` and `#refresh-st`; `#sched` shows "Next refresh about …" only while `refresh/schedule.nextAt` is ahead and inside the hours, so nothing for a recurring schedule, after `nextAt` passes until the next run arms, or with no snapshot (its listener swallows errors). On the owner's page it showed no next run on Dec 2 though the chain was healthy (`nextAt` armed seconds after each start); not reproduced. `chatLine` still says "the 15-minute limit" though it's `meta/chat.runMinutes`.
-- **Stored already:** next run (`nextAt`; for recurring, `meta/chat.schedule` with `lastRunAt`), the current run's start (`lastRunAt`) and chat and step (`refresh/status`), the last run over every chat's start and end (`refresh/skipped.run`, `.at`), its chats (`last`, `keys`) and new messages (`refresh/status.added`), `misses`, and the reply checks' schedule (`meta/chat.replyCheck`). **Not stored:** earlier runs (no average or trend); `refresh/status.startedAt` is renewed per chat.
-- **In every option:** a Runs section in Settings › For all chats (`allScreen()`), under Scheduled refresh and Stop a scheduled run after; the For all chats row's line says the last run's time, or "running now" / "run overdue"; the chat drops both "Last refreshed" lines and `#sched`'s schedule line; any time-limit text reads `runLimit()`, not a fixed 15 (`chatLine`); B66's note goes with the refresh line's rewrite.
-- **Options:** A (page only): Runs shows the last run (times, length, chats reached, new messages), the next run (recurring schedules included), and the running and overdue states. B (recommended): A, plus how long runs usually take ("about 14 min, 13–16 over the last 10") and how many of the last 24 runs hit the limit; `run-plan`'s `skippedDoc` keeps `hist`, the last 24 runs `{run, at, n, added, left, why}` (`--added`), in the write a run already makes; `catchup.py`, `references/chats.md`, `references/database.md`. C: A, plus a Run history panel in Settings (a chart per run over 3 days and by day over 14, recent runs, and the runs that hit the limit, stopped or were missed) from a new `refresh/runs` document each run writes (one more write per run).
-- **Chat top, a choice with every option:** (1, recommended) one short line, e.g. "Last run 10:01 AM · next about 10:59 AM", with a link that opens Settings on the Runs section; (2) nothing. With (2), the existing stopped-schedule warning still shows.
-- **Prototype (mock cast):** https://claude.ai/artifact/GEQXE9RQHmEgZbZbFHcn3p. When F52 ships, remove B66's row and section in the same PR.
 
 ### F33 · P3 · Windowed loading of day summaries for very long histories
 - **Today (v1.32.0):** the page listens to the whole `daySummaries` collection, as it does its other collections, and By day, Ask, Views and the `day_summaries` tool use the summaries in memory. The owner's page has about 55 days, roughly 0.5 MB. F29 built a window (the newest days live, older ones read on demand) and dropped it after three reviews kept finding faults in it; this item is that work, done in small pieces when it's needed.
@@ -140,6 +128,7 @@ Gathered from finished items when they were removed (Nov 14). The item each came
 - **Day-summary backfill (F29):** before running the backfill of past days (only when the owner asks), estimate its cost from the number of stored days and messages and tell the owner first.
 - **Update notices (F5):** whether an open tab reloads by itself after a republish (notice A's wording), and what `list_connected_browsers` calls a single Chrome. The claude.ai menu path "Customize › Plugins" was confirmed on Nov 14.
 - **Your Chromes (B100, B81):** on the owner's page after the one-time seed of their two names, the list and any helper-behind notice use them; the next scheduled refresh and reply run with a `runChrome` select it (the report names it by the owner's name) and, with that Chrome disconnected, stop with `refresh/status` `step:"chrome"`, which the chosen row shows.
+- **Runs (F52):** on the owner's page after their next scheduled run, `refresh/runs` exists with that run (its `end`, `n`/`of`, `added`, `sched:true`), the lock carried `run`/`i`/`of` while it ran, and the run line and Settings › For all chats › Runs show it; after a few runs, "Usually" appears; a day with an asleep computer shows its `missed` starts.
 - **Ask over long histories (F6, the design's L2–L7):** "include older" answers carry a note like "Read #… word for word. Older than #…: summaries only." and no "(sent a smaller set…)"; answers about things 1 to 3 weeks old cite numbers and say when they rest on summaries or digests; Views on a 5-day window; a long span before `fromI` refused with a start time; what `sample.limits()` returns in the real runtime.
 - **Replies across conversations (F23):** on the owner's page, the 27 mid-conversation Messenger replies whose parent sits in another conversation each show "↩ replying to …" above the bubble, and a few of them open their parent, one on a day Show older hasn't loaded.
 - **Helper (B41, B49, F13):** whether Messenger puts a run's avatar on its last message or its first (either works if each run shows one); whether its loading indicator is a `[role="progressbar"]` at the top of the list; whether it accepts the helper's synthetic Enter and shift+Enter for `post`.
