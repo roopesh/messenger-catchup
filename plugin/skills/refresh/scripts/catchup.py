@@ -88,12 +88,14 @@
                                      group where its posts are (postUrl, for its queued comments), and for a pending
                                      chat the meta/chat-KEY to seed. references/chats.md.
   catchup.py run-plan META.json SKIPPED.json [--done=KEY,KEY] [--failed=KEY,KEY] [--started=ISO] [--stop]
-                     [--scheduled]   A run over every chat (F1): the next chat (the first chat, then those the last run
+                     [--scheduled] [--runs=RUNS.json --added=N]
+                                     A run over every chat (F1): the next chat (the first chat, then those the last run
                                      left in refresh/skipped, the others by order, pending ones last), none with --stop
-                                     or, in a scheduled run (--scheduled), once 15 minutes have passed since --started;
+                                     or, in a scheduled run (--scheduled), once its limit (meta/chat.runMinutes, 15) has passed;
                                      a scheduled run also leaves chats not due by How often (`later`). The
-                                     refresh/status write for that point, and at the end the refresh/skipped write.
-                                     references/chats.md › A run over every chat.
+                                     refresh/status write for that point, and at the end the refresh/skipped write
+                                     and, with --runs, the refresh/runs document (F52) in runs-doc.json.
+                                     references/chats.md › A run over every chat, Run history.
   catchup.py allchats META.json DRAFT.json --done=KEY,KEY [--new=KEY,KEY] [--failed=KEY,KEY] [--later=KEY,KEY]
                      [--started=ISO] The summary across chats (F1 stage C) at the end of a run over every chat: checks
                                      DRAFT.json {"points":[{"h","t"}]} (1-10 points, each citing [key#n] of a chat on the
@@ -467,6 +469,98 @@ def run_minutes(meta):
     return max(RUN_MINUTES, v)
 
 
+RUNS_KEEP_DAYS = 14  # F52 (#189): refresh/runs keeps the runs of the last 14 days ...
+RUNS_MAX = 1000  # ... and never more than this many (a run every 30 minutes all day makes 672 in 14 days)
+RUNS_MISSED_MAX = 48  # the expected starts one run records as missed, at most
+
+
+def _sched_hours(h):
+    """meta/chat.schedule.hours as (from, to) in minutes since midnight, None for all day, False for a form it can't
+    read: scheduling.md's {from, to} as "HH:MM", from included, to excluded, a to before from wrapping past midnight."""
+    if h is None:
+        return None
+    if not isinstance(h, dict):
+        return False
+    got = []
+    for v in (h.get("from"), h.get("to")):
+        m = re.match(r"^(\d{1,2}):(\d{2})$", v.strip()) if isinstance(v, str) else None
+        if not m or int(m.group(2)) > 59 or int(m.group(1)) > 24 or (int(m.group(1)) == 24 and int(m.group(2))):
+            return False
+        got.append(int(m.group(1)) * 60 + int(m.group(2)))
+    f, t = got
+    if f % 1440 == t % 1440:
+        return None if 1440 in (f, t) else False
+    return f % 1440, t % 1440
+
+
+def missed_runs(meta, prev, cur):
+    """F52: the scheduled starts no run made between PREV (the last recorded run's start) and CUR (this run's), as ISO
+    times: [] unless meta/chat.schedule is a chain or recurring task with an `every` and hours it can read. Runs are
+    expected `every` apart (a chain's `every` less 3: it arms as it starts), inside the hours (up to 5 minutes early
+    counts as inside); outside them the next one is expected at the window's start, as Arm aims. A start is missed when
+    no run began by half a step after it. Nothing over RUNS_KEEP_DAYS, at most RUNS_MISSED_MAX."""
+    sc = meta.get("schedule") if isinstance(meta.get("schedule"), dict) else {}
+    e = sc.get("every")
+    if sc.get("mode") not in ("chain", "recurring") or not isinstance(e, int) or isinstance(e, bool) or e <= 0:
+        return []
+    if prev is None or cur <= prev or (cur - prev).days > RUNS_KEEP_DAYS:
+        return []
+    w = _sched_hours(sc.get("hours"))
+    if w is False:
+        return []
+    import zoneinfo
+
+    try:
+        tz = zoneinfo.ZoneInfo(sc.get("tz") or meta.get("tz") or TZ)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, TypeError):
+        tz = zoneinfo.ZoneInfo(TZ)
+    step = datetime.timedelta(minutes=e - 3 if sc["mode"] == "chain" and e > 6 else e)
+
+    def inside(t):
+        if w is None:
+            return True
+        lt = t.astimezone(tz)
+        m = lt.hour * 60 + lt.minute
+        return (m - (w[0] - 5)) % 1440 < (w[1] - w[0]) % 1440 + 5
+
+    def window_start(t):  # the next start of the hours after T (T is outside them)
+        lt = t.astimezone(tz)
+        for d in range(2):
+            day = lt.date() + datetime.timedelta(days=d)
+            s = datetime.datetime.combine(day, datetime.time(w[0] // 60, w[0] % 60), tzinfo=tz)
+            if s > t:
+                return s
+        return t + step
+
+    out, t = [], prev + step
+    while t < cur - step / 2 and len(out) < RUNS_MISSED_MAX:
+        if inside(t):
+            out.append(t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+            t += step
+        else:
+            t = window_start(t).astimezone(datetime.timezone.utc)
+    return out
+
+
+def runs_doc(meta, runs, entry, t0):
+    """F52: refresh/runs {runs, at} with ENTRY (this run) added: the earlier runs (RUNS, the document as read), this run
+    replacing an entry with its own `run` (a write retried after a refusal), its `missed` worked out from the last
+    scheduled run before it (any run when there's none), oldest first, only those that started in the last RUNS_KEEP_DAYS days, at most RUNS_MAX."""
+    old = runs.get("runs") if isinstance(runs, dict) and isinstance(runs.get("runs"), list) else []
+    old = [r for r in old if isinstance(r, dict) and _utc(r.get("run")) and r.get("run") != entry["run"]]
+    # scheduled starts follow the last scheduled run, not one the user asked for in between (any run when none is)
+    before = [r for r in old if _utc(r["run"]) < t0]
+    prev = max((_utc(r["run"]) for r in before if r.get("sched")), default=None)
+    prev = prev or max((_utc(r["run"]) for r in before), default=None)
+    miss = missed_runs(meta, prev, t0)
+    if miss:
+        entry["missed"] = miss
+    now = NOW or datetime.datetime.now(datetime.timezone.utc)
+    cut = now - datetime.timedelta(days=RUNS_KEEP_DAYS)
+    keep = sorted((r for r in old + [entry] if _utc(r["run"]) >= cut), key=lambda r: _utc(r["run"]))
+    return {"runs": keep[-RUNS_MAX:], "at": _now_iso()}
+
+
 def _utc(s):  # an ISO time (no zone: UTC), or None for anything else
     try:
         t = datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
@@ -475,8 +569,11 @@ def _utc(s):  # an ISO time (no zone: UTC), or None for anything else
     return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
 
 
-def run_plan_cmd(meta_file, skipped_file, done=(), started=None, stop=False, scheduled=False, failed=()):
-    """`catchup.py run-plan META.json SKIPPED.json [--done=K,K] [--failed=K,K] [--started=ISO] [--stop] [--scheduled]`:
+def run_plan_cmd(
+    meta_file, skipped_file, done=(), started=None, stop=False, scheduled=False, failed=(), runs_file=None, added=None
+):
+    """`catchup.py run-plan META.json SKIPPED.json [--done=K,K] [--failed=K,K] [--started=ISO] [--stop] [--scheduled]
+    [--runs=RUNS.json --added=N]`:
     which chat a run over every chat refreshes next. The order: the first chat, then the chats the last run left
     (SKIPPED.json, refresh/skipped's `keys`, in the order they were left), then the other active chats by `order`, then
     pending chats by `order`; paused, hidden and deleted chats never. Called first with no --done (next = the first
@@ -489,9 +586,14 @@ def run_plan_cmd(meta_file, skipped_file, done=(), started=None, stop=False, sch
     failure stops the run now. `status` is the refresh/status write for that point (step 1's lock, the lock renewed
     for the next chat, or the run's end); at the end, `skippedDoc` is the refresh/skipped write: the chats not reached
     and `why` ("time" or "stopped"), [] when every chat was, and `last`. Only a run's end writes refresh/skipped, so
-    the lock's writes never lose it."""
+    the lock's writes never lose it. The lock while a chat runs carries `run` (runAt), `i` (that chat's place) and `of`
+    (the chats due), for the page's "chat 4 of 5". F52: with --runs (refresh/runs as read; a missing file is none)
+    and --added (the run's new messages), the end also writes the refresh/runs document (runs_doc) to runs-doc.json
+    next to RUNS.json and prints its path as `runsDoc` and this run's entry as `run`: {run, end, n (chats reached),
+    of (chats due), added, why ("done", "limit" or "error"), sched, and when there are any: left, failed, later (how
+    many waited for How often), missed}. A missing SKIPPED.json is {} (a one-chat page has no refresh/skipped)."""
     meta = _load(meta_file)
-    sk = _load(skipped_file)
+    sk = _load(skipped_file) if os.path.exists(skipped_file) else {}
     keys = sk.get("keys") if isinstance(sk, dict) and isinstance(sk.get("keys"), list) else []
     cs = chats_of(meta)
     # a chat without a whole-number order comes after the others, as on the page
@@ -538,6 +640,7 @@ def run_plan_cmd(meta_file, skipped_file, done=(), started=None, stop=False, sch
     }
     if nxt:
         out["status"] = {"state": "running", "startedAt": _now_iso(), "step": "scan", "by": "refresh " + nxt}
+        out["status"].update({"run": run_at, "i": len(done) + 1, "of": len(order)})
     elif done or stop:
         out["status"] = {"state": "error" if stop else "done", "finishedAt": _now_iso()}
         out["skippedDoc"] = {"keys": left, "at": _now_iso(), "run": run_at}
@@ -545,6 +648,18 @@ def run_plan_cmd(meta_file, skipped_file, done=(), started=None, stop=False, sch
         out["skippedDoc"]["last"] = dict(keep, **{k: run_at for k in done if k in cs and k not in failed})
         if left:  # why they weren't reached, for the page's note: the time limit, or a failure that stopped the run
             out["skippedDoc"]["why"] = "stopped" if stop else "time"
+        if runs_file:
+            entry = {"run": run_at, "end": _now_iso(), "n": len(done), "of": len(order)}
+            if isinstance(added, int) and not isinstance(added, bool) and added >= 0:
+                entry["added"] = added
+            entry.update({"why": "error" if stop else "limit" if left else "done", "sched": bool(scheduled)})
+            got = [("left", left), ("failed", [k for k in done if k in failed]), ("later", len(later))]
+            entry.update({k: v for k, v in got if v})
+            rd = _load(runs_file) if os.path.exists(runs_file) else {}
+            path = os.path.join(os.path.dirname(os.path.abspath(runs_file)), "runs-doc.json")
+            _dump(runs_doc(meta, rd, entry, t0), path)
+            out["runsDoc"] = path
+            out["run"] = entry
     elif later:  # a scheduled run with no chat due still records that it ran
         out["status"] = {"state": "done", "finishedAt": _now_iso(), "added": 0, "due": 0}
     print(json.dumps(out, indent=1))
@@ -3905,7 +4020,9 @@ if __name__ == "__main__":
         dn = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--done=")]
         sa = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--started=")]
         fl = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--failed=")]
-        if len(a) != 2:
+        rf = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--runs=")]
+        ad = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--added=")]
+        if len(a) != 2 or (ad and not ad[0].isdigit()):
             sys.exit(__doc__)
         flags = sys.argv[2:]
         run_plan_cmd(
@@ -3916,6 +4033,8 @@ if __name__ == "__main__":
             "--stop" in flags,
             "--scheduled" in flags,
             fl[0].split(",") if fl else (),
+            rf[0] if rf else None,
+            int(ad[0]) if ad else None,
         )
     elif cmd == "allchats":
         a = [x for x in sys.argv[2:] if not x.startswith("--")]
