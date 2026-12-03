@@ -2,6 +2,19 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.87.0] - 2026-12-03
+**One rule for `versions` and `coverage`, whichever chat or group a run refreshed** (B102 #200, the owner's pick: option A). MINOR (skill procedure; the `coverage` sentence users see). Page 11.0 and helper 5.4 (both unchanged).
+
+### Fixed
+- **Seen (owner, Dec 2, read only):** the added chats' `meta/chat-KEY.versions` stayed as one morning run wrote them (an older page and helper, with Claude in Chrome's labels in `browsers.*.name`), while later runs wrote only `lastRefresh`; one chat's `coverage` named a refresh from the night before by its time alone. Cause: the references disagreed. `database.md` › Versions said to write `versions` with every `lastRefresh` (so a run put it in an added chat's own record), `chats.md` said not to write it for an added chat, and `groups.md` put it in the group's record; v1.86's rule to drop a stored `name` only ran with a `versions` write, so it never reached those records. And SKILL.md's nothing-new path (step 3) wrote `{lastRefresh, versions}` while step 7 says every path writes `{lastRefresh, coverage, versions}`.
+
+### Changed
+- **`versions` goes only to `meta/chat`** (refresh SKILL.md step 7, `references/database.md` › Versions, `references/chats.md` › Writes, `references/groups.md` step 7): every run writes it there with its Chrome's `browsers` entry, whichever chat or group it refreshed, so a Chrome used only for groups now reaches Settings › Your Chromes. An added chat's or group's run writes `meta/chat` `{versions}` without `refresh`: `refresh` stays the first chat's copy of `meta/chat.lastRefresh`, which the page compares it with. A chat's or group's own record gets `{lastRefresh, coverage}`, never `versions`.
+- **`coverage` on every run:** nothing-new runs write it too (SKILL.md step 3, troubleshooting's "nothing left to build" and its `catchup.py` message, chats.md's Nothing new), and it starts with the run's `lastRefresh`: "Refreshed Wed Dec 2, 1:58 PM: nothing new." (`references/database.md`).
+- SKILL.md stays under its 20 KB cap (19,992 bytes): step 1 drops a sentence of rationale. `database.md`'s copies in setup and replies by `npm run sync`. STATUS, DECISIONS (Chromes). Backlog: B102 done; its live check goes to L1. The one-time removal of the stale `versions` from the owner's added chats' and group's records is done by hand on their page after the release, not by the plugin.
+
+### Tests
+- Python (`test_tools.py`, new `TestOneVersionsRule`): every `` `meta/chat` `{lastRefresh, …}` `` write in the skill names `lastRefresh, coverage, versions` and every `` `meta/chat-KEY` `` one `lastRefresh, coverage` (SKILL.md's nothing-new path and step 7, troubleshooting, database.md, chats.md, groups.md, and `catchup.py`'s message); SKILL.md step 7, database.md › Versions, chats.md › Writes and groups.md step 7 each say `versions` goes only to `meta/chat`, whichever chat or group the run refreshed, and the three references give the `meta/chat` `{versions}` write without `refresh`; a group's record no longer lists `versions`; `coverage` is written by every run and carries its date. All three failed on v1.86.0's text. `test_lastrefresh_is_always_written_with_versions` now leaves out a chat's or group's own record.
 ## [1.86.1] - 2026-12-02
 **The owed-photos count is checked after an import** (B101 #199, the owner's pick: option B). PATCH (a page fix). Page 11.0; helper 5.4 (unchanged).
 

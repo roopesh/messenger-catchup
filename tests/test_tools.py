@@ -900,9 +900,11 @@ class TestUpdateNotice(unittest.TestCase):
         texts.update({"references/" + f: in_skill("references", f) for f in REFERENCES})
         found = collections.Counter()
         for name, text in texts.items():
-            for lit in re.findall(r"\{lastRefresh[^}]*\}", text):
+            for m in re.finditer(r"\{lastRefresh[^}]*\}", text):
+                if text[: m.start()].endswith("`meta/chat-KEY` `"):
+                    continue  # B102: a chat's or group's own record; its versions go to meta/chat (TestOneVersionsRule)
                 found[name] += 1
-                self.assertIn("versions", lit, name + ": " + lit)
+                self.assertIn("versions", m.group(0), name + ": " + m.group(0))
         self.assertGreaterEqual(found["SKILL.md"], 2, "the nothing-new path and step 7")
         self.assertGreaterEqual(sum(found.values()), 5)
         step7 = re.search(r"^7\. .*$", skill, re.M).group(0)
@@ -915,7 +917,10 @@ class TestUpdateNotice(unittest.TestCase):
         self.assertIn(
             '`lastRefresh`: the time in `meta/chat.tz` as `Ddd Mon D, H:MM AM` ("Fri Nov 20, 9:04 AM")', self.versions
         )
-        self.assertIn("{lastRefresh, coverage, versions:{page, helper, refresh, browsers:", self.versions)
+        self.assertIn(
+            "`{lastRefresh, coverage, versions}` in one pinned update, `versions` as `{page, helper, refresh, browsers:",
+            self.versions,
+        )
 
     def test_page_version_check_goes_both_ways(self):
         skill = in_skill("SKILL.md")
@@ -1002,6 +1007,81 @@ class TestUpdateNotice(unittest.TestCase):
             test.page = self.page + "\n" + bad
             with self.assertRaises(AssertionError, msg=bad):
                 test.test_page_never_writes_versions()
+
+
+class TestOneVersionsRule(unittest.TestCase):
+    """B102 (#200): the references disagreed on who writes `versions`. database.md said with every `lastRefresh` (so a
+    run put one in an added chat's own record), chats.md said not for an added chat, and groups.md put it in the group's
+    record; the stale copies kept Claude in Chrome's labels. And SKILL.md's nothing-new path (step 3) left out the
+    `coverage` step 7 writes. One rule now: every run writes `versions` to `meta/chat` only, whichever chat or group it
+    refreshed; a chat's or group's own record gets `{lastRefresh, coverage}`, nothing-new runs included."""
+
+    RULE = "`versions` goes only to `meta/chat`"
+
+    def docs(self):
+        return {
+            "SKILL.md step 7": step(in_skill("SKILL.md"), 7),
+            "database.md › Versions": section(in_skill("references", "database.md"), "Versions"),
+            "chats.md › Writes": bullet(in_skill("references", "chats.md"), "Writes (step 7)."),
+            "groups.md step 7": step(section(in_skill("references", "groups.md"), "A refresh of a group"), 7),
+        }
+
+    def test_every_write_of_a_record_names_the_same_fields(self):
+        """Each `<doc>` `{lastRefresh, …}` write in the skill: `meta/chat` (the first chat) gets lastRefresh, coverage
+        and versions; `meta/chat-KEY` (an added chat or a group) lastRefresh and coverage, never versions. Nothing-new
+        paths are among them (SKILL.md step 3, troubleshooting's "nothing left to build", chats.md's Nothing new)."""
+        texts = {"SKILL.md": in_skill("SKILL.md")}
+        texts.update({"references/" + f: in_skill("references", f) for f in REFERENCES})
+        want = {"meta/chat": ["lastRefresh", "coverage", "versions"], "meta/chat-KEY": ["lastRefresh", "coverage"]}
+        found = collections.Counter()
+        for name, text in texts.items():
+            for doc, body in re.findall(r"`(meta/chat(?:-KEY)?)`(?: update)? `\{(lastRefresh[^}]*)\}", text):
+                found[name, doc] += 1
+                self.assertEqual([k.strip() for k in body.split(",")], want[doc], "%s: %s {%s}" % (name, doc, body))
+        for where in (
+            ("SKILL.md", "meta/chat"),
+            ("references/troubleshooting.md", "meta/chat"),
+            ("references/database.md", "meta/chat"),
+            ("references/database.md", "meta/chat-KEY"),
+            ("references/chats.md", "meta/chat-KEY"),
+            ("references/groups.md", "meta/chat-KEY"),
+        ):
+            self.assertTrue(found[where], "%s: no %s {lastRefresh, …} write" % where)
+        self.assertGreaterEqual(found["SKILL.md", "meta/chat"], 2, "SKILL.md: step 3's nothing new and step 7")
+        # catchup.py's "nothing left to build" names the same nothing-new write
+        self.assertIn(
+            "Write only meta/chat {lastRefresh, coverage, versions} (an added chat: references/chats.md › Writes)",
+            in_skill("scripts", "catchup.py"),
+        )
+
+    def test_the_four_docs_give_one_rule(self):
+        """SKILL.md step 7, database.md › Versions, chats.md › Writes and groups.md step 7 say the same: versions only in
+        meta/chat. An added chat's or group's run writes it there too, without `refresh` (that copies meta/chat's
+        lastRefresh, the first chat's: a different one makes the page say an older skill ran), so a Chrome used only
+        for groups still reaches Your Chromes."""
+        for name, text in self.docs().items():
+            self.assertIn(self.RULE, text, name)
+            self.assertIn("whichever chat or group", text, name)
+        db, chats, groups = (
+            self.docs()[k] for k in ("database.md › Versions", "chats.md › Writes", "groups.md step 7")
+        )
+        for name, text in (("database.md", db), ("chats.md", chats), ("groups.md", groups)):
+            self.assertIn("`meta/chat` `{versions}`", text, name)
+            self.assertIn("without `refresh`", text, name)
+        self.assertIn('`{versions:{page, helper, browsers:{"<deviceId>":{helper, at}}}}`', db)
+        self.assertNotIn("belongs to the first chat", chats)
+        self.assertNotIn("don't write it for an added chat", chats)
+        self.assertNotIn("only `meta/chat-KEY`'s `lastRefresh`", chats, "a nothing-new run writes coverage too")
+        # a group's record no longer lists versions among its fields
+        groups_db = re.search(r"A group's `meta/chat-KEY` holds .*?\)\.", in_skill("references", "database.md"))
+        self.assertIn("`coverage` (never `versions`", groups_db.group(0))
+
+    def test_coverage_names_its_date_on_every_run(self):
+        """A nothing-new run rewrites coverage too, and the sentence carries the run's date, so it never names an older
+        run by its time alone (#200: "Refresh 777 (9:32 PM)" a day later)."""
+        meta = in_skill("references", "database.md").split("\n")[4]
+        self.assertIn("written by every run, nothing new included", meta)
+        self.assertIn('"Refreshed Wed Dec 2, 1:58 PM: nothing new."', meta)
 
 
 class TestDaySummaries(unittest.TestCase):
