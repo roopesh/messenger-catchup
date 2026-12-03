@@ -11,7 +11,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 
 | ID | P | Type | Title |
 |---|---|---|---|
-| B102 | P2 | bug | Added chats' records keep stale `versions` (with Claude in Chrome's labels) and `coverage`: the references disagree on who writes `versions` (#200) |
 | B66 | P3 | bug | Under All chats, the refresh note (`#refresh-st`) still says "The choice above only filters what's shown", though the Show messages box it refers to is hidden there |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
@@ -28,28 +27,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
-
-### B102 · P2 · Added chats' records keep stale `versions` (with Claude in Chrome's labels) and `coverage` (#200)
-- **Seen (the owner's page, Dec 2, v1.86.0; read only):** the three added Messenger chats' `meta/chat-KEY.versions` were written by one run at 11:03–11:06 AM Pacific (page 10.4, helper 5.3, `refresh` "Wed Dec 2, 11:03 AM"), and both `browsers` entries in each still hold a `name` (the extension's "Browser N" labels). Later runs wrote those records' `lastRefresh` (up to 2:01 PM) and left `versions` alone. The group's record has a current `versions` (page 10.9, helper 5.4, no `name`). One added chat's `coverage` names "Refresh 777 (9:32 PM)" from Dec 1, though its `lastRefresh` is 1:58 PM Dec 2: its later runs brought nothing new.
-- **Cause, `versions`: the references disagree.**
-  - `references/chats.md` › Writes: an added chat's run doesn't write `versions`; it belongs to the first chat.
-  - `references/groups.md` step 7: a group's run writes `meta/chat-KEY` `{lastRefresh, coverage, versions}`.
-  - `references/database.md` › Versions: "Write it with every `lastRefresh`", in the `meta/chat` update, with no exception for added chats. With `--chat=KEY`, a run's `meta/chat` is `meta/chat-KEY` (`catchup.py` `doc_path`).
-  - So a run that followed database.md (the 11 AM one) wrote `versions` to each added chat, and the runs that follow chats.md never write it there again. v1.86's rule to drop a stored `name` applies only in the same update as a `versions` write, so it never reaches these records.
-- **Cause, `coverage`:** by design, but the sentence has no date. chats.md: a nothing-new run writes only `lastRefresh`, so `coverage` names the last refresh that brought messages, by its time alone. For the first chat, SKILL.md disagrees with itself: step 3 (nothing new: `{lastRefresh, versions}`) against step 7 ("every path to step 7, nothing-new included": `{lastRefresh, coverage, versions}`). database.md › Versions says the same as step 7.
-- **What reads them (page code, v1.86.0):**
-  - The update notices and Settings › Your Chromes read only `meta/chat`'s `versions` (`renderUpdates` and `chromeList` both use `S.page`).
-  - For an added chat, `S.meta` lays the chat's record over the page's fields (`setMeta(Object.assign(pagePart(S.page), S.chatMeta))`), so a stale `versions` hides the page's there. Nothing reads `S.meta.versions`.
-  - `coverage` is shown: in the chat's help list, after "Stored: N messages, #a to #b." (`#cov`, from `S.meta.coverage`).
-  - A group run's `browsers` entry lands only in the group's record, so a Chrome used only for groups would be missing from Your Chromes.
-- **Reproduced:** a doc test (scratch, not committed) fails today on both counts: the three references' rules on `versions` for an added chat or group, and SKILL.md step 3 against step 7.
-- **Verified:** the ArtifactData tool's description: an `update` removes a field given as `{"__delete__": true}`, at any depth. So the clean-up is one pinned update per record.
-- **Options:**
-  - **A (recommended):** `versions` lives only in `meta/chat`. Every run writes its `versions`, with its Chrome's `browsers` entry, to `meta/chat`, whichever chat or group it refreshed. A chat's or group's own record gets `{lastRefresh, coverage}`. database.md › Versions, groups.md, chats.md and SKILL.md all say this, and a skill-text test checks it. `coverage` is written on every run, nothing-new included, with the date ("Refresh 787 (Wed Dec 2, 1:58 PM): nothing new."). Plus a one-time write to the owner's page, which picking A approves: remove `versions` (and the labels stored in it) from the four added records (three chats and one group), each update pinned.
-  - **B:** A without the one-time write. The stale copies stay: nothing reads them, but they keep the labels the owner asked never to see stored (#193).
-  - **C:** keep each chat's `versions` current: every run also writes `versions` to the chat's own record, with no `name`. That's more writes for data nothing reads, and the labels go only as each chat next refreshes.
-- **Version:** MINOR (SKILL.md and reference procedure changes; the `coverage` wording users see). The page and helper are unchanged. database.md has 3 copies (setup, replies); groups.md and chats.md have one each.
-- **Tests:** `test_tools` checks that SKILL.md, database.md, chats.md and groups.md give one rule for `versions` (only in `meta/chat`), and that a nothing-new run writes the same fields in each. After the one-time write, check the owner's records read only.
 
 ### B66 · P3 · A refresh note about a hidden box on All chats
 - **Seen (Nov 26, B56's scratch check on claude.ai):** under All chats, `renderRefresh` still ends the note with "The choice above only filters what's shown; it doesn't fetch anything.", but the Show messages box is hidden there (`body.allchats` hides the window, marker and strip). To do: leave that sentence out under All chats, or hide the note's second half there, with a page test.
@@ -214,6 +191,7 @@ Gathered from finished items when they were removed (Nov 14). The item each came
 - **A screen of photo replies (B91, #171, v1.80.0, helper 5.2):** the next run that meets a screen whose replies all answer photos or GIFs: `selfcheck` looks a screen or two further (`counts.further`) and the run goes on instead of stopping as "Messenger changed".
 - **A scheduled run's time limit (F46, #136, v1.69.0, page 8.8):** a scheduled run that reaches the owner's limit (`meta/chat.runMinutes`) stops there and leaves the remaining chats for the next run, saying which.
 - **The owed count checked after an import (B101, #199, v1.86.1, page 11.0):** on the owner's page, after the next import that stores photos, `meta/chat.photosOwed` matches what the photo blocks owe; if a `refresh/lastImport.owedWrite.reverted` shows up, it names the write that came back (compare its `at` with the import's): report it, and whether `repaired` is true.
+- **One `versions` rule (B102, #200, v1.87.0):** on the owner's page, after the one-time removal of the stale `versions` from the added records and the next run over every chat: no `meta/chat-KEY` holds `versions`; each chat's and the group's `coverage` starts with its own run's date and time, a nothing-new run's too; `meta/chat.versions.refresh` still matches `meta/chat.lastRefresh` (no "older copy of the skill" notice) after a refresh of an added chat or group alone; a Chrome used for a group run is listed in Your Chromes.
 - **Owed photos without the count (B90, #169, v1.78.0):** on the owner's main chat, the next photo or GIF imported owed is backfilled by the very next run, whatever `meta/chat.photosOwed` says (when the count missed it, scan-args' `BACKFILL` line ends "meta/chat.photosOwed didn't count #S"). When `photosOwed` lags again, `refresh/lastImport.owedWrite` names why (`failed` with the error, or `skipped:"lease"`). If it lags with no `owedWrite` (as in run 744: two owed slots the import's own view didn't count), the slots came from another writer: look for another page tab, or the scheduled session's end-of-run `meta/chat` write from a copy.
 - **Verify retry (B65, #81, v1.51.1):** on the next busy evening runs of the owner's busiest added chat, a verify that stalls shows `mode:"retry"` and passes in the same run; if one still fails, its `seen` says whether the list loaded nothing (`[25, 25]`-like) or Messenger stopped partway.
 - **GIFs (F39, v1.52.0):** the first refresh with helper 3.7 in Tampermonkey: whether Tampermonkey asks the owner to approve the new download permission on the update, the first stored GIF on the owner's page (a still that plays on hover or tap), a packed GIF's still (its day pack preview) and play, and that photos still download with the helper running under a permission (it falls back to Tampermonkey's download if the page's own fetch fails).
