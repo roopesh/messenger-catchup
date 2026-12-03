@@ -193,6 +193,18 @@ class TestAcrossChatsRereadsMarkers(unittest.TestCase):
         self.assertIn("a group's `caughtUpAt` too", s)
 
 
+class TestAcrossChatsLeavesDoneOut(unittest.TestCase):
+    """F53 (#201): a Needs you item marked done on the page stays out of the summary across chats"""
+
+    def test_done_mentions_left_out(self):
+        s = section(in_skill("references", "chats.md"), "The summary across chats")
+        self.assertIn(
+            "nor one they marked done on the page, F53: `get` each chat's `meta/needs` or `meta/needs-KEY`", s
+        )
+        self.assertIn("leave out a mention whose message numbers are all in its entries' `i`", s)
+        self.assertIn("- `meta/needs` (F53, page 11.1+;", in_skill("references", "database.md"))
+
+
 class TestVersions(unittest.TestCase):
     def test_helper_version_strings_agree(self):
         src = in_skill("assets", "helper.user.js")

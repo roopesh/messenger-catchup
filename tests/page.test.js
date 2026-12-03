@@ -22822,6 +22822,492 @@ async function markRead() {
   ok(p.errors.length === 0, 'F50: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* F53 (#201): a ✓ Done on each Needs you item (a chat's Summary, a group's Summary, All chats' cards), kept page-only
+   in meta/needs (meta/needs-KEY), one field per item; done items leave every list and count and fold into a closed
+   "Dismissed (N)" with Undo. Option B: one comes back when a newer message joins its conversation or replies to it (a
+   group: a newer comment in its thread), or when its mention gains a number or its notification is re-topped. */
+async function needsDone() {
+  const G = '1000000000000003';
+  const PID = '2000000000000301';
+  const CA = '4000000000000301';
+  const ago = m => new Date(Date.now() - m * 60000).toISOString();
+  const LI = ago(120);
+  const N1 = {
+    id: '7000000000000201',
+    kind: 'group_comment_mention',
+    group: G,
+    post: PID,
+    comment: CA,
+    unread: true,
+    text: 'Ben mentioned you in a comment in Gear Swap.',
+    at: LI,
+  };
+  const N2 = {
+    id: '7000000000000202',
+    kind: 'group_comment_reply',
+    group: G,
+    post: '2000000000000399',
+    comment: '4000000000000399',
+    unread: true,
+    text: 'Cy replied to your comment in Gear Swap.',
+    at: LI,
+  };
+  const cmtA = {
+    c: 1,
+    cid: CA,
+    rid: null,
+    parent: null,
+    who: 'Ben',
+    uid: '9102',
+    text: 'Sam, is the tripod still for sale?',
+    age: '2h',
+    firstSeen: LI,
+  };
+  const ment = (a, b) => [
+    { note: 'Trail: Ana asked you about the permit', refs: a.map(i => [i]) },
+    { note: 'Trail: Ben replied to you', refs: b.map(i => [i]) },
+  ];
+  const tsum = (a, b) => ({
+    version: 2,
+    convs: [],
+    open: [],
+    answered: [],
+    deals: [],
+    mentions: ment(a, b),
+    toI: 11,
+  });
+  const tthr = a => ({
+    convs: [
+      { id: 'a', title: 'Permit', members: a },
+      { id: 'b', title: 'Boots', members: [7, 8, 9] },
+    ],
+    links: {},
+    to: 11,
+    note: '',
+  });
+  const seed = {
+    chats: {
+      gear: {
+        kind: 'group',
+        name: 'Gear Swap',
+        tag: 'Gear',
+        color: 4,
+        order: 3,
+        state: 'active',
+        group: G,
+        url: 'https://www.facebook.com/groups/' + G + '/',
+        start: { days: 7 },
+        read: 'all',
+        rollup: true,
+      },
+    },
+    extra: {
+      'summary/current': tsum([5, 6], [8]),
+      'threading/current': tthr([4, 5, 6]),
+      'cam_threading/current': { convs: [{ id: 'c', title: 'Lenses', members: [5, 6] }], links: {}, to: 7, note: '' },
+      'meta/chat-gear': {
+        kind: 'group',
+        key: 'gear',
+        group: G,
+        groupName: 'Gear Swap',
+        nextP: 2,
+        lastImport: LI,
+        lastRefresh: 'Fri 9:10 AM',
+        lastNew: { posts: 0, comments: 0 },
+        notifs: [N1, N2],
+      },
+      ['gear_posts/p' + PID]: {
+        pid: PID,
+        n: 1,
+        who: 'Ana',
+        uid: '9100',
+        age: '3h',
+        text: 'Selling a tripod',
+        photos: [],
+        count: 1,
+        firstSeen: LI,
+        lastAct: LI,
+        at: LI,
+      },
+      ['gear_comments/p' + PID]: { pid: PID, comments: [cmtA] },
+    },
+  };
+  const p = await mcOpen(seed);
+  const nav = async pg => Object.fromEntries((await mcNav(pg || p)).map(([k, n]) => [k, n]));
+  const card = (k, pg) => mcText(pg || p, '#v-all .chatcard[data-chat="' + k + '"] .chatnums');
+  const fold = (pg, sel) =>
+    pg.evaluate(s => {
+      const g = document.querySelector(s);
+      return g ? g.querySelector(':scope > summary h3').textContent + (g.open ? ' open' : ' closed') : 'none';
+    }, sel);
+  const wr = (pg, path) => pg.evaluate(x => __rt.writes.filter(w => w.p === x).map(w => [w.op, w.v]), path);
+  const items = pg =>
+    pg.$$eval('#v-summary [data-blk="Needs you"] > .list > .item', ls =>
+      ls.map(l => l.querySelector('p').textContent.trim() + (l.querySelector('button.nd-btn') ? ' [Done]' : '')),
+    );
+  const navOk = await until(p, () => {
+    const b = document.querySelector('#chat-list button[data-key="all"] .cnt');
+    return b && /^6 /.test(b.textContent);
+  });
+  const n0 = await nav();
+  ok(
+    !!navOk && n0.all === 6 && n0.trail === 2 && n0.cam === 1 && n0.book === 1 && n0.gear === 2,
+    'F53: before any Done, the chat column counts Trail 2, Camera Club 1, Book Club 1, Gear Swap 2, All 6 ' +
+      JSON.stringify(n0),
+  );
+  ok(
+    (await p.$$eval(
+      '#v-all .chatcard .item.mention',
+      ls => ls.filter(l => l.querySelector('button.nd-btn')).length,
+    )) === 6,
+    "F53: every item on All chats' cards has a ✓ Done",
+  );
+  ok(
+    await p.evaluate(() => [...LIGHT.values()].every(v => !v.xu)),
+    'F53: with nothing marked done, All chats adds no listener (no threading or comments read)',
+  );
+
+  // All chats: Done on Camera Club's item writes meta/needs-cam and drops it from the card, the column and All
+  const chat0 = (await wr(p, 'meta/chat')).length;
+  await p.click('#v-all .chatcard[data-chat="cam"] .item.mention button.nd-btn');
+  const cam1 = await until(p, () => (__rt.get('meta/needs-cam') || {})['m6']);
+  ok(
+    !!cam1 &&
+      JSON.stringify(cam1.i) === '[6]' &&
+      cam1.top === 7 &&
+      /^\d{4}-/.test(cam1.at) &&
+      JSON.stringify((await wr(p, 'meta/needs-cam')).map(w => w[0])) === '["set"]',
+    "F53: Done on All chats' card stores the item in the added chat's meta/needs-cam: m6 {i: [6], top: 7, at} (" +
+      JSON.stringify(cam1) +
+      ')',
+  );
+  await until(p, () =>
+    /0 need you/.test(document.querySelector('#v-all .chatcard[data-chat="cam"] .chatnums').textContent),
+  );
+  const n1 = await nav();
+  ok(
+    /^6 new · 0 need you$/.test(await card('cam')) &&
+      (await fold(p, '#v-all .chatcard[data-chat="cam"] details.ndgrp')) === 'Dismissed (1) closed' &&
+      n1.cam === 0 &&
+      n1.all === 5,
+    'F53: the card says 0 need you with a closed Dismissed (1), and the column drops it (Cam 0, All 5) ' +
+      JSON.stringify([await card('cam'), n1]),
+  );
+  ok(
+    await until(p, () => !!LIGHT.get('cam').xu && !LIGHT.get('book').xu && !LIGHT.get('gear').xu),
+    'F53 (B): only the chat with an item done gets the one more listener (its threading) ' +
+      JSON.stringify(
+        await p.evaluate(() =>
+          [...LIGHT].map(([k, v]) => [k, !!v.xu, Object.keys(NEEDS.get(k === 'trail' ? '' : k) || {})]),
+        ),
+      ),
+  );
+  // Undo in the open fold brings it back and removes the field
+  await p.click('#v-all .chatcard[data-chat="cam"] details.ndgrp > summary');
+  ok(
+    /^Camera Club: someone asked you Cam #6\s*Done \w{3}, /.test(
+      await mcText(p, '#v-all .chatcard[data-chat="cam"] details.ndgrp .item.done'),
+    ),
+    'F53: Dismissed shows the item, what it cites and when it was done (' +
+      (await mcText(p, '#v-all .chatcard[data-chat="cam"] details.ndgrp .item.done')) +
+      ')',
+  );
+  await p.click('#v-all .chatcard[data-chat="cam"] details.ndgrp button.nd-btn');
+  ok(
+    (await until(p, () => !('m6' in (__rt.get('meta/needs-cam') || {})))) &&
+      (await until(p, () =>
+        /1 needs you/.test(document.querySelector('#v-all .chatcard[data-chat="cam"] .chatnums').textContent),
+      )) &&
+      (await wr(p, 'meta/needs-cam')).pop()[1].m6.__delete__ === true &&
+      (await fold(p, '#v-all .chatcard[data-chat="cam"] details.ndgrp')) === 'none' &&
+      (await nav()).all === 6 &&
+      (await until(p, () => !LIGHT.get('cam').xu)),
+    'F53: Undo removes the field ({__delete__}), the item and the counts come back, and the extra listener stops ' +
+      JSON.stringify([await wr(p, 'meta/needs-cam'), await card('cam'), await nav()]),
+  );
+
+  // a chat's Summary: Done on the first item writes one field to meta/needs; the list, the strip and the column drop it
+  await mcPick(p, 'trail');
+  await xsTab(p, 'summary');
+  const it0 = await items(p);
+  ok(
+    it0.length === 2 && it0.every(t => / \[Done\]$/.test(t)) && /2mentions of you/.test(await mcText(p, '#strip')),
+    "F53: a chat's Needs you has a ✓ Done on each item " + JSON.stringify(it0),
+  );
+  await p.click('#v-summary [data-blk="Needs you"] > .list > .item:first-child button.nd-btn');
+  const t1 = await until(p, () => (__rt.get('meta/needs') || {})['m5-6']);
+  await until(p, () => /1mentions of you/.test(document.getElementById('strip').textContent));
+  ok(
+    !!t1 &&
+      JSON.stringify(t1.i) === '[5,6]' &&
+      t1.top === 11 &&
+      JSON.stringify(await wr(p, 'meta/needs')) === JSON.stringify([['set', { 'm5-6': t1 }]]) &&
+      (await wr(p, 'meta/chat')).length === chat0,
+    "F53: Done writes one field to meta/needs, the item's numbers and the chat's newest (m5-6 {i: [5, 6], top: 11}); meta/chat is never written " +
+      JSON.stringify(await wr(p, 'meta/needs')),
+  );
+  const it1 = await items(p);
+  ok(
+    it1.length === 1 &&
+      /^Trail: Ben replied/.test(it1[0]) &&
+      /1mentions of you/.test(await mcText(p, '#strip')) &&
+      (await fold(p, '#v-summary details.ndgrp[data-needs="sum"]')) === 'Dismissed (1) closed' &&
+      (await nav()).trail === 1 &&
+      (await nav()).all === 5,
+    'F53: the item leaves Needs you, the strip says 1, a closed Dismissed (1) holds it, the column says Trail 1, All 5 ' +
+      JSON.stringify([it1, await nav()]),
+  );
+
+  // a second device (the phone, 390 px) on the same database sees it done; its Done reaches the open Mac page
+  const ph = await open(await p.evaluate(() => __rt.all()), PAGE, {
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  await mcPick(ph, 'trail');
+  await xsTab(ph, 'summary');
+  await until(ph, () => document.querySelector('#v-summary details.ndgrp'));
+  ok(
+    (await items(ph)).length === 1 &&
+      (await fold(ph, '#v-summary details.ndgrp[data-needs="sum"]')) === 'Dismissed (1) closed',
+    'F53: a second device shows the same item in Dismissed (1) and one item left',
+  );
+  await ph.click('#v-summary details.ndgrp > summary');
+  const fit = pg =>
+    pg.evaluate(() => ({
+      sw: document.documentElement.scrollWidth,
+      w: innerWidth,
+      btn: Math.max(
+        ...[...document.querySelectorAll('section.view:not([hidden]) button.nd-btn')].map(b =>
+          Math.round(b.getBoundingClientRect().right),
+        ),
+      ),
+    }));
+  const f1 = await fit(ph);
+  ok(
+    f1.sw <= f1.w && f1.btn <= f1.w,
+    'F53: at 390 px Summary, Dismissed open, scrolls no wider than the screen ' + JSON.stringify(f1),
+  );
+  await ph.click('#v-summary [data-blk="Needs you"] > .list > .item button.nd-btn');
+  const m8 = await until(ph, () => (__rt.get('meta/needs') || {}).m8);
+  await p.evaluate(async v => (await claude.use('db')).doc('meta/needs').update({ m8: v }), m8);
+  ok(
+    (await until(p, () => !document.querySelector('#v-summary [data-blk="Needs you"] > .list > .item'))) &&
+      (await fold(p, '#v-summary details.ndgrp[data-needs="sum"]')) === 'Dismissed (2) closed' &&
+      /0mentions of you/.test(await mcText(p, '#strip')) &&
+      /You've marked everything that named you or replied to you done/.test(
+        await mcText(p, '#v-summary [data-blk="Needs you"]'),
+      ) &&
+      (await nav()).trail === 0,
+    "F53: another device's Done reaches an open page as it arrives: Dismissed (2), the strip 0, Trail 0 in the column",
+  );
+  ok(ph.errors.length === 0, 'F53: no page errors on the phone ' + JSON.stringify(ph.errors));
+  await ph.context().close();
+
+  // B: a newer message joins the permit's conversation (#12 in "a"): it comes back as before, without "done"
+  await p.evaluate(t => __rt.write('threading/current', t), tthr([4, 5, 6, 12]));
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 1);
+  const it2 = await items(p);
+  ok(
+    it2.length === 1 &&
+      /^Trail: Ana asked you about the permit.* \[Done\]$/.test(it2[0]) &&
+      !/Done \w{3},/.test(await mcText(p, '#v-summary [data-blk="Needs you"] > .list > .item')) &&
+      (await fold(p, '#v-summary details.ndgrp[data-needs="sum"]')) === 'Dismissed (1) closed' &&
+      /1mentions of you/.test(await mcText(p, '#strip')) &&
+      (await nav()).trail === 1,
+    'F53 (B): a newer message in its conversation brings the item back as before (✓ Done, not "done"), in the strip and the column too ' +
+      JSON.stringify(it2),
+  );
+  // B on All chats (another chat, its threading read only while it has an entry): a reply to Camera Club's #6
+  await mcPick(p, 'all');
+  await p.click('#v-all .chatcard[data-chat="cam"] .item.mention button.nd-btn');
+  await until(p, () =>
+    /0 need you/.test(document.querySelector('#v-all .chatcard[data-chat="cam"] .chatnums').textContent),
+  );
+  await until(p, () => LIGHT.get('cam').thr);
+  await p.evaluate(() =>
+    __rt.write('cam_threading/current', {
+      convs: [{ id: 'c', title: 'Lenses', members: [5, 6] }],
+      links: { 8: [6, 'r'] },
+      to: 8,
+      note: '',
+    }),
+  );
+  ok(
+    (await until(p, () =>
+      /1 needs you/.test(document.querySelector('#v-all .chatcard[data-chat="cam"] .chatnums').textContent),
+    )) &&
+      (await fold(p, '#v-all .chatcard[data-chat="cam"] details.ndgrp')) === 'none' &&
+      (await nav()).cam === 1,
+    'F53 (B): on All chats, a newer reply to a done item of another chat brings it back in its card and the column',
+  );
+  // a rebuilt mention that gains a number (#9) comes back by itself
+  await p.evaluate(s => __rt.write('summary/current', s), tsum([5, 6], [8, 9]));
+  await mcPick(p, 'trail');
+  await xsTab(p, 'summary');
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 2);
+  ok(
+    (await fold(p, '#v-summary details.ndgrp[data-needs="sum"]')) === 'none' && (await nav()).trail === 2,
+    'F53: a rebuilt mention with a newer number comes back by itself (both items back, no Dismissed)',
+  );
+
+  // a group's Summary: Done on a comment stores its id and its matched notification, so All chats drops that too
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  await xsTab(p, 'summary');
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 2);
+  const g0 = await items(p);
+  ok(
+    g0.length === 2 && /^Ben named you: “Sam, is the tripod/.test(g0[0]) && /^Cy replied/.test(g0[1]),
+    "F53: a group's Needs you lists the comment (its notification matched to it) and the other notification, each with ✓ Done " +
+      JSON.stringify(g0),
+  );
+  await p.click('#v-summary [data-blk="Needs you"] > .list > .item:first-child button.nd-btn');
+  const gc = await until(p, () => (__rt.get('meta/needs-gear') || {})['c' + '4000000000000301']);
+  ok(
+    !!gc &&
+      gc.t === LI &&
+      gc.p === PID &&
+      gc.k === CA &&
+      JSON.stringify(gc.n) === JSON.stringify({ [N1.id]: LI }) &&
+      JSON.stringify((await wr(p, 'meta/needs-gear')).map(w => w[0])) === '["set"]',
+    "F53: a group comment's Done stores c<cid> in meta/needs-gear with its firstSeen, post, id and matched notification " +
+      JSON.stringify(gc),
+  );
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 1);
+  ok(
+    (await fold(p, '#v-summary details.ndgrp[data-needs="sum"]')) === 'Dismissed (1) closed' &&
+      (await until(p, () => /^1 /.test(document.querySelector('#chat-list button[data-key="gear"] .cnt').textContent))),
+    "F53: the comment folds into Dismissed (1), and the group's count in the column drops its matched notification (1)",
+  );
+  // B: someone replies to the comment after the press; with Trail on screen, All chats reads Gear's comments for it
+  await mcPick(p, 'trail');
+  await mcPick(p, 'all');
+  ok(
+    /1 needs you/.test(await card('gear')) && (await until(p, () => LIGHT.get('gear').cm)),
+    "F53: All chats' Gear card counts 1, and reads Gear's comments while it has an item done",
+  );
+  await p.evaluate(
+    ([pid, a]) =>
+      __rt.write('gear_comments/p' + pid, {
+        pid,
+        comments: [
+          a,
+          {
+            c: 2,
+            cid: a.cid,
+            rid: '5000000000000302',
+            parent: a.cid,
+            who: 'Dee',
+            uid: '9103',
+            text: 'Still around, Ben?',
+            age: '1m',
+            firstSeen: new Date(Date.now() + 1000).toISOString(),
+          },
+        ],
+      }),
+    [PID, cmtA],
+  );
+  ok(
+    (await until(p, () =>
+      /2 need you/.test(document.querySelector('#v-all .chatcard[data-chat="gear"] .chatnums').textContent),
+    )) && (await nav()).gear === 2,
+    "F53 (B): a newer reply in the comment's thread brings it back on All chats (Gear 2)",
+  );
+  // a notification Done from All chats, then Facebook re-tops it (same id, newer at): it comes back
+  await p.click('#v-all .chatcard[data-chat="gear"] .item.mention:nth-child(2) button.nd-btn');
+  const gn = await until(p, () => (__rt.get('meta/needs-gear') || {})['n' + '7000000000000202']);
+  ok(
+    !!gn &&
+      gn.t === LI &&
+      (await until(p, () =>
+        /1 needs you/.test(document.querySelector('#v-all .chatcard[data-chat="gear"] .chatnums').textContent),
+      )),
+    "F53: Done on a group's notification on All chats stores n<id> with its at, and the card drops it " +
+      JSON.stringify(gn),
+  );
+  await p.evaluate(at => {
+    const m = __rt.get('meta/chat-gear');
+    m.notifs = m.notifs.map(n => (n.id === '7000000000000202' ? Object.assign({}, n, { at }) : n));
+    __rt.write('meta/chat-gear', m);
+  }, ago(1));
+  ok(
+    await until(p, () =>
+      /2 need you/.test(document.querySelector('#v-all .chatcard[data-chat="gear"] .chatnums').textContent),
+    ),
+    'F53 (B): a notification re-topped with a newer at comes back',
+  );
+
+  // entries at or below the marker are dropped at the next write: Trail marked through #7, then Done on #8-#9
+  await p.evaluate(() => __rt.write('meta/chat', Object.assign(__rt.get('meta/chat'), { caughtUpI: 7 })));
+  await mcPick(p, 'trail');
+  await xsTab(p, 'summary');
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 1);
+  await p.click('#v-summary [data-blk="Needs you"] > .list > .item button.nd-btn');
+  await until(p, () => (__rt.get('meta/needs') || {})['m8-9']);
+  const tw = (await wr(p, 'meta/needs')).pop();
+  ok(
+    tw[0] === 'update' &&
+      JSON.stringify(Object.keys(tw[1]).sort()) === '["m5-6","m8-9"]' &&
+      tw[1]['m5-6'].__delete__ === true &&
+      JSON.stringify(Object.keys(await get(p, 'meta/needs')).sort()) === '["m8","m8-9"]',
+    "F53: a write drops the chat's entries at or below caughtUpI (m5-6) in the same update, and keeps m8 " +
+      JSON.stringify(tw),
+  );
+  // a group's: marked caught up, then Done on a newer notification drops c<cid> and n<id> (stored at LI)
+  const N3 = Object.assign({}, N2, { id: '7000000000000203', text: 'Dee mentioned you in Gear Swap.', at: ago(-2) });
+  await mcPick(p, 'gear');
+  await xsTab(p, 'summary');
+  await until(p, () => document.querySelector('#v-summary #caught'));
+  await p.click('#v-summary #caught');
+  await until(p, () => (__rt.get('meta/chat-gear') || {}).caughtUpAt);
+  await p.evaluate(n3 => {
+    const m = __rt.get('meta/chat-gear');
+    m.notifs = [n3].concat(m.notifs);
+    __rt.write('meta/chat-gear', m);
+  }, N3);
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 1);
+  await p.click('#v-summary [data-blk="Needs you"] > .list > .item button.nd-btn');
+  await until(p, () => (__rt.get('meta/needs-gear') || {})['n7000000000000203']);
+  const gw = (await wr(p, 'meta/needs-gear')).pop();
+  ok(
+    JSON.stringify(Object.keys(gw[1]).sort()) === '["c4000000000000301","n7000000000000202","n7000000000000203"]' &&
+      gw[1]['c4000000000000301'].__delete__ === true &&
+      gw[1]['n7000000000000202'].__delete__ === true &&
+      JSON.stringify(Object.keys(await get(p, 'meta/needs-gear'))) === '["n7000000000000203"]',
+    "F53: a group's write drops the entries at or before its caughtUpAt in the same update " + JSON.stringify(gw),
+  );
+  ok(
+    await p.evaluate(
+      () =>
+        chatPath({ key: 'cam' }, 'meta/needs') === 'meta/needs-cam' &&
+        chatPath({ home: true }, 'meta/needs') === 'meta/needs',
+    ),
+    "F53: an added chat's or group's done items live in meta/needs-KEY, the first chat's in meta/needs",
+  );
+  ok(
+    (await wr(p, 'meta/chat')).filter(w => w[1] && 'm5-6' in w[1]).length === 0,
+    'F53: nothing of it reaches meta/chat',
+  );
+
+  // phone width: All chats with every Dismissed open scrolls no wider than the screen
+  const ph2 = await open(await p.evaluate(() => __rt.all()), PAGE, {
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  await until(ph2, () => document.querySelectorAll('#v-all details.ndgrp').length === 2);
+  await ph2.$$eval('#v-all details.ndgrp', ds => ds.forEach(d => (d.open = true)));
+  const f2 = await fit(ph2);
+  ok(
+    f2.sw <= f2.w && f2.btn <= f2.w,
+    "F53: at 390 px All chats, its cards' Dismissed open, scrolls no wider than the screen " + JSON.stringify(f2),
+  );
+  ok(ph2.errors.length === 0, 'F53: no page errors on the phone (All chats) ' + JSON.stringify(ph2.errors));
+  await ph2.context().close();
+  ok(p.errors.length === 0, 'F53: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 /* ---------- F51: the chats in a column on the left (from 960 px) or a folded "Chats (N)" list (under it) ----------
    At 1440 and 1000 px wide and at phone width (390), with 2 and 12 chats: no sideways scroll, nothing covers the
    content, one click switches, the folded list opens, switches and folds again, and each entry's state and count read
@@ -23221,6 +23707,7 @@ const SECTIONS = {
   chatColumn,
   caughtUp,
   markRead,
+  needsDone,
   importSwitch,
   groupsLinked,
   reactions,
