@@ -12,6 +12,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B103 | P2 | bug | Helper `post` refuses every reply to a photo-only message: the stored text "One image attached" never matches the reply bar's "Image" (#202) |
+| B104 | P2 | bug | Photos stored since Dec 1 carry Messenger's label ("One image attached") as their text (#207) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -25,6 +26,20 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 
 ## Bugs
+
+### B104 · P2 · Photos stored since Dec 1 carry Messenger's label as their text (#207)
+- **Seen (B103's intake, the owner's page, read only):** since Dec 1 (between 12:44 and 2:25 PM Pacific), every photo-only message is stored with `b` set to Messenger's label text. In the main chat's chunks from #17000 on: 186 photos before #19530 have an empty `b`. From #19530 to #20200, 60 photos (all with `p`, in 9 chunks) have `One image attached`, `N images attached` or `One image attached, titled <title>` (5 of the 6 titles end in "GIF"). Added chats weren't read.
+- **Effect:** wherever the page or `catchup.py` prints a photo's text, it prints the label ("One image attached [photo]"), and summaries, search, Stats word counts and reply snips (B103) see it as if the sender wrote it. Reply quotes (`q`) don't carry it.
+- **Cause (helper.user.js, the capture's message loop):** `lb` is the label after "At <time>, <name>: ". The body rule is: `a && !lb` gives an empty `b`; a body text `bt` that starts with `lb` is kept; otherwise **`lb` wins over `bt`**. A photo-only message used to have an empty label text, so `b = bt` (empty). Now its `lb` is the attachment line, so `b = lb`.
+- **Possible caption loss (unknown):** 12 of the ~2,500 messages before the switch are photos with text in `b`, and none of the 670 since. If a captioned photo's label is the bare attachment line while the caption is only in the body, the rule above drops the caption for the label. Treating a bare attachment label as empty falls through to `b = bt`, which would keep a caption either way.
+- **Options:**
+  - **A (recommended): stop storing it, and ignore what's stored.** The reader treats a label text that is only an attachment line (`^(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached(, titled .*)?$`) as empty. The page's import drops it too, so captures from helpers before the fix come in clean. The page's `msgsOf` and the cross-chat loaders, and `catchup.py`'s four chunk reads (`bootstrap`, `rx_sync`, `build` and `_pool`), treat a stored bare label on a photo as empty. No write to anyone's stored messages. Verified: the body rule in helper.user.js, `msgsOf` and `importCapture` in page.html, the `_in(…, "chunks")` reads in catchup.py (our code); the label forms and counts from the owner's data.
+  - **B: A, plus a one-time clean-up of the owner's page,** which picking B approves: set `b` to `""` on the stored bare labels (60 in 9 main-chat chunks, plus any in the added chats, counted first), one pinned chunk write each. The read-side rule is still needed for other users' pages and for backups. Verified: pinned `set`/`update` with `if_version` (the ArtifactData tool's description); the page's own chunk rewrite path (the repair at `chunks/` set and re-read) (our code).
+  - **C: display only.** Leave the reader and the data alone; the page and `catchup.py` hide a bare label wherever they print `b`. Every new photo keeps storing the label, and each new reader of `b` must remember the rule. Verified: as A's page and catchup.py reads.
+- **With B103:** A makes new rows queue as `[photo]` (an empty `b` gives the page's `[photo]` snip), but rows already queued with `One image attached` still need B103's B, and so does any label form A's pattern misses. Both need helper 5.5 and page 11.3, so they're best built and released together (one helper bump).
+- **Version (A):** PATCH (fix). Helper 5.4 → 5.5, page 11.2 → 11.3 (with B103 in one release), catchup.py.
+- **Tests:** a sim mode where photo-only messages carry the label text (the mock's `aria-label` body), and a case whose capture stores an empty `b` for each form and keeps a caption; a page test that imports a capture with label text and shows `[photo]`; a `test_catchup` case for a stored bare label. After the release, the owner's next photo is stored with an empty `b` (read only).
+- **The GIF titles** ("titled … GIF") are dropped with the label; the page shows the GIF itself (F39). Say if the title should be kept, for search.
 
 ### B103 · P2 · Helper `post` refuses every reply to a photo-only message (#202)
 - **Seen (a refresh run, Dec 2, plugin 1.86.0, page 10.9, helper 5.4, `helperPost:true`):** two queued replies to photo messages, both opened through More actions (`via:"menu"`), came back `wrong-reply-target` ("the "Replying to Ben" bar is missing or shows another message"), while the bar on screen read "Replying to Ben" with "Image" under it. Text replies in the same runs posted. Nothing was sent: the check refuses before typing. Until it's fixed, photo replies are posted by hand.
