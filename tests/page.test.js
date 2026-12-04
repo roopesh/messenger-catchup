@@ -20673,23 +20673,26 @@ async function reactionDigest() {
    to the top (B97) */
 async function reactionNotifs() {
   const G = '1000000000000001';
-  const p = await mcOpen({
-    chats: {
-      gear: {
-        kind: 'group',
-        name: 'Gear Swap',
-        tag: 'Gear',
-        color: 2,
-        order: 3,
-        state: 'active',
-        group: G,
-        url: 'https://www.facebook.com/groups/' + G + '/',
-        start: { days: 7 },
-        read: 'all',
-        rollup: true,
+  const p = await mcOpen(
+    {
+      chats: {
+        gear: {
+          kind: 'group',
+          name: 'Gear Swap',
+          tag: 'Gear',
+          color: 2,
+          order: 3,
+          state: 'active',
+          group: G,
+          url: 'https://www.facebook.com/groups/' + G + '/',
+          start: { days: 7 },
+          read: 'all',
+          rollup: true,
+        },
       },
     },
-  });
+    { clockAt: Date.UTC(2026, 11, 3, 12, 0, 0) },
+  );
   const note = (n, kind, text, unread) => ({
     id: String(7000000000000000 - n),
     kind,
@@ -20708,7 +20711,7 @@ async function reactionNotifs() {
   await mcPaste(p, gcap(G, [], {}, [A, B, R, D]), 'gear');
   const n0 = (await get(p, 'meta/chat-gear')).notifs;
   const need0 = (await mcNav(p)).find(x => x[0] === 'gear')[1];
-  await new Promise(z => setTimeout(z, 30));
+  await p.clock.fastForward(60000); /* a minute passes between the two imports, on the installed clock */
   const R2 = Object.assign({}, R, { text: 'Ben Brooks and 3 others like your comment.', age: '1m' });
   const A2 = Object.assign({}, A, { text: 'Cy Chen and 2 others mentioned you in a comment in Gear Swap.', age: '1m' });
   await mcPaste(p, gcap(G, [], {}, [R2, A2]), 'gear');
@@ -20723,9 +20726,9 @@ async function reactionNotifs() {
       n1[2].at === n0[2].at &&
       n1[0].id === A.id &&
       n1[0].text === A2.text &&
-      n1[0].at !== n0[0].at &&
+      Math.abs(Date.parse(n1[0].at) - Date.parse(n0[0].at) - 60000) < 2000 &&
       need0 === need1,
-    'B108: a stored reaction back with new text stays 3rd, with its `at`, and its new text; a mention back with new text is on top with a new `at` (B97); Needs you is unchanged (' +
+    'B108: a stored reaction back with new text stays 3rd, with its `at`, and its new text; a mention back with new text is on top with a new `at` a minute later (B97); Needs you is unchanged (' +
       JSON.stringify([
         n0.map(x => [x.id.slice(-2), x.at]),
         n1.map(x => [x.id.slice(-2), x.at, x.text.slice(0, 20)]),

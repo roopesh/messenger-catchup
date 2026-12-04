@@ -1709,17 +1709,19 @@
         /* B104 (5.5): Messenger's own text for an attachment ("One image attached") is not what the person wrote, so it
            is never stored as the message's text: lt is the label's text without it, and a body that is only the label
            (or starts with it on its own line) loses it. The caption, when there is one, is still in bt. lb stays whole
-           for the reply quote below, which looks the label up in the quoted text. */
-        const lt = ATT_LABEL.test(N(lb)) ? '' : lb;
+           for the reply quote below, which looks the label up in the quoted text. Only for a message that has an
+           attachment (hasAtt): a text-only message whose sender typed "3 photos attached" stays as written. */
+        const hasAtt = !!a || m.links.some(l => /messenger_media/.test(l)) || m.ph.srcs.length || m.ph.gif || m.vid;
+        const lt = hasAtt && ATT_LABEL.test(N(lb)) ? '' : lb;
         const bl = bt.split('\n');
-        if (bl.length > 1 && ATT_LABEL.test(N(bl[0]))) bt = bl.slice(1).join('\n').trim();
+        if (hasAtt && bl.length > 1 && ATT_LABEL.test(N(bl[0]))) bt = bl.slice(1).join('\n').trim();
         let b;
         if (a && !lt) b = '';
         else if (lt && N(bt).indexOf(N(lt)) === 0) b = bt;
         else if (lt) b = lt;
         else b = bt;
         if (a && lt && N(b) !== N(lt)) b = lt;
-        if (ATT_LABEL.test(N(b))) b = '';
+        if (hasAtt && ATT_LABEL.test(N(b))) b = '';
         {
           const del = lines
             .map(x => x.trim())

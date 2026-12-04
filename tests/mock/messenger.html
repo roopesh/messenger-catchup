@@ -110,7 +110,8 @@
    copy of B103's probe), mock_retarget=close (the first keystroke closes the reply bar, as Cancel does),
    mock_photolabel='{"100":"One image attached","110":"3 images attached"}' (those messages' label text after "Name: " is
    the given text, as Messenger writes for an attachment; a message with no photo becomes photo-only, one with photos
-   and a caption keeps its caption in the body: B104), mock_colonnick (with mock_group: Cy's shown name is
+   and a caption keeps its caption in the body: B104; mock_labeltext="106" makes those messages plain text whose body
+   is the label, with no photo: a sender who typed it), mock_colonnick (with mock_group: Cy's shown name is
    "Cy: Night Owl", a name that holds ": ": B105), mock_rxextra (on every other page load, counted in
    localStorage mock_rxextra_n, one extra message element with no reactions sits among the newest messages, as an
    odd element in the recheck range does: B106). Messages sent from the composer stay after a reload, below the others, as
@@ -218,7 +219,8 @@
         const pl = JSON.parse(MODE("photolabel") || "{}");
         if (pl[i] != null) {
           o.photolabel = pl[i];
-          if (!o.photo && !o.photos && !o.gif && !o.gifsearch) {
+          if ((MODE("labeltext") || "").split(",").includes(String(i))) o.b = pl[i];
+          else if (!o.photo && !o.photos && !o.gif && !o.gifsearch) {
             o.photo = true;
             o.b = "";
           }
