@@ -33,6 +33,10 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - run: |
+          python3 -c 'import _ssl' || true
+          ldd $(python3 -c 'import sys,glob;print(glob.glob(sys.prefix+"/lib/python3.12/lib-dynload/_ssl*.so")[0])') || true
+          python3 --version; which python3; ls /usr/lib/x86_64-linux-gnu | grep -i -E 'ssl|crypto'
       - run: npm run setup:py   # pinned ruff for the format check
       - run: npx playwright install chromium   # already in the image (PLAYWRIGHT_BROWSERS_PATH): a check, not a download
       - run: npm install -g @anthropic-ai/claude-code@2.1.311   # claude plugin validate, used by tests/test_tools.py
