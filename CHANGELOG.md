@@ -2,6 +2,19 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.89.3] - 2026-12-03
+**CI's test job runs in Playwright's own image, so no apt step can stall it** (#219). PATCH (CI only: nothing changes in what the page, helper, skill steps or `catchup.py` do). Page 11.2, helper 5.4 (both unchanged).
+
+### Fixed
+- **CI1, seen on PR #218 (Dec 3):** the `test` job's `npx playwright install --with-deps chromium` ran apt, which stalled on the Ubuntu mirror for 1,035 s (47 s the run before), and the job's 20-minute limit cancelled `npm test` 161 s in with no failure. The same stall could have hit `main`'s post-merge run, which must pass on its first attempt before `tools/release.sh` will release. Now `test` runs in `container: mcr.microsoft.com/playwright:v1.65.0-noble` (the version `package.json` pins; Chromium 1254 and its system libraries are in the image), `--ipc=host`, and the install step is a no-op check (`npx playwright install chromium`, no `--with-deps`). The job keeps `actions/setup-python` (the image has Python 3.12 but no `venv`, which `npm run setup:py` needs) and `actions/setup-node`. `npm test` has its own `timeout-minutes: 15` (a run takes about 6 minutes) and the job's limit is 40, so a hung test is cut off by the step and a slow download can't use up the test's time. The other workflows are unchanged.
+
+### Tests
+- Python: the CI workflow's `test` job names the Playwright image at the version `package.json` pins, has no `--with-deps` or apt, and gives the `npm test` step its own `timeout-minutes`.
+
+### Docs
+- STATUS (release line, Enforcement), ARCHITECTURE (the workflow's row), DEVELOPMENT (the image tag goes up with `playwright`).
+- BACKLOG: intake of B110 (posting by hand reads the reply bar from the page's text), carried on this PR from the `docs/intake-b110` branch (b0c7b76).
+
 ## [1.89.2] - 2026-12-03
 **CLAUDE.md says how work is executed** (#215). PATCH (docs only: nothing changes in what the page, helper, skill steps or `catchup.py` do). Page 11.2, helper 5.4 (both unchanged).
 

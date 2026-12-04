@@ -2520,6 +2520,16 @@ class TestPrePushHook(unittest.TestCase):
             self.assertIn("\n" + job + "\n", wf)
         self.assertIn("npm test", wf)
 
+    def test_ci_test_job_runs_in_the_playwright_image_of_the_pinned_version(self):
+        # #219: no apt in CI. The image's Chromium is the one this Playwright version drives.
+        wf = read(".github", "workflows", "test.yml")
+        pw = json.loads(read("package.json"))["devDependencies"]["playwright"]
+        self.assertRegex(pw, r"^\d+\.\d+\.\d+$")
+        self.assertIn("image: mcr.microsoft.com/playwright:v%s-" % pw, wf)
+        self.assertNotIn("--with-deps", wf)
+        self.assertNotIn("apt-get", wf)
+        self.assertRegex(wf, r"- run: npm test\n\s+timeout-minutes: \d+\n")
+
 
 class TestOutboxStates(unittest.TestCase):
     def test_page_labels_every_outbox_state_skill_uses(self):
