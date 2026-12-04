@@ -20329,6 +20329,16 @@ async function groupsImport() {
 /* B69: a capture's rx (helper 4.1), the reactions read again on stored messages by Messenger id: the import updates
    those messages' x and xw in place, in their chunks, and nothing else; it ignores malformed entries and ones that name
    no stored message; it keeps the helper's digest (meta/chat.rxSum) and where the refresh's messages start (lastFromI) */
+/* B106: the digest the page keeps, as the helper forms it (rxv 2: only messages with reactions; else every message,
+   {m} alone when it has none): N, over the newest N stored messages up to #last, read from the store */
+async function pageSum(p, n, last, v2) {
+  const all = await p.evaluate(() =>
+    [...__rt.store.keys()].filter(k => k.startsWith('chunks/')).flatMap(k => __rt.get(k).msgs),
+  );
+  const win = all.filter(m => m.i > last - n && m.i <= last).sort((a, b) => a.i - b.i);
+  const list = win.map(m => (m.x ? { m: m.m, x: m.x } : { m: m.m })).filter(e => !v2 || e.x);
+  return n + ':' + sha(JSON.stringify(list)).slice(0, 16);
+}
 async function lateReactions() {
   const p = await open(SEED());
   const first = range(0, 99, i =>
@@ -20419,8 +20429,13 @@ async function lateReactions() {
     'B69: nothing else changes: every other message and field as before, malformed entries and a new message’s entry ignored',
   );
   ok(
-    mt.rxSum === '30:0123456789abcdef' && mt.lastFromI === 100 && mt.lastI === 104,
-    'B69: meta/chat keeps the helper’s digest (rxSum) and where this refresh’s messages start (lastFromI) (' +
+    /* B106 (v1.90.0): the page keeps its own digest of what it stores, in the helper's form; the helper's here is a
+       made-up one, so it differs and is logged (refresh/lastImport.rxSum, checked in the B106 section below) */
+    mt.rxSum === (await pageSum(p, 30, 104, false)) &&
+      mt.rxSum !== '30:0123456789abcdef' &&
+      mt.lastFromI === 100 &&
+      mt.lastI === 104,
+    'B69: meta/chat keeps the page’s digest (rxSum) and where this refresh’s messages start (lastFromI) (' +
       JSON.stringify([mt.rxSum, mt.lastFromI, mt.lastI]) +
       ')',
   );
@@ -20437,8 +20452,8 @@ async function lateReactions() {
         r.msg,
       ) &&
       JSON.stringify(c0b) === JSON.stringify(c0) &&
-      (await get(p, 'meta/chat')).rxSum === '5:1111111111111111',
-    'B69: a reactions-only capture with nothing changed writes no chunk and keeps the new digest (' +
+      (await get(p, 'meta/chat')).rxSum === (await pageSum(p, 5, 104, false)),
+    'B69: a reactions-only capture with nothing changed writes no chunk and keeps the new digest, the page’s (' +
       JSON.stringify(r && r.msg) +
       ')',
   );
@@ -20458,6 +20473,268 @@ async function lateReactions() {
     'B69: a reactions-only capture updates the store and the page (' + JSON.stringify(r && r.msg) + ')',
   );
   ok(p.errors.length === 0, 'B69: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* B104 (#207, helper 5.5): Messenger's own text for an attachment ("One image attached") isn't what the person wrote.
+   The import stores no text for it, and the page reads rows stored before (helper 5.4 and older kept it) as having none:
+   Messages, search, Reply here and the reaction row's snip, and the cross-chat loader. Only a row with an attachment. */
+async function attachmentLabels() {
+  const LB = ['One image attached', '3 images attached', 'One image attached, titled Happy Dance GIF'];
+  const p = await open(SEED());
+  let r = await paste(p, JSON.stringify(cap(range(0, 9))));
+  ok(r && r.state === 'done', 'B104: the first capture imports ' + JSON.stringify(r && r.msg));
+  r = await paste(
+    p,
+    JSON.stringify(
+      cap([
+        mk(10, { p: '9010', b: LB[0] }),
+        mk(11, { p: '9011', b: LB[1] }),
+        mk(12, { p: '9012', b: LB[2] }),
+        mk(13, { p: '9013', b: 'Blue tent, still available' }),
+        mk(14, { b: '3 photos attached' }),
+      ]),
+    ),
+  );
+  const c0 = await get(p, 'chunks/c0000');
+  const row = i => c0.msgs.find(m => m.i === i) || {};
+  ok(
+    r &&
+      r.state === 'done' &&
+      [10, 11, 12].every(i => row(i).b === '' && row(i).p) &&
+      row(13).b === 'Blue tent, still available' &&
+      row(14).b === '3 photos attached' &&
+      !row(14).p,
+    'B104: a capture from helper 5.4 with a bare label on a photo row is stored with no text, the photo id kept; a caption and a text-only message that reads like a label are stored as written (' +
+      JSON.stringify([10, 11, 12, 13, 14].map(i => [i, row(i).b, row(i).p])) +
+      ')',
+  );
+  await p.evaluate(() => (location.hash = '#messages'));
+  await p.click('#lay-flat');
+  await p.waitForSelector('#m14');
+  const shown = await p.evaluate(() => [10, 11, 12, 13, 14].map(i => document.querySelector('#m' + i).textContent));
+  ok(
+    !/attached/.test(shown.slice(0, 3).join('|')) && /Blue tent/.test(shown[3]) && /3 photos attached/.test(shown[4]),
+    'B104: Messages shows no label text on the photo rows, the caption on #13 and the typed text on #14 (' +
+      JSON.stringify(shown) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B104 import: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  /* rows already stored with the label (helper 5.4 and older): read as having none */
+  const seed = SEED();
+  seed['meta/chat'] = Object.assign({}, seed['meta/chat'], { lastI: 14, anchorMids: ['mid.12', 'mid.13', 'mid.14'] });
+  seed['chunks/c0000'] = {
+    start: 0,
+    msgs: range(0, 14, i =>
+      i === 10
+        ? mk(i, { p: '9010', b: LB[0] })
+        : i === 11
+          ? mk(i, { p: '9011', b: LB[2] })
+          : i === 12
+            ? mk(i, { p: '9012', b: LB[1] })
+            : i === 13
+              ? mk(i, { p: '9013', b: 'Blue tent, still available' })
+              : i === 14
+                ? mk(i, { b: '3 photos attached' })
+                : mk(i),
+    ),
+  };
+  const q = await open(seed);
+  await q.evaluate(() => (location.hash = '#messages'));
+  await q.click('#lay-flat');
+  await q.waitForSelector('#m14');
+  const have = await q.evaluate(() => [10, 11, 12, 13, 14].map(i => S.byI.get(i).b));
+  ok(
+    JSON.stringify(have) === JSON.stringify(['', '', '', 'Blue tent, still available', '3 photos attached']),
+    'B104: stored rows holding a bare label read as no text on the page (S.byI), a caption and a text-only message as written (' +
+      JSON.stringify(have) +
+      ')',
+  );
+  const stored = (await get(q, 'chunks/c0000')).msgs.map(m => m.b);
+  ok(stored[10] === LB[0] && stored[11] === LB[2], 'B104: the stored rows themselves are not rewritten by the page');
+  await msgFilter(q, 'attached');
+  const hits = await q.$$eval('#msgs [id^="m"]', ns => ns.map(n => n.id));
+  ok(
+    JSON.stringify(hits) === '["m14"]',
+    'B104: the Messages filter for "attached" finds only the typed text, not the photo rows (' +
+      JSON.stringify(hits) +
+      ')',
+  );
+  await msgFilter(q, '');
+  /* Reply here and React on a label row queue "[photo]" */
+  await q.hover('#m10');
+  await q.click('#m10 button.rh:text-is("Reply here")');
+  await q.fill('#m10 .compose textarea', 'nice');
+  await q.click('#m10 .compose button.primary');
+  const rep = await until(q, () => {
+    const k = [...__rt.store.keys()].find(k => k.startsWith('outbox/') && !__rt.get(k).kind);
+    return k ? __rt.get(k) : null;
+  });
+  ok(
+    rep && rep.i === 10 && rep.snip === '[photo]',
+    'B104: Reply here on a photo row that holds a label queues snip "[photo]" (' + JSON.stringify(rep) + ')',
+  );
+  await q.hover('#m11');
+  await q.click('#m11 button.rh:text-is("React")');
+  await q.click('#m11 .rxpick button.rx');
+  const rx = await until(q, () => {
+    const k = [...__rt.store.keys()].find(k => k.startsWith('outbox/') && __rt.get(k).kind === 'react');
+    return k ? __rt.get(k) : null;
+  });
+  ok(rx && rx.i === 11 && rx.snip === '[photo]', 'B104: React queues snip "[photo]" too (' + JSON.stringify(rx) + ')');
+  ok(q.errors.length === 0, 'B104 stored rows: no page errors ' + JSON.stringify(q.errors));
+  await q.context().close();
+  /* the cross-chat loader (All chats, Ask across chats) reads another chat's chunks through the same rule */
+  const o = mcSeed();
+  o['cam_chunks/c0000'] = {
+    start: 0,
+    msgs: mcMsgs('cam', 8).map((m, i) => (i === 3 ? Object.assign({}, m, { p: '9003', b: LB[1] }) : m)),
+  };
+  const a = await open(o);
+  const got = await a.evaluate(async () => {
+    const c = S.chats.find(x => x.key === 'cam');
+    const L = await xLoadChat(c);
+    return { err: L.err ? String(L.err) : null, b: L.msgs.map(m => m.b), p3: !!L.msgs[3].p };
+  });
+  ok(
+    !got.err && got.b[3] === '' && got.p3 && got.b[2] !== '',
+    'B104: the cross-chat loader reads another chat’s bare label as no text (' + JSON.stringify(got) + ')',
+  );
+  await a.context().close();
+}
+/* B106 (#209, helper 5.5): the page keeps its own digest of the reactions it stores (meta/chat.rxSum), in the form the
+   capture names (rxv 2: only messages with reactions), and logs a difference from the helper's in
+   refresh/lastImport.rxSum, so one odd read costs one paste, not two */
+async function reactionDigest() {
+  const p = await open(SEED());
+  const first = range(0, 99, i => mk(i, i === 10 ? { x: '1 👍' } : i === 90 ? { x: '1 ❤️' } : {}));
+  let r = await paste(p, JSON.stringify(cap(first)));
+  ok(r && r.state === 'done', 'B106: the first capture imports ' + JSON.stringify(r && r.msg));
+  const fake = '30:0123456789abcdef';
+  const rx = [
+    { m: 'mid.90', x: '2 ❤️' },
+    { m: 'mid.nosuch', x: '1 👍' },
+  ];
+  for (const [v2, last, lo, hi] of [
+    [undefined, 104, 100, 104],
+    [2, 109, 105, 109],
+  ]) {
+    r = await paste(p, JSON.stringify(Object.assign(cap(range(lo, hi)), { rx, rxsum: fake }, v2 ? { rxv: v2 } : {})));
+    const mt = await get(p, 'meta/chat');
+    const want = await pageSum(p, 30, last, !!v2);
+    ok(
+      r &&
+        r.state === 'done' &&
+        mt.rxSum === want &&
+        r.rxSum &&
+        r.rxSum.helper === fake &&
+        r.rxSum.page === want &&
+        r.rxSum.form === (v2 ? 2 : 1) &&
+        JSON.stringify(r.rxSum.unstored) === '["mid.nosuch"]' &&
+        /Reactions digest: the page's differs from the helper's/.test(r.msg),
+      'B106: ' +
+        (v2 ? 'rxv 2' : 'no rxv (helper 5.4)') +
+        ': meta/chat.rxSum is the page’s own digest of the newest 30 stored (' +
+        want +
+        '), and refresh/lastImport.rxSum logs the helper’s, the page’s, the form and the ids it doesn’t store (' +
+        JSON.stringify(r && [r.rxSum, mt.rxSum]) +
+        ')',
+    );
+    const li = await get(p, 'refresh/lastImport');
+    ok(
+      li && li.rxSum && li.rxSum.page === want && li.rxSum.helper === fake,
+      'B106: the same is in the stored refresh/lastImport (' + JSON.stringify(li && li.rxSum) + ')',
+    );
+  }
+  /* the form changes what is digested: with only messages with reactions, #10 and #90's entries are all there is */
+  ok(
+    (await pageSum(p, 30, 109, true)) !== (await pageSum(p, 30, 109, false)),
+    'B106: the two forms differ for the same stored messages',
+  );
+  /* a capture whose digest is the page's own logs nothing */
+  const ours = await pageSum(p, 30, 109, true);
+  r = await paste(
+    p,
+    JSON.stringify(Object.assign(cap([], { base: 109 }), { rx: [{ m: 'mid.90', x: '2 ❤️' }], rxsum: ours, rxv: 2 })),
+  );
+  ok(
+    r &&
+      r.state === 'done' &&
+      !r.rxSum &&
+      !/Reactions digest/.test(r.msg) &&
+      (await get(p, 'meta/chat')).rxSum === ours,
+    'B106: a digest equal to the page’s logs no mismatch (' + JSON.stringify(r && [r.rxSum, r.msg]) + ')',
+  );
+  ok(p.errors.length === 0, 'B106: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* B108 (#211, helper 5.5): a reaction notification's text is its count, and every new reaction re-topped it as new. A
+   stored reaction notification back with new text keeps its place and its `at`; a mention back with new text still moves
+   to the top (B97) */
+async function reactionNotifs() {
+  const G = '1000000000000001';
+  const p = await mcOpen({
+    chats: {
+      gear: {
+        kind: 'group',
+        name: 'Gear Swap',
+        tag: 'Gear',
+        color: 2,
+        order: 3,
+        state: 'active',
+        group: G,
+        url: 'https://www.facebook.com/groups/' + G + '/',
+        start: { days: 7 },
+        read: 'all',
+        rollup: true,
+      },
+    },
+  });
+  const note = (n, kind, text, unread) => ({
+    id: String(7000000000000000 - n),
+    kind,
+    group: G,
+    post: String(2000000000000000 + n),
+    comment: String(4000000000000000 + n),
+    reply: null,
+    unread,
+    age: n + 1 + 'm',
+    text,
+  });
+  const A = note(0, 'group_comment_mention', 'Cy Chen mentioned you in a comment in Gear Swap.', true);
+  const B = note(1, 'group_comment_reply', 'Dee Diaz replied to your comment in Gear Swap.', true);
+  const R = note(2, 'feedback_reaction_generic', 'Ben Brooks likes your comment.', false);
+  const D = note(3, 'group_comment_mention', 'Ana Alvarez mentioned you in a comment in Gear Swap.', true);
+  await mcPaste(p, gcap(G, [], {}, [A, B, R, D]), 'gear');
+  const n0 = (await get(p, 'meta/chat-gear')).notifs;
+  const need0 = (await mcNav(p)).find(x => x[0] === 'gear')[1];
+  await new Promise(z => setTimeout(z, 30));
+  const R2 = Object.assign({}, R, { text: 'Ben Brooks and 3 others like your comment.', age: '1m' });
+  const A2 = Object.assign({}, A, { text: 'Cy Chen and 2 others mentioned you in a comment in Gear Swap.', age: '1m' });
+  await mcPaste(p, gcap(G, [], {}, [R2, A2]), 'gear');
+  const n1 = (await get(p, 'meta/chat-gear')).notifs;
+  const need1 = (await mcNav(p)).find(x => x[0] === 'gear')[1];
+  ok(
+    n0.length === 4 &&
+      n1.length === 4 &&
+      JSON.stringify(n1.map(x => x.id.slice(-2))) === JSON.stringify(['00', '99', '98', '97']) &&
+      n1[2].id === R.id &&
+      n1[2].text === R2.text &&
+      n1[2].at === n0[2].at &&
+      n1[0].id === A.id &&
+      n1[0].text === A2.text &&
+      n1[0].at !== n0[0].at &&
+      need0 === need1,
+    'B108: a stored reaction back with new text stays 3rd, with its `at`, and its new text; a mention back with new text is on top with a new `at` (B97); Needs you is unchanged (' +
+      JSON.stringify([
+        n0.map(x => [x.id.slice(-2), x.at]),
+        n1.map(x => [x.id.slice(-2), x.at, x.text.slice(0, 20)]),
+        need0,
+        need1,
+      ]) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B108: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
 /* #168: a reaction Claude clicked but couldn't confirm isn't listed (the owner's pick); the next import whose recheck
@@ -24149,6 +24426,9 @@ const SECTIONS = {
   groupsLinked,
   reactions,
   lateReactions,
+  attachmentLabels,
+  reactionDigest,
+  reactionNotifs,
   unconfirmedReacts,
   settledMentions,
   groupsAdd,

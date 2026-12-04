@@ -3696,7 +3696,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "11.2";
+  const PAGE_VERSION = "11.3";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -13142,19 +13142,34 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     }
     /* this group's notifications (newest first, by id; the last 50 kept): Needs you lists the mentions and replies.
        B97 (#185): a known id back with new text (Facebook re-tops an aggregated one: "and 2 others") replaces the
-       stored item, on top; the same text with another age or read state changes nothing */
+       stored item, on top; the same text with another age or read state changes nothing. B108 (#211): not a reaction's
+       ("Ben and 2 others like your comment": its text is its count, and every new reaction re-tops it): a reaction
+       already stored keeps its place and its `at`, taking only the new text; the helper (5.5) doesn't send it twice
+       either, so this covers one a 5.4 run read */
     const nText = x =>
       String(x.text || "")
         .replace(/\s+/g, " ")
         .trim()
         .replace(/^Unread\s*/, "")
         .replace(/\s*\d+[mhdwy]$/, "");
+    const isRx = x => /reaction/i.test(String(x.kind || ""));
     const oldN = new Map((meta.notifs || []).map(x => [x.id, nText(x)]));
+    const kept = new Map(); /* a stored reaction back with new text: replaced in its place */
     const fresh = cap.notifs
-      .filter(x => x && x.id && (!oldN.has(x.id) || oldN.get(x.id) !== nText(x)))
+      .filter(x => {
+        if (!x || !x.id) return false;
+        if (!oldN.has(x.id)) return true;
+        if (oldN.get(x.id) === nText(x)) return false;
+        if (!isRx(x)) return true;
+        const was = (meta.notifs || []).find(y => y.id === x.id);
+        kept.set(x.id, Object.assign({}, was, x, { at: was.at || now }));
+        return false;
+      })
       .map(x => Object.assign({}, x, { at: now }));
     const freshIds = new Set(fresh.map(x => x.id));
-    const notifs = fresh.concat((meta.notifs || []).filter(x => !freshIds.has(x.id))).slice(0, 50);
+    const notifs = fresh
+      .concat((meta.notifs || []).filter(x => !freshIds.has(x.id)).map(x => kept.get(x.id) || x))
+      .slice(0, 50);
     /* B99 (C): only this import's fields are written (a merge), so a Mark caught up pressed while it ran (the group's
        caughtUpAt) or anything else written since the read above stays */
     const gm = S.db.doc("meta/chat"); /* a group's meta/chat-KEY: references/database.md, the group line */
@@ -15442,6 +15457,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           if (m[k] != null && m[k] !== "") o[k] = m[k];
         });
         if (o.b == null) o.b = "";
+        if (bareAtt(o)) o.b = ""; /* B104: a photo's label (helper 5.4 and older) isn't stored as its text */
         if (typeof o.fn !== "string" || o.fn.length > 80 || o.f === "You") delete o.fn;
         if (o.xw != null && !xwOk(o.xw)) delete o.xw;
         return o;
@@ -15589,8 +15605,44 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         : " Reactions on " + rxIn.length + " stored messages: no changes.";
     }
     msgPart += await settleReacts(cap, meta, R);
-    if (typeof cap.rxsum === "string" && /^\d{1,4}:[0-9a-f]{16}$/.test(cap.rxsum) && Array.isArray(cap.rx))
-      await S.db.doc("meta/chat").update({ rxSum: cap.rxsum });
+    /* B106 (#209): the digest the next run compares with is the page's own, of what it now stores, computed the way the
+       helper does (cap.rxv 2, helper 5.5: only the messages with reactions; before: every message, {m} alone when it has
+       none). The helper's digest covers what Messenger showed that run, so one odd read (an element that isn't a
+       message, one at the window's edge) made the next run differ and paste again, and the paste after it too; the
+       page's covers what it holds, so such a read costs one paste, not two. A difference is logged (refresh/lastImport.
+       rxSum) and the page's is kept; a read that fails keeps the helper's. */
+    const dg = typeof cap.rxsum === "string" ? cap.rxsum.match(/^(\d{1,4}):[0-9a-f]{16}$/) : null;
+    if (dg && Array.isArray(cap.rx)) {
+      const N = +dg[1];
+      const newLast = fresh.length ? fresh[fresh.length - 1].i : lastI;
+      const cs = N ? await chunksFrom(newLast - N + 1) : [];
+      let ours = null;
+      let win = [];
+      if (cs) {
+        win = cs
+          .reduce((a, c) => a.concat(c.msgs || []), [])
+          .filter(m => m.i > newLast - N && m.i <= newLast)
+          .sort((a, b) => a.i - b.i);
+        const list = win.map(m => (m.x ? { m: m.m, x: m.x } : { m: m.m })).filter(e => cap.rxv !== 2 || e.x);
+        ours = N + ":" + (await sha256hex(JSON.stringify(list))).slice(0, 16);
+      }
+      await S.db.doc("meta/chat").update({ rxSum: ours || cap.rxsum });
+      if (ours !== cap.rxsum) {
+        const known = new Set(win.map(m => m.m).concat(S.msgs.map(m => m.m)));
+        R.rxSum = {
+          helper: cap.rxsum,
+          page: ours,
+          form: cap.rxv === 2 ? 2 : 1,
+          unstored: cap.rx
+            .map(e => e && e.m)
+            .filter(m => typeof m === "string" && !known.has(m))
+            .slice(0, 20),
+        };
+        if (ours)
+          msgPart +=
+            " Reactions digest: the page's differs from the helper's; kept the page's (refresh/lastImport.rxSum).";
+      }
+    }
     R.fresh = fresh.length;
     R.chunks = [
       ...new Set(
@@ -15787,7 +15839,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* the helper this page shipped with: npm run sync writes it from assets/helper.user.js's @version. A Chrome is
      behind when its helper is older than this or than versions.helper, whichever is higher: versions.helper is
      written by Claude, and a stale one (v1.35.0 refreshes wrote 2.1 while shipping 2.3) hid every notice. */
-  const HELPER_VERSION = "5.4";
+  const HELPER_VERSION = "5.5";
   const VERSIONS_FRESH_DAYS = 30; /* a Chrome not used for a refresh in 30 days is left out */
   const NO_NAME = "Chrome"; /* the key a run writes when list_connected_browsers gives no name: any of the named ones */
   const INSTALL_DOCS = "https://github.com/roopesh/messenger-catchup#install";
@@ -22892,12 +22944,25 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
 
   /* ---------- boot ---------- */
+  /* B104 (helper 5.5, #207): Messenger's own text for an attachment ("One image attached", "3 images attached", "One
+     image attached, titled Happy Dance GIF") isn't what the person wrote. Helper 5.5 stores no text for it; rows stored
+     before (helper 5.4 and older kept it as the message's text) are read as having none, here and nowhere else: only a
+     row that has an attachment (p, a photo id, or a) with a b that is only the label, so a text-only message that
+     happens to read "3 photos attached" stays as written. The same pattern is in the helper and in catchup.py. */
+  const ATT_LABEL =
+    /^(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached(?:, titled .*)?$/;
+  const bareAtt = m =>
+    !!(m && (m.p || m.a)) && typeof m.b === "string" && ATT_LABEL.test(m.b.replace(/\s+/g, " ").trim());
   /* a chat's messages from its chunks/* documents, by number */
   function msgsOf(chunks) {
     const all = [];
     Object.keys(chunks)
       .sort()
-      .forEach(k => ((chunks[k] || {}).msgs || []).forEach(m => all.push(Object.assign({}, m, { ts: tsOf(m) }))));
+      .forEach(k =>
+        ((chunks[k] || {}).msgs || []).forEach(m =>
+          all.push(Object.assign({}, m, bareAtt(m) ? { b: "" } : {}, { ts: tsOf(m) })),
+        ),
+      );
     return all.sort((a, b) => a.i - b.i);
   }
   function rebuild() {

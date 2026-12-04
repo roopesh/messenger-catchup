@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.4
+// @version      5.5
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.4';
+  window.__mcHelper = '5.5';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.4');
+  root.setAttribute('data-mc-helper', '5.5');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -65,6 +65,16 @@
      ("17:52"), after an optional day ("Yesterday", "Mon", "November 3, 2026", "3 November 2026"). */
   const AT = /^At (.*?\d{1,2}:\d{2}(?:\s?[AaPp][Mm])?), /;
   const N = s => (s || '').replace(/\s+/g, ' ').trim();
+  /* B103/B104 (5.5): Messenger's text for a message that is only an attachment: "One image attached", "3 images
+     attached", "One image attached, titled Happy Dance GIF" (and the video, GIF, sticker, file and attachment forms).
+     ATT_LABEL is a whole bare label (the reader never stores one as text; the page and catchup.py use the same
+     pattern for rows stored before 5.5). ATT_SNIP is the start of a queued reply's snip, which the page may have cut to
+     120 characters. ATT_WORD is the reply bar's second line for an attachment ("Image" live). Keep the three
+     patterns in step with the page's ATT_LABEL and catchup.py's ATT_LABEL. */
+  const ATT_LABEL =
+    /^(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached(?:, titled .*)?$/;
+  const ATT_SNIP = /^(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached\b/;
+  const ATT_WORD = /^(?:(?:One|\d+) )?(?:images?|photos?|GIFs?|videos?|stickers?|files?|attachments?)$/i;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   /* B67: Messenger's who-reacted dialog ("Message reactions"), shared by the scan and react (B79): found by its own
      label or heading (Facebook keeps a hidden Notifications dialog in the page), read row by row, closed with Escape. */
@@ -138,9 +148,17 @@
     }
     return out.slice(0, 60);
   };
-  /* The sender in a label: the name Messenger prints (a nickname or the first name), or "You". */
-  const nameOf = label => {
+  /* The sender in a label: the name Messenger prints (a nickname or the first name), or "You". B105 (5.5): a shown
+     name can hold ": " itself (a nickname like "Cy: Night Owl"), so with a list of known names the longest one that
+     fits wins; without a list (or none fits) the name ends at the first ": " as before. */
+  const nameOf = (label, names) => {
     const a = String(label || '').replace(AT, '');
+    if (names && names.length) {
+      let best = '';
+      for (const n of names)
+        if (typeof n === 'string' && n.length > best.length && (a === n || a.indexOf(n + ': ') === 0)) best = n;
+      if (best) return best;
+    }
     const k = a.indexOf(': ');
     return k > 0 ? a.slice(0, k) : a;
   };
@@ -567,6 +585,14 @@
     const seen = new Set();
     const loaded = new Set();
     const pairs = new Map();
+    /* B105 (5.5): a shown name can hold ": " itself ("Cy: Night Owl"), so the first ": " of a label can't end it. Each
+       message's label is kept with its avatar name; the names are settled at the end, when every name line and reply
+       line seen is known: a message's own first line (the name line) when the label starts with it, both names of an
+       "X replied to Y" line, and the names the page passes (a.names). */
+    const NOT_NAME = /^(you|yourself|themself|themselves|himself|herself|participant)$/i;
+    const cands = new Set(
+      (Array.isArray(a && a.names) ? a.names : []).filter(n => typeof n === 'string' && n).slice(0, 50),
+    );
     const collect = () =>
       log.querySelectorAll('[data-message-id]').forEach(e => {
         const id = e.getAttribute('data-message-id');
@@ -578,7 +604,13 @@
         if (m && m !== 'You' && !full) return; /* avatar not laid out yet: read it on a later pass */
         seen.add(id);
         if (!m || m === 'You') return;
-        const k = m + '\u0000' + full;
+        const first = String(e.innerText || '').split('\n')[0];
+        const after = l.replace(AT, '');
+        const rl = first.match(/^(.*) replied to (.*)$/);
+        if (rl) {
+          for (const n of [rl[1], rl[2]]) if (n && !NOT_NAME.test(n)) cands.add(n);
+        } else if (first && (after === first || after.indexOf(first + ': ') === 0)) cands.add(first);
+        const k = l.slice(0, 200) + '\u0000' + full;
         pairs.set(k, (pairs.get(k) || 0) + 1);
       });
     for (let b = 0; b < 4; b++) {
@@ -610,13 +642,21 @@
         break;
       }
     }
+    const list = Array.from(cands);
+    const tally = new Map();
+    for (const [k, n] of pairs) {
+      const [l, full] = k.split('\u0000');
+      const key = nameOf(l, list) + '\u0000' + full;
+      tally.set(key, (tally.get(key) || 0) + n);
+    }
+    const people = () => [...tally].map(([k, n]) => k.split('\u0000').concat(n));
     return {
       seen: seen.size,
       top: tops > TOP_TRIES,
       stalled,
       spinner: stalled && spinner,
       ms: Date.now() - t0,
-      people: [...pairs].map(([k, n]) => k.split('\u0000').concat(n)),
+      people: people(),
     };
   }
   /* scan: scroll back from the newest message until a STOP id (or, for a first run, FIRST.count messages or the first
@@ -1066,7 +1106,13 @@
               break;
             }
           }
-          const from = got ? nameOf(got.getAttribute('aria-label')) : '';
+          /* B105 (5.5): the replied-to name can hold ": " itself, so the focused message's sender is read against it */
+          const from = got
+            ? nameOf(
+                got.getAttribute('aria-label'),
+                (typeof want.who === 'string' ? [want.who] : []).concat(OPT.names || []),
+              )
+            : '';
           const theirs =
             want.any || from === want.who || from.startsWith(want.who + ' ') || want.who.startsWith(from + ' ');
           if (!got) R.parents[id] = { err: 'nofocus' };
@@ -1251,7 +1297,7 @@
           });
         R.rxl = rxl;
         R.rx.n = rxl.length;
-        /* the digest, "N:hex" (B95): x only, over the newest N of the messages the next run will read again: the
+        /* the digest, "N:hex" (B95): x only (B106, 5.5: the messages with reactions only), over the newest N of the messages the next run will read again: the
            stored messages read (rxRange) and this run's new ones (NEW), as Messenger shows them now. With a catch-up
            marker the next run reads both (rxBack grows by NEW); without one (rxFrom "last": back to where the last
            refresh's messages start) only NEW, unless there's none. At most RX_MAX, the next run's cap. A later run that
@@ -1266,7 +1312,16 @@
             .slice(0, 8)
             .map(x => x.toString(16).padStart(2, '0'))
             .join('');
-        const sumOf = (L, n) => hex(L.slice(L.length - n).map(rxEnt));
+        /* B106 (5.5, rxv 2): only the messages that have reactions are in the digest (N and the slice stay over messages).
+           Before 5.5 a message without any was in it as {m}, so a window edge or an odd extra element in the range moved
+           the digest. The page computes its own digest of what it stores the same way (the capture says which form: rxv)
+           and keeps that one, so one odd read costs one paste, not two. */
+        const sumOf = (L, n) =>
+          hex(
+            L.slice(L.length - n)
+              .map(rxEnt)
+              .filter(e => e.x),
+          );
         const have = OPT.rxHave && typeof OPT.rxHave === 'object' && !Array.isArray(OPT.rxHave) ? OPT.rxHave : {};
         for (const id of Object.keys(rxWho)) {
           const h = Object.prototype.hasOwnProperty.call(have, id) ? have[id] : null;
@@ -1563,6 +1618,28 @@
       const D = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
       const pos = new Map(R.win.map((id, k) => [id, BASE + 1 + k]));
       const firsts = Object.values(R.info).map(x => x.text.split('\n')[0]);
+      /* B105 (5.5): the names a message without its own name line can start with, longest first: the name lines seen,
+         both sides of every real reply line, and the names the page passes (OPT.names: the chat's stored shown names
+         that contain ": "). A shown name can hold ": " itself ("Cy: Night Owl"), so the first ": " can't end it. */
+      const NOT_NAME = /^(you|yourself|themself|themselves|himself|herself|participant)$/i;
+      const known = [];
+      for (const x of Object.values(R.info)) {
+        const rl = x.reply ? (x.text.split('\n')[0] || '').match(/^(.*) replied to (.*)$/) : null;
+        if (rl) known.push(rl[1], rl[2]);
+      }
+      const bySize = Array.from(
+        new Set(
+          firsts
+            .concat(known.filter(n => n && !NOT_NAME.test(n)))
+            .concat(
+              (Array.isArray(OPT && OPT.names) ? OPT.names : []).filter(n => typeof n === 'string' && n).slice(0, 50),
+            ),
+        ),
+      )
+        .filter(Boolean)
+        .sort((x, y) => y.length - x.length);
+      const fits = (after, c) => !!c && (after === c || after.indexOf(c + ': ') === 0);
+      let prevFrom = '';
       const out = R.win.map((id, k) => {
         const m = R.info[id];
         const lab = m.label;
@@ -1580,13 +1657,17 @@
           from = rm[1];
           rTo = rm[2];
         } else if (first && (after === first || after.indexOf(first + ': ') === 0)) from = first;
-        else from = firsts.find(c => c && (after === c || after.indexOf(c + ': ') === 0)) || after.split(': ')[0];
+        else {
+          const hit = bySize.find(c => fits(after, c)) || '';
+          from = fits(after, prevFrom) && prevFrom.length > hit.length ? prevFrom : hit || after.split(': ')[0];
+        }
         if (
           /^You\b/.test(after) ||
           (rm && rm[1] === 'You') ||
           /^You sent (a photo|\d+ photos|an attachment|a GIF|a sticker|a video|a voice message)\.?$/.test(first)
         )
           from = 'You'; /* own status lines only, never a message that starts "You sent…" */
+        prevFrom = from;
         const lb = after.indexOf(from + ': ') === 0 ? after.slice(from.length + 2) : '';
         let j = 0;
         if (rm) {
@@ -1625,12 +1706,20 @@
         if (/^(GIPHY|Edited|·)$/.test(N(bt))) bt = '';
         const a =
           m.att.filter(x => /^Open Attachment, /.test(x)).map(x => x.replace(/^Open Attachment, /, ''))[0] || '';
+        /* B104 (5.5): Messenger's own text for an attachment ("One image attached") is not what the person wrote, so it
+           is never stored as the message's text: lt is the label's text without it, and a body that is only the label
+           (or starts with it on its own line) loses it. The caption, when there is one, is still in bt. lb stays whole
+           for the reply quote below, which looks the label up in the quoted text. */
+        const lt = ATT_LABEL.test(N(lb)) ? '' : lb;
+        const bl = bt.split('\n');
+        if (bl.length > 1 && ATT_LABEL.test(N(bl[0]))) bt = bl.slice(1).join('\n').trim();
         let b;
-        if (a && !lb) b = '';
-        else if (lb && N(bt).indexOf(N(lb)) === 0) b = bt;
-        else if (lb) b = lb;
+        if (a && !lt) b = '';
+        else if (lt && N(bt).indexOf(N(lt)) === 0) b = bt;
+        else if (lt) b = lt;
         else b = bt;
-        if (a && lb && N(b) !== N(lb)) b = lb;
+        if (a && lt && N(b) !== N(lt)) b = lt;
+        if (ATT_LABEL.test(N(b))) b = '';
         {
           const del = lines
             .map(x => x.trim())
@@ -1824,10 +1913,12 @@
         phskip,
       };
       /* B69: reactions read again on stored messages, by Messenger id, for the page to update in place; rxsum, the
-         helper's digest of them, which the page keeps (meta/chat.rxSum) so a run with nothing new can tell nothing changed */
+         helper's digest of them (rxv 2: its form, 5.5), which the page checks against its own, computed from what it
+         stores, and keeps (meta/chat.rxSum) so a run with nothing new can tell nothing changed */
       if (Array.isArray(R.rx) && (R.rx.length || R.rxsum)) {
         cap.rx = R.rx; /* B95: even none, so the page keeps the digest of this run's new messages */
         cap.rxsum = R.rxsum;
+        if (R.rxsum) cap.rxv = 2; /* B106 (5.5): the digest's form: only messages with reactions are in it */
       }
       if (OPT && typeof OPT.run === 'string' && OPT.run) cap.run = OPT.run.slice(0, 64);
       if (threadId()) cap.thread = threadId(); /* the page imports it only into this chat (F1) */
@@ -2213,24 +2304,58 @@
       if (id) sessionStorage.setItem('mc_res_' + id, JSON.stringify(st));
       sessionStorage.setItem('mc_post', JSON.stringify({ mid: a.mid, stage, at: Date.now() }));
     };
-    /* The "Replying to …" bar: it must name `to` (the first name; "yourself" for You) and show the start of `snip`. */
+    /* The "Replying to …" bar: it must name `to` (the first name; "yourself" for You) and show the start of `snip`.
+       B103 (5.5): the bar is read from the visible bar itself, never from the page's text, which can also hold a stale
+       copy of "Replying to <name>" (a 1x1 screen-reader live region that outlives the bar). It is found from its cancel
+       button (aria-label "Cancel reply"), skipping elements without a real size. Live it reads "Replying to <name>" and
+       an attachment's word under it ("Image"), with no thumbnail, so for a photo row (a "[photo]" snip, or Messenger's
+       own attachment text such as "One image attached") the check is that word, and that the bar's text is the same
+       at the first check, after the photos are attached and right before Enter: it can't tell two photos by the same
+       person apart (the mid the jump targets does). A text row is checked as before. */
     const who = a.to === 'You' ? 'yourself' : a.to.split(' ')[0];
     const snip = N(a.snip);
+    const photoLike = !snip || snip === '[photo]' || ATT_SNIP.test(snip);
+    const shown = e => {
+      const r = e.getBoundingClientRect();
+      return r.width >= 4 && r.height >= 4;
+    };
+    const vbar = () => {
+      let found = null;
+      for (const c of document.querySelectorAll('[aria-label]')) {
+        if (!/^(cancel|close|remove|stop)\b.*\brepl/i.test(c.getAttribute('aria-label')) || !shown(c)) continue;
+        if (c.closest('[role="log"]')) continue;
+        for (let x = c, up = 0; x && up < 6 && x !== document.body; x = x.parentElement, up++)
+          if ((x.innerText || '').indexOf('Replying to ') >= 0) {
+            found = {
+              el: x,
+              text: String(x.innerText).split('\n').map(N).filter(Boolean).join('\n'),
+            };
+            break;
+          }
+      }
+      return found;
+    };
     const barOk = () => {
-      const t = document.body.innerText;
-      const k = t.lastIndexOf('Replying to ' + who);
-      return k >= 0 && (!snip || snip === '[photo]' || N(t.slice(k, k + 300)).indexOf(snip.slice(0, 20)) >= 0);
+      const v = vbar();
+      if (!v) return false;
+      const k = v.text.lastIndexOf('Replying to ' + who);
+      if (k < 0) return false;
+      if (!snip) return true;
+      if (!photoLike) return N(v.text.slice(k)).indexOf(snip.slice(0, 20)) >= 0;
+      return ATT_WORD.test(v.text.slice(k).split('\n')[1] || '');
+    };
+    let bar0 = null;
+    const barSame = () => {
+      if (!photoLike) return true;
+      const v = vbar();
+      return !!v && v.text === bar0;
     };
     const barEl = () => {
       const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
       let n,
         found = null;
       while ((n = w.nextNode()))
-        if (
-          /^\s*Replying to /.test(n.nodeValue) &&
-          !n.parentElement.closest('[role="log"]') &&
-          n.parentElement.getClientRects().length
-        )
+        if (/^\s*Replying to /.test(n.nodeValue) && !n.parentElement.closest('[role="log"]') && shown(n.parentElement))
           found = n.parentElement;
       return found;
     };
@@ -2296,13 +2421,17 @@
     if (!j || j.state !== 'ready')
       return refuse({ err: 'jump-failed', stage: 'jump', detail: (j && j.tip) || 'the jump did not finish' });
     await sleep(300);
-    if (!barOk())
+    if (!barOk()) {
+      const shownBar =
+        photoLike && vbar() ? ' (the bar reads: ' + vbar().text.replace(/\n/g, ' / ').slice(0, 80) + ')' : '';
       return refuse({
         err: 'wrong-reply-target',
         stage: 'check',
         via: j.via,
-        detail: 'the "Replying to ' + who + '" bar is missing or shows another message',
+        detail: 'the "Replying to ' + who + '" bar is missing or shows another message' + shownBar,
       });
+    }
+    bar0 = (vbar() || {}).text || null;
     if (!box() || N(box().innerText))
       return refuse({ err: 'box-not-empty', stage: 'check', detail: 'the message box already holds text' });
     if (nPhotos) {
@@ -2318,7 +2447,7 @@
           stage: 'attach',
           detail: n + ' of ' + nPhotos + ' photos showed in the box; nothing was sent',
         });
-      if (!barOk())
+      if (!barOk() || !barSame())
         return refuse({
           err: 'wrong-reply-target',
           stage: 'attach',
@@ -2401,7 +2530,7 @@
       });
     }
     /* Just before Enter: the bar must still point at this message (a Reply link followed meanwhile moves it). */
-    if (!barOk()) {
+    if (!barOk() || !barSame()) {
       if (!(await quiet())) return maybeSent('type', entered, 'a message from you appeared while typing');
       if (box()) await clear(box());
       return refuse({
@@ -2492,6 +2621,7 @@
   /* the scan's options from a command's args: me (the user's names) and rxw, rxwMs (B67: who reacted) since 4.0;
      rxBack, rxIds, rxSum and the caps rxMax, rxMs, rxIdMax, rxIdMs (B69: reactions read again on stored messages) since 4.1;
      rxHave (the stored reactions of the rxIds messages) and rxFrom (B95) since 5.4;
+     names (B105: the chat's stored shown names that contain ": ") and the digest's form rxv 2 (B106) since 5.5;
      old, repMax, repMs (#146: a backfill's stored messages, the photo-reply clicks' caps) since 4.8 */
   const scanOpt = a => ({
     base: a.base,
@@ -2512,6 +2642,7 @@
     rxMs: a.rxMs,
     rxIdMax: a.rxIdMax,
     rxIdMs: a.rxIdMs,
+    names: Array.isArray(a.names) ? a.names.filter(x => typeof x === 'string' && x).slice(0, 50) : [],
   });
   async function full(a) {
     sessionStorage.removeItem('mc_result');
@@ -2528,7 +2659,7 @@
         warn: r.warn || [],
       };
       try {
-        o.capture = await mcCapture(a.base, { run: a.run });
+        o.capture = await mcCapture(a.base, { run: a.run, names: scanOpt(a).names });
       } catch (e) {
         o.err = String(e);
       }
@@ -2550,6 +2681,7 @@
         stallMs: a.stallMs,
         topMs: a.topMs,
         skip: a.skip || null,
+        names: scanOpt(a).names,
         t0: Date.now(),
         thread: threadId(),
       }),
@@ -2587,7 +2719,7 @@
       out.verify = v;
       if (v.ok) {
         out.stage = 'captured';
-        out.capture = await mcCapture(p.base, { skip: p.skip, run: p.run });
+        out.capture = await mcCapture(p.base, { skip: p.skip, run: p.run, names: p.names || [] });
       } else out.stage = 'verify-failed';
     } catch (e) {
       out.err = String(e);
@@ -3505,7 +3637,8 @@
      {id (notif_id), kind (notif_t), group, post, comment, reply, unread, age, text}. 5.3 (B97, #185): Facebook moves
      an updated, aggregated item back to the top with its old notif_id, so the list isn't a log and one cursor flips.
      seen: the keys already read, each the id and a digest of the text without "Unread" and the age; an item is new
-     when its key isn't in it (a re-top that says something new, "and 2 others", is new once). It presses "See previous
+     when its key isn't in it (a re-top of a mention or reply that says something new is new once). 5.5 (B108): a
+     reaction notification's key is its id alone, so a re-top with a new count never comes back. It presses "See previous
      notifications" up to `more` times (0) while the last item loaded isn't in seen. With no seen (the first run after
      the update), since (a notif_id) works as before: the items above it are new, paging until it shows. Either way
      the answer's seen is this read's keys, then the old ones, the newest 50: the next run's seen. reachedSince: the
@@ -3532,13 +3665,20 @@
           text: N(t.replace(/^Unread\s*/, '')),
         };
       });
-    const keyOf = async x => x.id + ':' + (await gSha(x.text.replace(/\s*\d+[mhdwy]$/, ''))).slice(0, 12);
+    /* B108 (5.5): a reaction's text is its count ("Ben and 2 others like your comment"), which changes with every new
+       reaction, so a reaction is keyed by its id alone ("id:r"): it is new once, never again. A key of the 5.4 form
+       (id and a digest) already in seen counts too, so the update doesn't open them once more. A mention or a reply
+       keeps B97's key: its text is what's new. */
+    const isRx = x => /reaction/i.test(String(x.kind || ''));
+    const keyOf = async x =>
+      isRx(x) ? x.id + ':r' : x.id + ':' + (await gSha(x.text.replace(/\s*\d+[mhdwy]$/, ''))).slice(0, 12);
     const keys = async l => Promise.all(l.map(keyOf));
     const seen = Array.isArray(a.seen) ? new Set(a.seen.map(String)) : null;
+    const isSeen = (x, k) => seen.has(k) || (isRx(x) && Array.from(seen).some(s => s.indexOf(x.id + ':') === 0));
     const reached = async () => {
       const l = read();
       if (!seen) return !!a.since && l.some(x => x.id === String(a.since));
-      return !!l.length && seen.has(await keyOf(l[l.length - 1]));
+      return !!l.length && isSeen(l[l.length - 1], await keyOf(l[l.length - 1]));
     };
     for (let k = 0; k < (a.more || 0) && !(await reached()); k++) {
       const b = Array.from(document.querySelectorAll('[role="button"]')).find(x =>
@@ -3552,7 +3692,7 @@
     const ks = await keys(all);
     let items, hit;
     if (seen) {
-      items = all.filter((x, j) => !seen.has(ks[j]));
+      items = all.filter((x, j) => !isSeen(x, ks[j]));
       hit = await reached();
     } else {
       const cut = a.since ? all.findIndex(x => x.id === String(a.since)) : -1;
@@ -3655,7 +3795,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.4' }),
+    ping: () => ({ v: '5.5' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

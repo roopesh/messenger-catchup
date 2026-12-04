@@ -33,6 +33,9 @@ Each entry has what was decided, why, and what was rejected.
 | Two passes: scan, then reload and verify by ID | Fast scrolling once skipped 19 messages; verify catches gaps | A single pass |
 | No catch-up round for late arrivals | Saves up to 2 × 30 s per run; the next hourly run gets them | Up to 2 extra rounds (used Nov 1–5) |
 | Don't take over the Messenger tab when it's open on another chat (since F1: a chat that isn't on the page; Claude moves the tab between the page's own chats) | The user is using it | Navigating it away |
+| The page stores its own reactions digest and logs a mismatch with the helper's (B106, #209, v1.90.0; the owner's pick, with the helper leaving messages without reactions out of its digest) | The helper's digest covers what Messenger showed that run, so one odd read (an element that isn't a message, a window edge) made the next normal read differ and paste again, twice per odd read, and a read that comes and goes pasted on every run. The page's covers what it stores, so an odd read costs one paste, and a difference is logged (`refresh/lastImport.rxSum`, with the ids the page doesn't store) | Keeping the helper's digest as it came; only dropping messages without reactions from it (a range shifted by one still changes it) |
+| A photo reply is checked by its reply bar's text, at the first check and again right before Enter, not by a thumbnail (B103, #202, v1.90.0) | The live bar reads "Replying to <name>" and an attachment word ("Image") with no thumbnail to match, so the check is the name, the word and the same bar text after attaching and before Enter; the jump's message id picks the photo, and two photos by the same person look the same in the bar | Matching the bar's thumbnail to the message's own image (the bar has none); trusting the name alone (a bar that moved to the same person's text message passed) |
+
 
 ## Moving data
 | Decision | Why | Rejected |

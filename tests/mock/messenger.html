@@ -54,6 +54,12 @@
         width: 700px;
         padding: 4px;
       }
+      #replybar [role="button"] {
+        display: inline-block;
+        width: 16px;
+        height: 16px;
+        background: #ccd;
+      }
       #box {
         min-height: 24px;
         border: 1px solid #aaa;
@@ -97,7 +103,17 @@
    "104-0,100-0" (those photos, message-photo, never load: their img has no src, as a lazy image off screen),
    mock_skeleton="104-0" (those photo links hold no img yet, only a placeholder box), mock_sharedaid (every photo of a
    message links to the same attachment id), mock_gif="105,110" (those messages are a GIF only: an img "GIF Image" from
-   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out), mock_gifsearch="114" (a GIF picked from Messenger's GIF search, #172: in a media link, its title as alt text, with a 216x108 GIPHY image on static.xx.fbcdn.net). mock_mediareply=N (replies from message N on show no "Original message:" quote, as replies to a photo or GIF do: #171), mock_first=N (the newest N messages load first, not 25). Messages sent from the composer stay after a reload, below the others, as
+   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out), mock_gifsearch="114" (a GIF picked from Messenger's GIF search, #172: in a media link, its title as alt text, with a 216x108 GIPHY image on static.xx.fbcdn.net). mock_mediareply=N (replies from message N on show no "Original message:" quote, as replies to a photo or GIF do: #171), mock_first=N (the newest N messages load first, not 25).
+   B103-B108 (helper 5.5): mock_barimage (the reply bar's second line for a photo-only message is "Image", as Messenger
+   shows it, not "Photo"), mock_photoonly="105" (those messages are photo-only, like #100), mock_srbar (a 1x1 px
+   screen-reader live region after the reply bar holds the last "Replying to <name>" and stays after Cancel: the stale
+   copy of B103's probe), mock_retarget=close (the first keystroke closes the reply bar, as Cancel does),
+   mock_photolabel='{"100":"One image attached","110":"3 images attached"}' (those messages' label text after "Name: " is
+   the given text, as Messenger writes for an attachment; a message with no photo becomes photo-only, one with photos
+   and a caption keeps its caption in the body: B104), mock_colonnick (with mock_group: Cy's shown name is
+   "Cy: Night Owl", a name that holds ": ": B105), mock_rxextra (on every other page load, counted in
+   localStorage mock_rxextra_n, one extra message element with no reactions sits among the newest messages, as an
+   odd element in the recheck range does: B106). Messages sent from the composer stay after a reload, below the others, as
    in Messenger (mock_sentlog, written by the page). */
       const MODE = k => localStorage.getItem("mock_" + k);
       const lazy = (i, j) => (MODE("lazy") || "").split(",").includes(i + "-" + j);
@@ -145,6 +161,7 @@
                           ? "Yesterday " + t
                           : t;
         const o = { i, id: "mid.$mock" + i, f, t: tl, b: txt(i), full: FULL[f] };
+        if (group && MODE("colonnick") && f === "Cy") o.f = "Cy: Night Owl"; /* B105: a shown name that holds ": " */
         if (group) {
           o.follow = i % 3 !== 0; /* the name shows on a run's first message */
           if (i % 3 !== 2 && i !== total() - 1) delete o.full; /* the avatar on its last */
@@ -174,7 +191,7 @@
         if (i === 24) {
           o.b = "Dee unsent a message";
         } /* Messenger's own line for an unsent message */
-        if (i === 100) {
+        if (i === 100 || (MODE("photoonly") || "").split(",").includes(String(i))) {
           o.photo = true;
           o.b = "";
         } else if (+MODE("photos") && i % +MODE("photos") === 0) o.photos = 1 + ((i / +MODE("photos")) % 3);
@@ -197,6 +214,15 @@
         } else if (i % 7 === 0 && i > 3) {
           o.reply = i - 3;
         }
+        /* mock_photolabel (B104): Messenger's own label text for an attachment; a message with no photo becomes photo-only */
+        const pl = JSON.parse(MODE("photolabel") || "{}");
+        if (pl[i] != null) {
+          o.photolabel = pl[i];
+          if (!o.photo && !o.photos && !o.gif && !o.gifsearch) {
+            o.photo = true;
+            o.b = "";
+          }
+        }
         /* mock_ask='{"111":"Is the lot open?"}': those messages' text (B67: questions, and messages naming the owner) */
         const ask = JSON.parse(MODE("ask") || "{}");
         if (ask[i] != null) o.b = ask[i];
@@ -215,7 +241,21 @@
       function openReply(o) {
         replyTo = o;
         document.getElementById("replytxt").innerText =
-          "Replying to " + (o.f === "You" ? "yourself" : o.f) + "\n" + (o.photo && !o.b ? "Photo" : o.b.slice(0, 80));
+          "Replying to " +
+          (o.f === "You" ? "yourself" : o.f) +
+          "\n" +
+          (o.photo && !o.b ? (MODE("barimage") ? "Image" : "Photo") : o.b.slice(0, 80));
+        /* mock_srbar: a 1x1 px screen-reader live region keeps the last "Replying to <name>", also after Cancel */
+        if (MODE("srbar")) {
+          let sr = document.getElementById("srlive");
+          if (!sr) {
+            sr = document.createElement("div");
+            sr.id = "srlive";
+            sr.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)";
+            document.getElementById("composer").append(sr);
+          }
+          sr.textContent = "Replying to " + (o.f === "You" ? "yourself" : o.f);
+        }
         bar.hidden = false;
         if (!MODE("nofocus")) document.getElementById("box").focus();
       }
@@ -485,7 +525,10 @@
         d.setAttribute("data-message-id", o.id);
         const who = o.f;
         const p = o.to || (o.reply != null ? spec(o.reply) : null);
-        d.setAttribute("aria-label", "At " + o.t + ", " + who + ": " + (o.b || ""));
+        d.setAttribute(
+          "aria-label",
+          "At " + o.t + ", " + who + ": " + (o.photolabel != null ? o.photolabel : o.b || ""),
+        );
         let lines = [];
         if (p) {
           lines.push(who + (MODE("reword") ? " answered " : " replied to ") + (p.f === "You" ? "you" : p.f));
@@ -642,6 +685,21 @@
         sc.scrollTop = sc.scrollHeight;
       }
       render();
+      /* mock_rxextra (B106): every other page load, one extra element with no reactions sits after #(total-4) */
+      if (MODE("rxextra")) {
+        const n = +(localStorage.getItem("mock_rxextra_n") || 0);
+        localStorage.setItem("mock_rxextra_n", String(n + 1));
+        if (n % 2 === 1) {
+          const ex = document.createElement("div");
+          ex.className = "m";
+          ex.tabIndex = 0;
+          ex.setAttribute("data-message-id", "mid.$extra");
+          ex.setAttribute("aria-label", "At 9:58 AM, Ben: extra element");
+          ex.innerText = "Ben\nextra element";
+          const at = sc.querySelector('[data-message-id="mid.$mock' + (total() - 4) + '"]');
+          if (at) at.after(ex);
+        }
+      }
       let loading = false;
       let lost = MODE("stall") === "lost";
       /* mock_toppause: which request pauses, the pending answer's timer, and whether the list left the top meanwhile */
@@ -715,7 +773,13 @@
           if (slow && MODE("spinpause")) spinOn();
         }
       });
-      window.mockRetarget = () => openReply(spec(105));
+      /* mock_retarget=close: the first keystroke closes the bar, as Cancel does; any other value moves it to #105 */
+      window.mockRetarget = () => {
+        if (MODE("retarget") === "close") {
+          replyTo = null;
+          bar.hidden = true;
+        } else openReply(spec(105));
+      };
       window.addMsgs = n => {
         const a = total();
         localStorage.setItem("mock_total", a + n);
