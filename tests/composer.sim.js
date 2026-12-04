@@ -115,5 +115,21 @@ const boxParas = p => p.evaluate(() => [...document.querySelectorAll('#box p')].
     rC && (rC.wait !== undefined || /couldn/.test(rC.fail || '')),
     'call 1: a missing message never types (' + JSON.stringify(rC) + ')',
   );
+  // B103 (helper 5.5): a photo-only message's snip is "[photo]" or Messenger's own attachment text; call 1 checks the
+  // bar's name only for both (the bar's second line is "Image", which no snip holds)
+  const photoRow = Object.assign({}, row, { mid: 'mid.$c4', to: 'Dee Diaz', text: 'Nice one' });
+  for (const snip of [
+    'One image attached',
+    '3 images attached',
+    'One image attached, titled Happy Dance GIF',
+    '[photo]',
+  ]) {
+    await fresh();
+    const rP = await p.evaluate(code(0, Object.assign({}, photoRow, { snip })));
+    ok(rP && rP.typed, 'call 1: a photo-only message with snip "' + snip + '" is typed (' + JSON.stringify(rP) + ')');
+  }
+  await fresh();
+  const rT = await p.evaluate(code(0, Object.assign({}, photoRow, { snip: 'Is the blue tent still available?' })));
+  ok(rT && rT.fail, 'call 1: a text snip that is not in the bar still fails (' + JSON.stringify(rT) + ')');
   await b.close();
 })();
