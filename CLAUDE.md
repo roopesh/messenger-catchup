@@ -13,6 +13,15 @@ The owner's standing rule. No exceptions for "small" changes, docs or tests.
 5. **Wait for CI** (`gh pr checks --watch`): `test` and `version-bump` must pass. Then **merge** with `gh pr merge --squash --delete-branch` and `git switch main && git pull`. After the merge, `main`'s own CI run (`test` and `pr-only`) must pass too, on its first attempt: watch it (`gh run list --branch main --limit 1`, then `gh run watch <id>`).
 6. **Tag and release** the merge commit: `tools/release.sh` on an up-to-date `main` (it first refuses unless `main`'s CI for that commit passed on its first attempt, `tools/ci-green.sh`; then it tags `vX.Y.Z`, builds the plugin ZIP from the tag, checks its version, and publishes the GitHub release with the changelog entry and the userscript). Marketplace installs pick up the merge on `main` itself; the release serves the userscript's self-update and ZIP uploads.
 
+## How work is executed
+- **Plan:** analysis, options and the build plan come from the strongest model at high effort.
+- **Build:** the build, merge and release run on a mid-tier model, following the plan.
+- **Test:** `npm test`, CI, the claude.ai bench check list and post-release evidence collection run on a small model, which only reports what it saw.
+- **Evaluate:** the strongest model checks the result against the plan and returns PASS, FIX (numbered findings) or RE-PLAN.
+- **Fix loop:** at most two fix rounds, then a re-plan. A red CI goes back to the evaluator and through the same fix loop, never re-run.
+- **Small, behavior-neutral changes** (docs, tests, tooling; PATCH) skip the plan and get a short review.
+- The local agent definitions and saved workflows live under `.claude/` (not committed).
+
 ## A failing test is never ignored
 A red test, locally or in CI (a PR or `main`), is fixed at its cause or raised with the owner before anything else moves. Never re-run it until it goes green, call it a flake and carry on, or file it for later. A test that depends on timing is a bug in the test: make it deterministic, and fix every test built the same way. Say in the PR what failed and what you did about it.
 

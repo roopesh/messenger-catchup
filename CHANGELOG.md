@@ -2,6 +2,14 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.89.2] - 2026-12-03
+**CLAUDE.md says how work is executed** (#215). PATCH (docs only: nothing changes in what the page, helper, skill steps or `catchup.py` do). Page 11.2, helper 5.4 (both unchanged).
+
+### Docs
+- CLAUDE.md: a short "How work is executed" section after "Every change": plan, build, test and evaluate on different model tiers, the PASS / FIX / RE-PLAN verdict, at most two fix rounds then a re-plan, a red CI going back through the same loop, and the short path for small behavior-neutral changes. The local agent definitions and saved workflows live under `.claude/` (not committed).
+- STATUS (release line).
+- BACKLOG: (one device name reworded to "one of the owner's Chromes" for the privacy rule) intake of B103 (#202, option B+), B104 (#207), B105 (#208), B106 (#209), B107 (#210), B108 (#211), B109 (#214) and F54 (#213), carried on this PR from the `docs/intake-b103` branch.
+
 ## [1.89.1] - 2026-12-03
 **Every run writes its record the same way, from one command** (B102 #200, reopened). PATCH (a fix: the v1.87.0 rule, now followed). Page 11.2, helper 5.4 (both unchanged).
 
