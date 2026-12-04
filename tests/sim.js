@@ -3544,7 +3544,9 @@ sim('B104: an attachment label is not stored as the message text', async b => {
       110: '3 images attached',
       114: 'One image attached, titled Happy Dance GIF',
       102: 'One image attached',
+      108: '3 photos attached',
     }),
+    labeltext: '108' /* #108 is plain text whose body is the label: a sender who typed it, no photo */,
     photos: '17' /* #102 has one photo with its caption (a "You" message), #119 two */,
   });
   const r = await bridge(p, 'scan', { stops: STOPS99, base: 99 });
@@ -3571,6 +3573,12 @@ sim('B104: an attachment label is not stored as the message text', async b => {
     at(106).b === 'Message number 106 about trail shoes and packs' &&
       at(101).b === 'Message number 101 about trail shoes and packs',
     'B104: ordinary text messages are untouched (' + JSON.stringify([at(101).b, at(106).b]) + ')',
+  );
+  ok(
+    at(108).b === '3 photos attached' && !at(108).p && !at(108).a,
+    'B104: #108 has no photo and its label and body are "3 photos attached" (a sender typed it): stored as written (' +
+      JSON.stringify([at(108).b, at(108).p]) +
+      ')',
   );
   await ctx.close();
 });
