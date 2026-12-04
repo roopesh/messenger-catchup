@@ -14,7 +14,13 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Playwright's own image, the version in package.json's playwright: Chromium and its system libraries are in it, so
+    # nothing is fetched with apt (a stalled Ubuntu mirror ate the whole 20 minutes once, #219). Bump the tag with
+    # playwright. The step limit below is what catches a hung `npm test`; this one is only a backstop.
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.0-noble
+      options: --ipc=host
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,10 +33,15 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - run: |
+          python3 -c 'import _ssl' || true
+          ldd $(python3 -c 'import sys,glob;print(glob.glob(sys.prefix+"/lib/python3.12/lib-dynload/_ssl*.so")[0])') || true
+          python3 --version; which python3; ls /usr/lib/x86_64-linux-gnu | grep -i -E 'ssl|crypto'
       - run: npm run setup:py   # pinned ruff for the format check
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install chromium   # already in the image (PLAYWRIGHT_BROWSERS_PATH): a check, not a download
       - run: npm install -g @anthropic-ai/claude-code@2.1.311   # claude plugin validate, used by tests/test_tools.py
       - run: npm test
+        timeout-minutes: 15
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
