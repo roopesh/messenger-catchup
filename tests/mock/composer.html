@@ -49,6 +49,7 @@
         { id: "mid.$c1", f: "Ana", b: "Is the blue tent still available? I could come by this week." },
         { id: "mid.$c2", f: "Ben", b: "Anyone free to help move on Saturday?" },
         { id: "mid.$c3", f: "You", b: "Yes, still here.", r: "Ben" },
+        { id: "mid.$c4", f: "Dee", b: "", photo: true } /* photo only: its Reply bar's second line is "Image" (B103) */,
       ];
       const log = document.getElementById("log"),
         bar = document.getElementById("bar"),
@@ -84,7 +85,7 @@
             const a = document.createElement("div");
             a.textContent = "Replying to " + m.f;
             const q = document.createElement("div");
-            q.textContent = m.b;
+            q.textContent = m.photo ? "Image" : m.b;
             bar.append(a, q);
             bar.hidden = false;
             box.focus();

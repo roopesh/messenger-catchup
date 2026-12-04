@@ -857,7 +857,7 @@ class TestPhotos(unittest.TestCase):
         self.assertIn("follow Waiting even if the summary shows `photos 0`", backfill)
         helper = in_skill("assets", "helper.user.js")
         self.assertIn("skip: a.skip || null", helper)
-        self.assertIn("mcCapture(p.base, { skip: p.skip, run: p.run })", helper)
+        self.assertIn("mcCapture(p.base, { skip: p.skip, run: p.run, names: p.names || [] })", helper)
         self.assertIn("sk.some(x => x === j || (t.aid && x === t.aid))", helper)
         db = in_skill("references", "database.md")
         for s in ("`aids`", "`tries`", "`retry` `[{i,k,n}]`"):

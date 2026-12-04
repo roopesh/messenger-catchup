@@ -1296,9 +1296,40 @@ class TestScanArgs(unittest.TestCase):
                 "rxSum": "3:abc",
                 "rxHave": {"mid.8": {}, "mid.1": {}},
                 "rxFrom": "last",
+                "names": [],
             },
         )
         self.assertEqual(rest, [])
+
+    def test_b105_names_are_the_stored_shown_names_with_a_colon_longest_first(self):
+        """B105 (#208, helper 5.5): a shown name can hold ": " ("Cy: Night Owl"); the reader can't tell where it ends in
+        a message with no name line of its own, so scan-args hands it the chat's stored ones: distinct, never "You",
+        longest first, at most NAMES_MAX, and always printed ([] when none)"""
+        self.assertEqual(self.scan()[0]["names"], [], "none stored: still printed")
+        al = r(os.path.join(self.e.work, "all.json"))
+        al[1]["f"] = "Cy: Night Owl"
+        al[2]["f"] = "Cy: Night Owl"
+        al[4]["f"] = "Ben: B"
+        al[6]["f"] = "Dee"
+        for k in range(7, 11):
+            al[k]["f"] = "N%d: %s" % (k, "x" * k)
+        w(os.path.join(self.e.work, "all.json"), al)
+        args, rest = self.scan()
+        names = args["names"]
+        self.assertEqual(names[0], "N10: " + "x" * 10)
+        self.assertEqual(names[-1], "Ben: B")
+        self.assertIn("Cy: Night Owl", names)
+        self.assertEqual(len(names), len(set(names)), "distinct")
+        self.assertEqual(names, sorted(names, key=lambda n: (-len(n), n)), "longest first")
+        self.assertNotIn("Dee", names)
+        self.assertEqual(rest, [])
+        for k in range(1, 40):
+            al[min(k, len(al) - 1)]["f"] = "Z%02d: name" % k
+        w(os.path.join(self.e.work, "all.json"), al)
+        self.assertLessEqual(len(self.scan()[0]["names"]), catchup.NAMES_MAX)
+        al = [dict(m, f="You") for m in al]
+        w(os.path.join(self.e.work, "all.json"), al)
+        self.assertEqual(self.scan()[0]["names"], [], "never You")
 
     def test_168_reactions_not_confirmed_are_read_again(self):
         self.meta["rxWant"] = ["mid.3"]
@@ -6833,6 +6864,91 @@ class TestAllChatsSummary(unittest.TestCase):
         self.assertIn("never a bare `[#n]`", chats)
         self.assertIn("`allchats/summary` `{at, run, points:[{h?, t}], chats:{KEY: state}}`", db)
         self.assertIn("catchup.py allchats META.json DRAFT.json", catchup.__doc__)
+
+
+class TestAttachmentLabel(unittest.TestCase):
+    """B104 (#207, helper 5.5): Messenger's own text for an attachment ("One image attached") isn't what the person
+    wrote. Rows stored before helper 5.5 hold it as their text: every read of the chunks treats a bare label on a row
+    with an attachment (p or a) as no text, and never one on a text-only message."""
+
+    LABELS = ["One image attached", "3 images attached", "One image attached, titled Happy Dance GIF"]
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.e = Env(self.t.name)
+        self.hist = [
+            msg(0, "Ana", "hi"),
+            msg(1, "Ben", self.LABELS[0], p="91"),
+            msg(2, "Cy", self.LABELS[0]),  # a text-only message that reads like a label: as written
+            msg(3, "Dee", "See this", p="92"),  # a caption: kept
+            msg(4, "Ana", self.LABELS[2], a="https://x.example/g"),
+            msg(5, "Ben", self.LABELS[1] + "\n", p="93"),  # whitespace around it doesn't matter
+        ]
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def bs(self, al):
+        return [m["b"] for m in al]
+
+    def test_bootstrap_reads_a_bare_label_on_an_attachment_row_as_no_text(self):
+        self.e.seed(self.hist)
+        al = r(os.path.join(self.e.work, "all.json"))
+        self.assertEqual(self.bs(al), ["hi", "", self.LABELS[0], "See this", "", ""])
+        self.assertEqual(al[1]["p"], "91", "the photo stays")
+        self.assertEqual(self.e.msgs[1]["b"], self.LABELS[0], "the stored row itself is untouched")
+
+    def test_build_and_the_pool_read_a_new_rows_label_as_no_text(self):
+        self.e.seed(self.hist)
+        new = [msg(6, "Cy", self.LABELS[1], h=13, mi=40, p="94"), msg(7, "Dee", "later", h=13, mi=41)]
+        run = self.e.run(new)
+        pool = catchup._pool(self.e.work, run)
+        self.assertEqual(pool[6]["b"], "", "_pool: a row the import stored, not built yet")
+        self.assertEqual(pool[2]["b"], self.LABELS[0])
+        self.e.build(run, {"newconvs": [{"id": "att1", "title": "Photos"}], "join": {"att1": [6, 7]}})
+        al = r(os.path.join(self.e.work, "all.json"))
+        self.assertEqual(self.bs(al)[6:], ["", "later"])
+        self.assertEqual(al[2]["b"], self.LABELS[0], "a text-only message stays as written")
+
+    def test_rx_sync_and_rx_merge_tolerate_a_work_that_still_holds_a_label(self):
+        """a WORK bootstrapped before the update holds the label; the chunks are read without it, which isn't a
+        "stored copy differs", and isn't a reaction change either"""
+        self.e.seed(self.hist)
+        al = r(os.path.join(self.e.work, "all.json"))
+        al[1]["b"] = self.LABELS[0]  # WORK as an older bootstrap left it
+        w(os.path.join(self.e.work, "all.json"), al)
+        run = os.path.join(self.t.name, "rxrun")
+        w(os.path.join(run, "chunks", "c0000.json"), {"start": 0, "msgs": self.e.msgs})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            catchup.rx_sync(self.e.work, run)
+        self.assertIn("WORK already matched", buf.getvalue())
+        self.assertEqual(r(os.path.join(self.e.work, "all.json"))[1]["b"], "", "WORK's copy follows the read")
+        # a real reaction change on the same row still counts, and the label goes with it
+        al = r(os.path.join(self.e.work, "all.json"))
+        al[1]["b"] = self.LABELS[0]
+        w(os.path.join(self.e.work, "all.json"), al)
+        ms = [dict(m) for m in self.e.msgs]
+        ms[1]["x"] = "1 \U0001f44d"
+        w(os.path.join(run, "chunks", "c0000.json"), {"start": 0, "msgs": ms})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            catchup.rx_sync(self.e.work, run)
+        self.assertIn("reactions updated on #1", buf.getvalue())
+        # anything else that differs still stops it
+        ms[1]["t"] = "edited"
+        w(os.path.join(run, "chunks", "c0000.json"), {"start": 0, "msgs": ms})
+        with self.assertRaisesRegex(AssertionError, "stored copy differs"):
+            catchup.rx_sync(self.e.work, run)
+
+    def test_the_pattern_is_the_helpers_and_the_pages(self):
+        """one rule in three places: the same pattern, written the same way"""
+        a = os.path.join(ROOT, "plugin", "skills", "refresh", "assets")
+        pat = r"(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached(?:, titled .*)?"
+        for f in ("helper.user.js", "page.html"):
+            with open(os.path.join(a, f), encoding="utf-8") as fh:
+                self.assertIn("/^" + pat + "$/", fh.read(), f)
+        self.assertEqual(catchup.ATT_LABEL.pattern, pat)
 
 
 if __name__ == "__main__":
