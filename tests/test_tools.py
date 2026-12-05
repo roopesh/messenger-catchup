@@ -886,6 +886,19 @@ class TestPhotos(unittest.TestCase):
         step4 = re.search(r"^4\. Import by paste:.*?(?=^5\. )", self.skill, re.M | re.S).group(0)
         self.assertIn("Photos or `FAILED`: wait by `references/photos.md` › Waiting", step4)
 
+    def test_capture_failure_reasons_are_explained(self):
+        """B112 (helper 5.6): photos.md names every why a photo failure can carry, and helper.md explains the
+        capture's warning and what an older helper didn't do."""
+        for w in ("no-img", "data", "blob", "other-host", "gone", "no-match", "fetch <status>"):
+            self.assertIn("`%s`" % w, self.doc, "photos.md doesn't name why " + w)
+        helper = in_skill("references", "helper.md")
+        self.assertIn("**`photo(s) not captured: #i (why), …`**", section(helper, "Warnings"))
+        older = re.search(r"^- What an older helper can't do:.*$", helper, re.M).group(0)
+        self.assertIn("before 5.6", older)
+        src = in_skill("assets", "helper.user.js")
+        for w in ("'no-img'", "'data'", "'blob'", "'other-host'", "'gone'", "'no-match'", "'fetch '"):
+            self.assertIn(w, src, "the helper doesn't give why " + w)
+
 
 class TestUpdateNotice(unittest.TestCase):
     """F5: Claude writes meta/chat.versions with every lastRefresh, and the page compares it with its own version. The
@@ -1545,6 +1558,20 @@ class TestHelper2(unittest.TestCase):
             "Once the helper is 1.7 or later, the next refresh runs the scan",
         ):
             self.assertIn(s, people)
+
+    def test_outbox_call1_reads_the_visible_bar(self):
+        """B110 (5.6): posting by hand reads the visible reply bar (its shown cancel-reply button), never the page's
+        text, which can hold a stale screen-reader copy, and the check refuses a bar that changed since call 1. The
+        replies skill's copy is the same."""
+        for doc in (in_skill("references", "outbox.md"), in_replies("references", "outbox.md")):
+            blocks = re.findall(r"```js\n(.*?)```", doc, re.S)
+            self.assertGreaterEqual(len(blocks), 3)
+            call1, check = blocks[0], blocks[1]
+            self.assertNotIn("document.body.innerText", call1)
+            self.assertIn("\\brepl", call1)
+            self.assertIn("window.__mcBar", call1)
+            self.assertIn("'no reply bar'", call1)
+            self.assertIn("the reply bar changed", check)
 
 
 class TestSkillRoom(unittest.TestCase):
@@ -2671,7 +2698,7 @@ class TestOutboxPosting(unittest.TestCase):
         self.assertIn("never insert a `\\n`", c3)
         self.assertIn("skip the insert for an empty line", c3)
         self.assertIn("R.text.split('\\n')[0]", self.code[0])
-        self.assertIn("sq(box.innerText) === sq(R.text)", self.code[1])
+        self.assertIn("sq(box.innerText) !== sq(R.text)", self.code[1])
         self.assertIn("sq(m.innerText).includes(sq(R.text))", self.code[2])
         self.assertNotIn("innerText.trim()===text.trim()", self.out, "the exact match fails every multi-line reply")
 

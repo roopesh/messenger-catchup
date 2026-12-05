@@ -24,7 +24,7 @@ When `meta/chat.helperPost` is true and the helper is 2.0 or later, post with `r
 About 3 calls per reply: one JS call types it, one DB batch records it, one browser batch sends and confirms it. Work through the approved rows one at a time, oldest `queuedAt` first. Keep a list of **pending outcomes**: `sent` or `failed` writes not made yet. Each DB batch carries them, so a row's `sent` lands with the next row's `sending`, and at most one row is ever in `sending`.
 
 - **No `mid`** (the row's `mid` is null): don't open Messenger. Add `failed` with `error:"no Messenger id"` to the pending outcomes and go on to the next row.
-- **Call 1, javascript_tool on the Messenger tab:** the code below, with `ROW` replaced by the row's `{mid,to,snip,text}` as JSON (copy the values as they are: `text` may hold line breaks). It starts `jump{mid,reply:true}`, waits for `#mcjump-tip`, checks that the "Replying to …" bar names `to` (the first name, since Messenger may shorten it; "yourself" for "You") and shows the start of `snip` (not for "[photo]" or Messenger's attachment text, such as "One image attached"), checks the reply box is empty, and types the first line of `text` (it waits a moment after focusing the box, and again before checking it: Messenger's editor drops text typed the instant the box gets focus, and shows inserted text a moment later). Without the helper, inject it and start `jump` in one call first (SKILL.md › Helper), then run this with `START = false`.
+- **Call 1, javascript_tool on the Messenger tab:** the code below, with `ROW` replaced by the row's `{mid,to,snip,text}` as JSON (copy the values as they are: `text` may hold line breaks). It starts `jump{mid,reply:true}`, waits for `#mcjump-tip`, reads the visible reply bar (the one with a shown Cancel reply button, never the page's text, which can hold a stale screen-reader copy of "Replying to <name>"), checks that it names `to` (the first name, since Messenger may shorten it; "yourself" for "You") and shows the start of `snip` (for "[photo]" or Messenger's attachment text, such as "One image attached", it checks for an attachment word such as "Image" on the line under the name instead), keeps the bar's text for call 3's check, checks the reply box is empty, and types the first line of `text` (it waits a moment after focusing the box, and again before checking it: Messenger's editor drops text typed the instant the box gets focus, and shows inserted text a moment later). Without the helper, inject it and start `jump` in one call first (SKILL.md › Helper), then run this with `START = false`.
 ```js
 await (async () => {
   const R = ROW, START = true;
@@ -40,15 +40,34 @@ await (async () => {
   if (!done.test(tip)) return { wait: tip };
   if (!/ready/.test(tip)) return { fail: tip };
   const bar = 'Replying to ' + (R.to === 'You' ? 'yourself' : R.to.split(' ')[0]);
+  /* the visible bar, from its shown cancel-reply button outside the log, never the page's text (a stale 1x1 copy) */
+  const vbar = () => {
+    let found = '';
+    for (const c of document.querySelectorAll('[aria-label]')) {
+      const r = c.getBoundingClientRect();
+      if (!/^(cancel|close|remove|stop)\b.*\brepl/i.test(c.getAttribute('aria-label')) || r.width < 4 || r.height < 4 || c.closest('[role="log"]')) continue;
+      for (let x = c, up = 0; x && up < 6 && x !== document.body; x = x.parentElement, up++)
+        if ((x.innerText || '').includes('Replying to ')) {
+          found = x.innerText.split('\n').map(sq).filter(Boolean).join('\n');
+          break;
+        }
+    }
+    return found;
+  };
   let t = '', k = -1;
   for (let w = 0; w < 10 && k < 0; w++) {
     if (w) await z(300);
-    t = document.body.innerText;
+    t = vbar();
     k = t.lastIndexOf(bar);
   }
+  if (!t) return { fail: 'no reply bar' };
   const att = /^(\[photo\]|(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached\b)/;
-  if (k < 0 || (!att.test(R.snip) && !sq(t.slice(k, k + 300)).includes(sq(R.snip).slice(0, 20))))
+  const word = /^(?:(?:One|\d+) )?(?:images?|photos?|GIFs?|videos?|stickers?|files?|attachments?)$/i;
+  const under = t.slice(k).split('\n')[1] || '';
+  if (k < 0 || (att.test(R.snip) ? !word.test(under) : !sq(t.slice(k)).includes(sq(R.snip).slice(0, 20))))
     return { fail: 'reply box points at a different message' };
+  window.__mcBar = t;
+  window.__mcVbar = vbar;
   const box = document.querySelector('[role="textbox"][contenteditable="true"]');
   if (!box) return { fail: 'no reply box' };
   if (sq(box.innerText)) return { fail: 'the reply box already had text in it' };
@@ -62,18 +81,20 @@ await (async () => {
 })()
 ```
   - `{wait}`: the helper is still scrolling to the message. Run it again with `START = false`.
-  - `{fail}`: nothing was sent (and nothing typed, unless `clear` is set: then clear the box). A reply box left open from an earlier attempt is exactly what the bar check catches. Add `failed` with `fail` as `error` to the pending outcomes, and go on to the next row.
+  - `{fail}`: nothing was sent (and nothing typed, unless `clear` is set: then clear the box). `"no reply bar"`: no reply bar is showing (Messenger ignored the Reply click), so nothing was typed. A reply box left open from an earlier attempt is exactly what the bar check catches. Add `failed` with `fail` as `error` to the pending outcomes, and go on to the next row.
   - `{typed}`: go on.
 - **Call 2, ArtifactData `batch`:** the pending outcomes, plus this row updated to `{state:"sending"}`, every write pinned with `if_version` (this row's version from your query). Once it lands, empty the pending list. If it's refused, it wrote nothing: `get` its rows. If this row's `state` is no longer `queued`, the user cancelled it on the page, and their Cancel wins: clear the box, don't post it, and keep the pending outcomes for the next batch. Otherwise send the batch again with the new versions.
 - **Call 3, `browser_batch` on the Messenger tab**, in this order:
   1. Only for a reply with line breaks: for each line after the first (`text.split('\n')`), `computer` key `shift+Return`, then javascript_tool `document.execCommand('insertText',false,LINE)` with that line as a JSON string (skip the insert for an empty line, so a blank line stays blank). Messenger's editor drops line breaks inside inserted text, so never insert a `\n`.
-  2. javascript_tool, the check: the box must hold `text`, compared with whitespace collapsed. If it doesn't, the check takes the focus off the box and throws, which stops the batch, so Return never reaches the box.
+  2. javascript_tool, the check: the box must hold `text`, compared with whitespace collapsed, and the reply bar must read as it did in call 1. If either doesn't, the check takes the focus off the box and throws, which stops the batch, so Return never reaches the box.
 ```js
 (() => {
   const R = ROW, sq = s => (s || '').replace(/\s+/g, ' ').trim();
   const box = document.querySelector('[role="textbox"][contenteditable="true"]');
   window.__mcSeen = new Set([...document.querySelectorAll('[data-message-id]')].map(e => e.getAttribute('data-message-id')));
-  window.__mcAbort = box && sq(box.innerText) === sq(R.text) ? null : 'the reply box did not match the reply';
+  const bar = window.__mcVbar ? window.__mcVbar() : null;
+  window.__mcAbort = !box || sq(box.innerText) !== sq(R.text) ? 'the reply box did not match the reply' : bar !== window.__mcBar ? 'the reply bar changed' : null;
+  window.__mcBar = undefined;
   if (window.__mcAbort) {
     box?.blur();
     throw new Error(window.__mcAbort);
@@ -105,7 +126,7 @@ await (async () => {
 })()
 ```
   - `{sent}`: add `sent` with `sentAt` = its `at` and `sentMid` = its `mid` to the pending outcomes. Next row.
-  - The check threw (the batch stopped there), or the confirm returned `{abort}`: nothing was sent. Clear the box, add `failed` ("the reply box did not match the reply"). Next row.
+  - The check threw (the batch stopped there), or the confirm returned `{abort}`: nothing was sent. Clear the box, add `failed` with the check's message as `error` ("the reply box did not match the reply" or "the reply bar changed"). Next row.
   - `{held}`: the box still holds the text, so it wasn't sent. Clear the box, add `failed` ("Messenger didn't send it"). Next row.
   - `{pending}`: the box is empty but the message hasn't shown up, so it may have gone out. Leave the row in `sending` (the settle check above handles it after the next import: this refresh's step 8 when it posted before its scan) and **stop posting** for this run, so a second row is never left in `sending`. Never mark a reply that may have been sent as `failed`: the user would queue it again.
 - After the last row, or when you stop, write the pending outcomes in one batch, pinned. If the run stops between calls, at most one row is left in `sending`, and the settle check above finds it on the next run.

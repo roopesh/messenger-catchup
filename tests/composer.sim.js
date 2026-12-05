@@ -34,8 +34,8 @@ const boxParas = p => p.evaluate(() => [...document.querySelectorAll('#box p')].
   const ctx = await b.newContext({ viewport: { width: 900, height: 800 } });
   await ctx.addInitScript('document.addEventListener("DOMContentLoaded",function(){' + HELPER + '\n});');
   const p = await ctx.newPage();
-  const fresh = async () => {
-    await p.goto(URL);
+  const fresh = async (qs = '') => {
+    await p.goto(URL + qs);
     await p.waitForFunction(() => document.documentElement.dataset.mcHelper);
   };
   const row = {
@@ -131,5 +131,56 @@ const boxParas = p => p.evaluate(() => [...document.querySelectorAll('#box p')].
   await fresh();
   const rT = await p.evaluate(code(0, Object.assign({}, photoRow, { snip: 'Is the blue tent still available?' })));
   ok(rT && rT.fail, 'call 1: a text snip that is not in the bar still fails (' + JSON.stringify(rT) + ')');
+
+  // B110 (helper 5.6): call 1 reads the visible bar (its shown Cancel reply button), never the page's text, which can
+  // hold a stale 1x1 screen-reader copy of "Replying to <name>"; the check refuses a bar that changed since call 1
+  const photo1 = Object.assign({}, photoRow, { snip: 'One image attached' });
+  // 1. A stale copy and no bar (Messenger ignored the Reply click): nothing typed
+  await fresh('?srbar=Dee&nobar');
+  const rS = await p.evaluate(code(0, photo1));
+  ok(
+    rS && rS.fail === 'no reply bar',
+    'call 1: a stale "Replying to" copy with no bar fails (' + JSON.stringify(rS) + ')',
+  );
+  ok(JSON.stringify(await boxParas(p)) === JSON.stringify(['']), 'call 1: typed nothing with only a stale copy');
+  // 2. The visible bar with a stale copy beside it: typed
+  await fresh('?srbar');
+  const rV = await p.evaluate(code(0, photo1));
+  ok(rV && rV.typed, 'call 1: the visible bar is read with a stale copy present (' + JSON.stringify(rV) + ')');
+  // 3. The bar cancelled (the stale copy stays): nothing typed
+  await p.click('[aria-label="Cancel reply"]');
+  await p.evaluate(() => {
+    const bx = document.getElementById('box');
+    bx.focus();
+    const r = document.createRange();
+    r.selectNodeContents(bx);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await p.keyboard.press('Delete');
+  const rX = await p.evaluate(code(0, photo1, false));
+  ok(
+    rX && rX.fail === 'no reply bar',
+    'call 1: a cancelled bar fails though its copy stays (' + JSON.stringify(rX) + ')',
+  );
+  ok(JSON.stringify(await boxParas(p)) === JSON.stringify(['']), 'call 1: typed nothing after Cancel');
+  // 4. The bar moves to another message after call 1: the check throws, and Return sends nothing
+  await fresh('?srbar');
+  const rM = await p.evaluate(code(0, photo1));
+  ok(rM && rM.typed, 'call 1: typed before the bar moves (' + JSON.stringify(rM) + ')');
+  await p.evaluate(() =>
+    document.querySelector('[data-message-id="mid.$c2"] [aria-label="Reply to this message"]').click(),
+  );
+  let moved = false;
+  try {
+    await p.evaluate(code(1, photo1));
+  } catch (e) {
+    moved = /reply bar changed/.test(String(e));
+  }
+  ok(moved, 'check: throws when the reply bar changed since call 1');
+  await p.keyboard.press('Enter');
+  const rMA = await p.evaluate(code(2, photo1));
+  ok(rMA && rMA.abort, 'confirm: reports the changed bar (' + JSON.stringify(rMA) + ')');
+  ok((await p.evaluate(() => window.__sent.length)) === 0, 'check: Return after a changed bar sent nothing');
   await b.close();
 })();

@@ -114,11 +114,48 @@
    is the label, with no photo: a sender who typed it), mock_colonnick (with mock_group: Cy's shown name is
    "Cy: Night Owl", a name that holds ": ": B105), mock_rxextra (on every other page load, counted in
    localStorage mock_rxextra_n, one extra message element with no reactions sits among the newest messages, as an
-   odd element in the recheck range does: B106). Messages sent from the composer stay after a reload, below the others, as
+   odd element in the recheck range does: B106). B112 (helper 5.6): mock_slowimg="100-0,104-1" (those photos, keyed as
+   for mock_lazy, start with no src and get it once their link has stayed wholly inside the list's visible area for
+   mock_slowms ms, default 2000: a lazy image that loads only once it stays in view; a timer checks every 100 ms, on
+   the page's clock), mock_blobimg="104-1" (that photo's img is a blob: URL, an image the helper can't download).
+   Messages sent from the composer stay after a reload, below the others, as
    in Messenger (mock_sentlog, written by the page). */
       const MODE = k => localStorage.getItem("mock_" + k);
       const lazy = (i, j) => (MODE("lazy") || "").split(",").includes(i + "-" + j);
       const skel = (i, j) => (MODE("skeleton") || "").split(",").includes(i + "-" + j);
+      const slow = (i, j) => (MODE("slowimg") || "").split(",").includes(i + "-" + j);
+      const blobImg = (i, j) => (MODE("blobimg") || "").split(",").includes(i + "-" + j);
+      /* mock_slowimg (B112): each pending image gets its src once its link has stayed wholly in view for mock_slowms */
+      const SLOW = [];
+      const setSrc = (i, j, a, im, src) => {
+        if (blobImg(i, j))
+          im.src = URL.createObjectURL(
+            new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"/>'], { type: "image/svg+xml" }),
+          );
+        else if (slow(i, j)) SLOW.push({ a, im, src, since: 0 });
+        else im.src = src;
+      };
+      setInterval(() => {
+        const sc = document.getElementById("sc");
+        const ms = +(MODE("slowms") || 2000);
+        for (let q = SLOW.length - 1; q >= 0; q--) {
+          const s = SLOW[q];
+          if (!s.a.isConnected) {
+            SLOW.splice(q, 1);
+            continue;
+          }
+          const v = sc.getBoundingClientRect();
+          const r = s.a.getBoundingClientRect();
+          if (!(r.top >= v.top && r.bottom <= v.bottom && r.left >= v.left && r.right <= v.right)) {
+            s.since = 0;
+            continue;
+          }
+          s.since = s.since || Date.now();
+          if (Date.now() - s.since < ms) continue;
+          s.im.src = s.src;
+          SLOW.splice(q, 1);
+        }
+      }, 100);
       document.documentElement.lang = MODE("lang") || "en";
       const NAMES = ["Ana", "Ben", "You", "Cy", "Dee"];
       /* full names, carried as the alt text of each sender's 28 px avatar, as in Messenger */
@@ -568,9 +605,15 @@
             encodeURIComponent(o.id);
           const im = document.createElement("img");
           if (!lazy(o.i, 0))
-            im.src = MODE("noimg")
-              ? "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='200'/%3E"
-              : "/mock/fbcdn/p" + o.i + ".jpg";
+            setSrc(
+              o.i,
+              0,
+              a,
+              im,
+              MODE("noimg")
+                ? "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='200'/%3E"
+                : "/mock/fbcdn/p" + o.i + ".jpg",
+            );
           a.append(im);
           d.append(a);
         }
@@ -602,7 +645,7 @@
           a.href = "https://www.facebook.com/messenger_media/?attachment_id=92" + o.i + (MODE("sharedaid") ? "" : j);
           const im = document.createElement(skel(o.i, j) ? "div" : "img");
           if (skel(o.i, j)) im.style.cssText = "width:200px;height:150px;background:#ddd";
-          else if (!lazy(o.i, j)) im.src = "/mock/fbcdn/p100.jpg?m=" + o.i + "-" + j;
+          else if (!lazy(o.i, j)) setSrc(o.i, j, a, im, "/mock/fbcdn/p100.jpg?m=" + o.i + "-" + j);
           a.append(im);
           d.append(a);
         }
