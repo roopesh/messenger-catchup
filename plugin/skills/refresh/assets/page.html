@@ -16165,7 +16165,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* B109: a scheduled run that may be waiting for an approval nobody sees, or null. "held": a scheduled run's lock (not
      a reply run's) unrenewed for WAIT_HELD minutes; "start": lastRunAt (written as a run starts) is WAIT_START minutes
      old and nothing since shows the run refreshing (refresh/status' run, startedAt and finishedAt, and the last
-     scheduled run's start from refresh/runs, LASTSTART, all before it), with no run going. `at` is that time (ms). */
+     scheduled run's start from refresh/runs, LASTSTART, all before it), with no run going and no early stop's error
+     status (state "error" with none of those times: the run did start). `at` is that time (ms). */
   function waitingRun(mode, st, status, now, lastStart) {
     if ((mode !== "chain" && mode !== "recurring") || !isObj(st)) return null;
     const s = isObj(status) ? status : {};
@@ -16176,6 +16177,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const L = ms(st.lastRunAt);
     if (!Number.isFinite(L) || !(now - L >= WAIT_START * 60000)) return null;
     if ([ms(s.run), started, ms(s.finishedAt), lastStart].some(t => Number.isFinite(t) && t >= L)) return null;
+    /* an error status with no times is an early stop's `set` (SKILL.md steps 1 and 2): the run did start */
+    if (s.state === "error" && ![s.run, s.startedAt, s.finishedAt].some(v => Number.isFinite(ms(v)))) return null;
     if (s.state === "running" && now - started < 20 * 60000) return null;
     return { kind: "start", at: L };
   }

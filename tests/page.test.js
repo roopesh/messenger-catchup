@@ -9937,6 +9937,14 @@ async function runsWaitStop() {
         heldReply: v(META, HELD, { state: 'running', step: 'replies', startedAt: at('15:35') }, '16:05'),
         neverFired: v(META, Object.assign({}, CHAIN, { lastRunAt: at('14:55'), nextAt: at('15:52') }), DONE, '16:32'),
         manual: v({ schedule: { mode: 'manual' } }, CHAIN, DONE, '16:05', '14:58'),
+        /* a one-chat run that stopped early `set` a timeless error status and wrote no refresh/runs entry */
+        earlyStop: v(
+          RECUR,
+          Object.assign({}, CHAIN, { tool: 'create_trigger', nextAt: null }),
+          { state: 'error', message: 'computer asleep or Messenger tab hidden' },
+          '16:10',
+          '14:58',
+        ),
         at: [t('15:55'), t('15:35')],
       };
     },
@@ -9975,6 +9983,12 @@ async function runsWaitStop() {
       views.manual.wait === null,
     'B109 W6/W7: a chain whose follow-up never fired still says stopped; a manual schedule never waits (' +
       JSON.stringify([views.neverFired, views.manual]) +
+      ')',
+  );
+  ok(
+    views.earlyStop.wait === null,
+    "B109 W10: a run that stopped early (an error status with no times, lastRunAt 15 minutes old): it started, so it isn't waiting (" +
+      JSON.stringify(views.earlyStop) +
       ')',
   );
   await p.close();
