@@ -2157,10 +2157,8 @@ def _rx_merge(al, byi, ms):
             # B104: a WORK bootstrapped before 5.5 holds a bare label the chunks are read without: not a difference
             assert _no_rx(_clean(cur)) == _no_rx(m), ("stored copy differs", m["i"])
             al[m["i"]] = byi[m["i"]] = m
-            if (cur.get("x"), cur.get("xw")) != (
-                m.get("x"),
-                m.get("xw"),
-            ):  # only the label differed: no reaction change
+            # a reaction change (when only a stored label differed, WORK's copy is replaced without reporting one)
+            if (cur.get("x"), cur.get("xw")) != (m.get("x"), m.get("xw")):
                 got.append(m["i"])
     return got
 
