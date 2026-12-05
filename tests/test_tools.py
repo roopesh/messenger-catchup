@@ -167,6 +167,13 @@ class TestDocsCheck(unittest.TestCase):
         self.assertIn("docs_check.py", read(".github", "workflows", "docs.yml"))
         self.assertIn("`Docs:", read("CLAUDE.md"))
 
+    def test_template_and_rules_show_repo_paths(self):
+        """B116 (#225): the form is repo paths on a line of their own; the template's own line stays a placeholder"""
+        tpl = read(".github", "pull_request_template.md")
+        self.assertTrue(docs_check.check(tpl, ["README.md"]))
+        for text in (tpl, read("CLAUDE.md")):
+            self.assertIn("`Docs: README.md, docs/STATUS.md`", text)
+
 
 class TestGroupFirstReadClearsReason(unittest.TestCase):
     """A group's first read leaves no stale failure note (Nov 27: the owner's group kept "keeps losing its posts")"""
@@ -3367,6 +3374,119 @@ class TestChromeNames(unittest.TestCase):
         db = in_skill("references", "database.md")
         for f in ("chromeNames", "runChrome"):
             self.assertRegex(db, r"(?m)^- `meta/chat\.%s` \([^)]*written only by the page, never by Claude\)" % f)
+
+
+class TestAgentTooling(unittest.TestCase):
+    """B116 (#225): the agent roles, workflows and routing hook are committed under .claude/; the owner's ids and the
+    privacy check's terms stay in uncommitted files (.claude/local.json, .claude/private-terms.txt)."""
+
+    TOOLING = [
+        ".claude/agents/mc-board.md",
+        ".claude/agents/mc-build.md",
+        ".claude/agents/mc-eval.md",
+        ".claude/agents/mc-plan.md",
+        ".claude/agents/mc-test.md",
+        ".claude/agents/mc-verify.md",
+        ".claude/hooks/mc-route.py",
+        ".claude/local.example.json",
+        ".claude/settings.json",
+        ".claude/workflows/mc-build-item.js",
+        ".claude/workflows/mc-small-change.js",
+    ]
+    HOOK = os.path.join(ROOT, ".claude", "hooks", "mc-route.py")
+
+    def test_only_the_tooling_is_committed(self):
+        tracked = subprocess.run(
+            ["git", "ls-files", ".claude"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.split()
+        self.assertEqual(sorted(tracked), self.TOOLING)
+        ignored = [l.strip() for l in read(".gitignore").splitlines()]
+        for private in [".claude/local.json", ".claude/private-terms.txt", ".claude/plans/", ".claude/board/"]:
+            self.assertIn(private, ignored)
+
+    def test_tooling_holds_no_private_ids(self):
+        """links and ids come from .claude/local.json, never the committed files"""
+        for f in self.TOOLING:
+            text = read(f)
+            self.assertNotRegex(text, r"claude\.ai/artifact/[A-Za-z0-9]{12,}", f)
+            self.assertNotRegex(text, r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", f)
+            self.assertNotIn("/Users/", text, f)
+        example = json.loads(read(".claude", "local.example.json"))
+        self.assertTrue({"ownerPage", "board", "bench", "checksChrome"} <= set(example))
+
+    def test_hook_is_wired_for_the_project(self):
+        hooks = json.loads(read(".claude", "settings.json"))["hooks"]["PreToolUse"]
+        self.assertEqual(len(hooks), 1)
+        self.assertEqual(hooks[0]["matcher"], "Edit|Write|MultiEdit|NotebookEdit|Bash")
+        self.assertIn("$CLAUDE_PROJECT_DIR/.claude/hooks/mc-route.py", hooks[0]["hooks"][0]["command"])
+
+    def route(self, call, home):
+        env = dict(os.environ, HOME=home)
+        env.pop("MC_ROUTE_OFF", None)
+        p = subprocess.run(
+            [sys.executable, self.HOOK], input=json.dumps(call), env=env, capture_output=True, text=True, check=True
+        )
+        return json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"] if p.stdout.strip() else None
+
+    def test_hook_asks_only_when_the_main_session_hand_builds(self):
+        sibling = os.path.join(os.path.dirname(ROOT), "mc-x")
+        main = lambda tool, **ti: {"tool_name": tool, "tool_input": ti}
+        agent = lambda kind, cmd: {
+            "tool_name": "Bash",
+            "tool_input": {"command": cmd},
+            "agent_id": "a1",
+            "agent_type": kind,
+        }
+        cases = [
+            (main("Agent", subagent_type="mc-build", prompt="build"), None),
+            (main("Agent", subagent_type="mc-eval", prompt="review"), None),
+            (main("Edit", file_path=os.path.join(ROOT, "plugin", "skills", "refresh", "SKILL.md")), "ask"),
+            (main("Write", file_path=os.path.join(sibling, "tests", "a.py")), "ask"),
+            (main("Edit", file_path=os.path.join(ROOT, "CLAUDE.md")), "ask"),
+            (main("Edit", file_path=os.path.join(ROOT, "docs", "BACKLOG.md")), None),
+            (main("Edit", file_path="/elsewhere/plugin/x.md"), None),
+            (main("Bash", command="git commit -m x"), "ask"),
+            (main("Bash", command="cd ../mc-x && git push"), "ask"),
+            (main("Bash", command="gh pr merge 5 --squash"), "ask"),
+            (main("Bash", command="tools/release.sh"), "ask"),
+            (main("Bash", command="npm version 1.2.3 --no-git-tag-version"), "ask"),
+            (main("Bash", command="git status && npm test"), None),
+            (agent("mc-build", "gh pr create --fill"), None),
+            (agent("workflow-subagent", "tools/release.sh"), None),
+            (agent("general-purpose", "gh pr create --fill"), "ask"),
+            (agent("general-purpose", "git commit -m x"), None),
+        ]
+        with tempfile.TemporaryDirectory() as home:
+            for call, want in cases:
+                self.assertEqual(self.route(call, home), want, call)
+            os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
+            with open(os.path.join(home, ".claude", "mc-route-off"), "w") as f:
+                f.write("")
+            self.assertIsNone(self.route(main("Bash", command="git commit -m x"), home), "the kill switch")
+
+    def privacy(self, text, terms):
+        with tempfile.TemporaryDirectory() as t:
+            env = dict(os.environ, MC_PRIVATE_TERMS=os.path.join(t, "terms.txt"))
+            if terms is not None:
+                with open(env["MC_PRIVATE_TERMS"], "w", encoding="utf-8") as f:
+                    f.write(terms)
+            return subprocess.run(
+                [sys.executable, os.path.join(ROOT, "tools", "privacy_grep.py")],
+                input=text,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_privacy_grep(self):
+        terms = "# mock terms\n!Ben Zed\nzed\nquill ?town\n"
+        p = self.privacy("+ok line\n+Ben Zed says hi\n+met Zed today\n+Quilltown and quill town\n+zedd\n", terms)
+        self.assertEqual((p.returncode, p.stdout), (1, "+met Zed today\n+Quilltown and quill town\n"))
+        p = self.privacy("+nothing here\n+Ben Zed only\n", terms)
+        self.assertEqual((p.returncode, p.stdout), (0, ""))
+        p = self.privacy("+anything\n", None)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("no terms file", p.stderr)
 
 
 if __name__ == "__main__":

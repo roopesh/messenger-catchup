@@ -1,3 +1,12 @@
+# Local Claude Code state and the owner's private data under .claude/: never committed. The project's agents,
+# workflows, hook, settings.json and local.example.json there are committed (CLAUDE.md › How work is executed).
+.claude/plans/
+.claude/board/
+.claude/worktrees/
+.claude/settings.local.json*
+.claude/scheduled_tasks.lock
+.claude/private-terms.txt
+.claude/local.json
 tests/out/
 node_modules/
 *.zip
