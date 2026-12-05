@@ -9905,6 +9905,226 @@ async function runsF52() {
   await p.close();
 }
 
+/* ---------- B109 (#214) and B113 (#222): a run that may be waiting, and why a run stopped ----------
+   B109: a scheduled run that wrote lastRunAt and then nothing (it may be waiting on an approval nobody sees, as on
+   Dec 3), or holds the lock too long, gets a warning in place of the overdue and stopped-chain ones; a cloud task's
+   (create_trigger) links to the Scheduled tasks page. B113: refresh/runs' stop {why, chat, msg} says why a run stopped,
+   on the run line until a run covers every chat again, in Last run and in the history. Mock data only. */
+async function runsWaitStop() {
+  const D = h => '2026-12-03T' + h + ':00Z';
+  const META = { tz: 'America/Los_Angeles', schedule: HOURLY };
+  const RECUR = { tz: 'America/Los_Angeles', schedule: Object.assign({}, HOURLY, { mode: 'recurring' }) };
+  const CHAIN = { armId: 'a', tool: 'send_later', lastRunAt: D('15:55'), nextAt: D('16:52') };
+  const DONE = { state: 'done', run: D('14:58'), startedAt: D('14:58'), finishedAt: D('15:13') };
+  let p = await rOpen({ runs: [rRun(59, 14)] });
+  const views = await p.evaluate(
+    ([META, RECUR, CHAIN, DONE]) => {
+      const at = h => '2026-12-03T' + h + ':00Z';
+      const t = x => Date.parse(at(x));
+      const HELD = Object.assign({}, CHAIN, { lastRunAt: at('15:30') });
+      const v = (m, s, st, now, last) => {
+        const o = scheduleView(m, s, st, t(now), 'r', last == null ? NaN : t(last));
+        return { wait: o.wait, stopped: o.warns.some(x => x.startsWith(STOPPED)), overdue: o.overdue, warns: o.warns };
+      };
+      return {
+        early: v(META, CHAIN, DONE, '16:05', '14:58'),
+        late: v(META, CHAIN, DONE, '17:30', '14:58'),
+        cloud: v(RECUR, Object.assign({}, CHAIN, { tool: 'create_trigger', nextAt: null }), DONE, '16:05', '14:58'),
+        lockSkip: v(META, CHAIN, Object.assign({}, DONE, { finishedAt: at('15:56') }), '16:05', '14:58'),
+        replyRun: v(META, CHAIN, { state: 'done', step: 'replies', finishedAt: at('15:40') }, '16:20', '15:56'),
+        /* the run wrote lastRunAt at 15:30 and took the lock at 15:35 */
+        held: v(META, HELD, { state: 'running', step: 'scan', startedAt: at('15:35'), run: at('15:30') }, '16:05'),
+        heldReply: v(META, HELD, { state: 'running', step: 'replies', startedAt: at('15:35') }, '16:05'),
+        neverFired: v(META, Object.assign({}, CHAIN, { lastRunAt: at('14:55'), nextAt: at('15:52') }), DONE, '16:32'),
+        manual: v({ schedule: { mode: 'manual' } }, CHAIN, DONE, '16:05', '14:58'),
+        /* a one-chat run that stopped early `set` a timeless error status and wrote no refresh/runs entry */
+        earlyStop: v(
+          RECUR,
+          Object.assign({}, CHAIN, { tool: 'create_trigger', nextAt: null }),
+          { state: 'error', message: 'computer asleep or Messenger tab hidden' },
+          '16:10',
+          '14:58',
+        ),
+        at: [t('15:55'), t('15:35')],
+      };
+    },
+    [META, RECUR, CHAIN, DONE],
+  );
+  ok(
+    JSON.stringify(views.early.wait) === JSON.stringify({ kind: 'start', at: views.at[0], link: false }) &&
+      !views.early.stopped &&
+      !views.early.overdue &&
+      JSON.stringify(views.late.wait) === JSON.stringify(views.early.wait) &&
+      !views.late.stopped,
+    'B109 W1: a chain run that wrote lastRunAt and nothing since: waiting, 10 and 95 minutes on, never "stopped" (' +
+      JSON.stringify([views.early, views.late]) +
+      ')',
+  );
+  ok(
+    JSON.stringify(views.cloud.wait) === JSON.stringify({ kind: 'start', at: views.at[0], link: true }),
+    'B109 W2: a recurring cloud task (create_trigger): waiting, with the link (' + JSON.stringify(views.cloud) + ')',
+  );
+  ok(
+    views.lockSkip.wait === null && views.replyRun.wait === null,
+    'B109 W3/W4: a run skipped for the lock (finishedAt after lastRunAt), or a reply run that replaced the status after a run started (lastStart): no warning (' +
+      JSON.stringify([views.lockSkip, views.replyRun]) +
+      ')',
+  );
+  ok(
+    JSON.stringify(views.held.wait) === JSON.stringify({ kind: 'held', at: views.at[1], link: false }) &&
+      views.heldReply.wait === null,
+    "B109 W5: a scheduled run's lock 30 minutes old: held; a reply run's: nothing (" +
+      JSON.stringify([views.held, views.heldReply]) +
+      ')',
+  );
+  ok(
+    views.neverFired.wait === null &&
+      views.neverFired.warns.some(x => x.startsWith('Scheduled refreshes have stopped (the next run was due ')) &&
+      views.manual.wait === null,
+    'B109 W6/W7: a chain whose follow-up never fired still says stopped; a manual schedule never waits (' +
+      JSON.stringify([views.neverFired, views.manual]) +
+      ')',
+  );
+  ok(
+    views.earlyStop.wait === null,
+    "B109 W10: a run that stopped early (an error status with no times, lastRunAt 15 minutes old): it started, so it isn't waiting (" +
+      JSON.stringify(views.earlyStop) +
+      ')',
+  );
+  await p.close();
+  /* W8: on the page, a cloud task: the run line, the warning with its link, Settings › Runs and the row's chip */
+  const waitRead = q =>
+    q.evaluate(() => {
+      const box = document.getElementById('sched-wait');
+      const a = box && box.querySelector('a');
+      return {
+        line: (document.getElementById('runline') || {}).textContent || null,
+        late: !!document.querySelector('#runline.late'),
+        warn: box ? box.textContent : null,
+        a: a ? [a.textContent, a.getAttribute('href'), a.target, a.rel] : null,
+      };
+    });
+  p = await rOpen({
+    meta: RECUR,
+    sched: { armId: 'a', tool: 'create_trigger', lastRunAt: tAt(-15) },
+    runs: [rRun(80, 10)],
+  });
+  let w = await waitRead(p);
+  let st = await rSettings(p);
+  const box = await p.evaluate(() => {
+    const b = document.getElementById('set-runs-wait');
+    const a = b && b.querySelector('a');
+    return {
+      text: b ? b.textContent : null,
+      a: a ? [a.textContent, a.getAttribute('href'), a.target, a.rel] : null,
+      chip: [...document.querySelectorAll('#set-row-all > .sub .badge')].map(x => x.textContent),
+    };
+  });
+  const LINK = JSON.stringify([
+    'open your scheduled tasks ↗',
+    'https://claude.ai/code/routines',
+    '_blank',
+    'noopener',
+  ]);
+  const WARN =
+    "A scheduled run started at 9:45 AM but hasn't begun refreshing. It may be waiting for you to approve something: open your scheduled tasks ↗, pick this task's newest run and answer.";
+  ok(
+    w.line ===
+      "A run may be waiting for you: the 9:45 AM run hasn't begun refreshing · last run 8:40 AM · Runs in Settings ›" &&
+      w.late &&
+      w.warn === WARN &&
+      JSON.stringify(w.a) === LINK &&
+      box.text === WARN &&
+      JSON.stringify(box.a) === LINK &&
+      st.late === null &&
+      JSON.stringify(box.chip) === JSON.stringify(['run waiting']) &&
+      !p.errors.length,
+    'B109 W8: a cloud task waiting: the run line, the warning and Settings › Runs link to the Scheduled tasks page, the row says "run waiting" (' +
+      JSON.stringify([w, box, st.late, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* W9: a chain: no link, the conversation instead */
+  p = await rOpen({
+    sched: { armId: 'a', tool: 'send_later', lastRunAt: tAt(-15), nextAt: tAt(42) },
+    runs: [rRun(80, 10)],
+  });
+  w = await waitRead(p);
+  ok(
+    w.a === null &&
+      (w.warn || '').endsWith(
+        'It may be waiting for you to approve something: open the conversation your scheduled runs post into and answer. Later runs wait until then.',
+      ) &&
+      !p.errors.length,
+    'B109 W9: a chain waiting: the warning names the conversation, no link (' + JSON.stringify([w, p.errors]) + ')',
+  );
+  await p.close();
+  /* B113 S1: the last run stopped at Camera Club because Messenger changed */
+  const CHATS = { chess: { name: 'Chess Club', tag: 'Chess', color: 4, order: 3, state: 'active' } };
+  const chats = () => {
+    const s = rSeed({});
+    return Object.assign({}, s['meta/chat'].chats, CHATS);
+  };
+  const STOP = { why: 'selfcheck', chat: 'cam', msg: 'quotes missing' };
+  const stopRun = (ago, o) =>
+    rRun(ago, 6, Object.assign({ n: 1, why: 'error', left: ['cam', 'chess'], stop: STOP }, o));
+  p = await rOpen({ meta: { chats: chats() }, runs: [rRun(119, 14), stopRun(59)] });
+  let line = await rLine(p);
+  st = await rSettings(p);
+  ok(
+    line ===
+      'Last run 9:01 AM stopped at 9:07 AM: Messenger changed, Camera Club and Chess Club not reached · next about 10:05 AM · Runs in Settings ›' &&
+      (st.last || '').includes(
+        "The run stopped at 9:07 AM on Camera Club: Messenger changed (quotes missing). Camera Club and Chess Club weren't reached; the next run starts with them.",
+      ) &&
+      st.odd.some(r => r.endsWith('Stopped (Messenger changed): Camera Club and Chess Club not reached')) &&
+      !p.errors.length,
+    'B113 S1: a stopped run says why on the run line, in Last run and in the history (' +
+      JSON.stringify([line, st.last, st.odd, p.errors]) +
+      ')',
+  );
+  await p.close();
+  /* S2: a newer run that hit the limit keeps "a run stopped at …"; a run that covers every chat clears it */
+  p = await rOpen({
+    meta: { chats: chats() },
+    runs: [stopRun(119), rRun(59, 31, { n: 2, why: 'limit', left: ['book'] })],
+  });
+  line = await rLine(p);
+  ok(
+    (line || '').includes(' · a run stopped at 8:07 AM: Messenger changed · '),
+    'B113 S2: after a stop, a limit run: the line keeps the stop (' + JSON.stringify(line) + ')',
+  );
+  await p.close();
+  p = await rOpen({
+    meta: { chats: chats() },
+    runs: [stopRun(179), rRun(119, 31, { n: 2, why: 'limit', left: ['book'] }), rRun(59, 14)],
+  });
+  line = await rLine(p);
+  ok(
+    line === 'Last run 9:01 AM · next about 10:05 AM · Runs in Settings ›',
+    'B113 S2: a run that covers every chat clears it (' + JSON.stringify(line) + ')',
+  );
+  await p.close();
+  /* S3: the message is text, never markup, and at most 120 characters */
+  const BAD = '<img src=x onerror=alert(1)>' + 'z'.repeat(200);
+  p = await rOpen({
+    meta: { chats: chats() },
+    runs: [stopRun(59, { stop: { why: 'selfcheck', chat: 'cam', msg: BAD } })],
+  });
+  st = await rSettings(p);
+  const imgs = await p.evaluate(() => document.querySelectorAll('#set-runs img, #sched img').length);
+  ok(
+    imgs === 0 &&
+      (st.last || '').includes('(' + BAD.slice(0, 120) + ')') &&
+      !(st.last || '').includes(BAD.slice(0, 121)) &&
+      !p.errors.length,
+    'B113 S3: a stop message with markup shows as text, cut to 120 characters (' +
+      JSON.stringify([imgs, st.last, p.errors]) +
+      ')',
+  );
+  await p.close();
+}
+
 /* ---------- F14: the schedule on the page ----------
    meta/chat.schedule and refresh/schedule (the refresh skill's references/scheduling.md), shown under the status line.
    The clock is fixed at Fri Nov 13 2026, 10:00 AM in Los Angeles (the browser's and the chat's zone). */
@@ -10072,9 +10292,14 @@ async function schedule() {
     "S5: an unknown tz falls back to meta/chat.tz (the chat's zone)",
     { line: 'Hourly, 7 AM–11 PM. Next refresh about 10:05 AM.' },
   );
-  /* S6: Chain stopped (scheduling.md): inside the hours, nextAt missing or over 30 minutes past, no run going */
+  /* S6: Chain stopped (scheduling.md): inside the hours, nextAt missing or over 30 minutes past, no run going. B109:
+     the run that wrote lastRunAt shows it refreshed (refresh/status), else it may be waiting (runsWaitStop) */
   await shows(
-    schedSeed(HOURLY, { nextAt: tAt(-45), lastRunAt: tAt(-105) }),
+    schedSeed(
+      HOURLY,
+      { nextAt: tAt(-45), lastRunAt: tAt(-105) },
+      { 'refresh/status': { state: 'done', run: tAt(-105), startedAt: tAt(-104), finishedAt: tAt(-92) } },
+    ),
     'S6: nextAt 45 minutes past: stopped, with when it was due',
     {
       line: 'Hourly, 7 AM–11 PM.',
@@ -10091,7 +10316,11 @@ async function schedule() {
   );
   for (const [what, live, extra] of [
     ['nextAt 20 minutes past', { nextAt: tAt(-20) }],
-    ['a run started 10 minutes ago (lastRunAt)', { nextAt: tAt(-45), lastRunAt: tAt(-10) }],
+    [
+      'a run started 10 minutes ago (lastRunAt)',
+      { nextAt: tAt(-45), lastRunAt: tAt(-10) },
+      { 'refresh/status': { state: 'done', run: tAt(-10), finishedAt: tAt(-2) } },
+    ],
     [
       'refresh/status running from 10 minutes ago',
       { nextAt: null },
@@ -10099,10 +10328,16 @@ async function schedule() {
     ],
   ])
     await shows(schedSeed(HOURLY, live, extra), 'S6: ' + what + ': not stopped', { line: 'Hourly, 7 AM–11 PM.' });
+  /* B109: a lock held 25 minutes is no run going, and the run may be waiting for an approval: that warning, not stopped */
   await shows(
     schedSeed(HOURLY, { nextAt: null }, { 'refresh/status': { state: 'running', startedAt: tAt(-25) } }),
-    'S6: a "running" status 25 minutes old is no run going: stopped',
-    { line: 'Hourly, 7 AM–11 PM.', warns: ['Scheduled refreshes have stopped.' + STOP_TAIL] },
+    'S6: a "running" status 25 minutes old is no run going: it may be waiting (B109), not stopped',
+    {
+      line: 'Hourly, 7 AM–11 PM.',
+      warns: [
+        'A scheduled run has held the refresh since 9:35 AM without finishing. It may be waiting for you to approve something: open the conversation your scheduled runs post into and answer. Later runs wait until then.',
+      ],
+    },
   );
   await shows(
     schedSeed(Object.assign({}, HOURLY, { mode: 'recurring' }), { nextAt: null }),
@@ -24476,6 +24711,7 @@ const SECTIONS = {
   chromes,
   schedule,
   runsF52,
+  runsWaitStop,
   claims,
   deeper,
   deeperBudget,

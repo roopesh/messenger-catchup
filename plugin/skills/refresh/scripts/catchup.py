@@ -89,14 +89,16 @@
                                      live, its --chat argument, whether its replies go out without asking, for a
                                      group where its posts are (postUrl, for its queued comments), and for a pending
                                      chat the meta/chat-KEY to seed. references/chats.md.
-  catchup.py run-plan META.json SKIPPED.json [--done=KEY,KEY] [--failed=KEY,KEY] [--started=ISO] [--stop]
-                     [--scheduled] [--runs=RUNS.json --added=N]
+  catchup.py run-plan META.json SKIPPED.json [--done=KEY,KEY] [--failed=KEY,KEY] [--started=ISO]
+                     [--stop --why=W --stop-chat=KEY --stop-msg=TEXT] [--scheduled] [--runs=RUNS.json --added=N]
                                      A run over every chat (F1): the next chat (the first chat, then those the last run
                                      left in refresh/skipped, the others by order, pending ones last), none with --stop
                                      or, in a scheduled run (--scheduled), once its limit (meta/chat.runMinutes, 15) has passed;
                                      a scheduled run also leaves chats not due by How often (`later`). The
                                      refresh/status write for that point, and at the end the refresh/skipped write
-                                     and, with --runs, the refresh/runs document (F52) in runs-doc.json.
+                                     and, with --runs, the refresh/runs document (F52) in runs-doc.json; --stop
+                                     records why (--why=chrome|hidden|selfcheck|lock, B113). Prints photosUntil (when
+                                     to stop waiting for photos) and, at the run's end, tabs (close them, B114).
                                      references/chats.md › A run over every chat, Run history.
   catchup.py allchats META.json DRAFT.json --done=KEY,KEY [--new=KEY,KEY] [--failed=KEY,KEY] [--later=KEY,KEY]
                      [--started=ISO] The summary across chats (F1 stage C) at the end of a run over every chat: checks
@@ -453,6 +455,19 @@ FIRST_DAYS_CAP = 5000  # F34: a first read of N days also stops at this many mes
 RUN_MINUTES = 15  # a scheduled run over every chat starts no new chat from this many minutes on (F1 stage B)
 RUN_CHOICES = (15, 30, 45)  # the page's "Stop a scheduled run after" (meta/chat.runMinutes, F46 #136)
 EVERY_SLACK = 15  # How often: a chat is due this many minutes early (a chain run starts 3 minutes early each time)
+PHOTO_MARGIN = (
+    3  # B114: a scheduled run over several chats waits for photos until its time limit less this many minutes
+)
+PHOTO_ASKED = 10  # ... a run the user asked for (no time limit): this many minutes for each chat's photos
+PHOTO_ONE_CHAT = RUN_MINUTES - PHOTO_MARGIN  # ... a page with one chat: this many minutes after the lock's startedAt
+STOP_WHYS = ("chrome", "hidden", "selfcheck", "lock")  # B113: run-plan --stop --why=
+STOP_MSG_MAX = 120
+TABS_END = (
+    "Last, after anything that still uses Chrome (outbox, people.md, groups): if a page tab is still storing photos "
+    "(refresh/lastImport uploading) and it's before photosUntil, read refresh/lastImport every 20-30 s until it's "
+    "done or that time. Then close every tab this run opened with tabs_close_mcp, the page tab too: photos it didn't "
+    "store stay owed for the next run (say how many in the report). The group goes with its last tab."
+)
 
 
 def every_of(meta, c):
@@ -577,10 +592,21 @@ def _utc(s):  # an ISO time (no zone: UTC), or None for anything else
 
 
 def run_plan_cmd(
-    meta_file, skipped_file, done=(), started=None, stop=False, scheduled=False, failed=(), runs_file=None, added=None
+    meta_file,
+    skipped_file,
+    done=(),
+    started=None,
+    stop=False,
+    scheduled=False,
+    failed=(),
+    runs_file=None,
+    added=None,
+    stop_why=None,
+    stop_chat=None,
+    stop_msg=None,
 ):
-    """`catchup.py run-plan META.json SKIPPED.json [--done=K,K] [--failed=K,K] [--started=ISO] [--stop] [--scheduled]
-    [--runs=RUNS.json --added=N]`:
+    """`catchup.py run-plan META.json SKIPPED.json [--done=K,K] [--failed=K,K] [--started=ISO]
+    [--stop --why=W --stop-chat=KEY --stop-msg=TEXT] [--scheduled] [--runs=RUNS.json --added=N]`:
     which chat a run over every chat refreshes next. The order: the first chat, then the chats the last run left
     (SKIPPED.json, refresh/skipped's `keys`, in the order they were left), then the other active chats by `order`, then
     pending chats by `order`; paused, hidden and deleted chats never. Called first with no --done (next = the first
@@ -598,11 +624,28 @@ def run_plan_cmd(
     and --added (the run's new messages), the end also writes the refresh/runs document (runs_doc) to runs-doc.json
     next to RUNS.json and prints its path as `runsDoc` and this run's entry as `run`: {run, end, n (chats reached),
     of (chats due), added, why ("done", "limit" or "error"), sched, and when there are any: left, failed, later (how
-    many waited for How often), missed}. A missing SKIPPED.json is {} (a one-chat page has no refresh/skipped)."""
+    many waited for How often), missed, and with --stop: stop}. A missing SKIPPED.json is {} (a one-chat page has no
+    refresh/skipped). B113: --stop takes --why (one of STOP_WHYS), --stop-chat (the chat it stopped at) and --stop-msg
+    (the status message, no ids, at most STOP_MSG_MAX characters), recorded as the entry's stop {why, chat?, msg?}.
+    B114: `photosUntil` (on every call with a `next` and at the run's end) is when the run stops waiting for photos (a
+    page with one chat: PHOTO_ONE_CHAT minutes after the start; a scheduled run: its limit less PHOTO_MARGIN; a run the
+    user asked for: PHOTO_ASKED minutes from now, now at its end), and `tabs` (at the run's end only) is TABS_END."""
+    if stop_why is not None or stop_chat is not None or stop_msg is not None:
+        assert stop, "run-plan: --why, --stop-chat and --stop-msg go with --stop only"
+    assert stop_why is None or stop_why in STOP_WHYS, "run-plan: --why is one of " + "|".join(STOP_WHYS)
     meta = _load(meta_file)
     sk = _load(skipped_file) if os.path.exists(skipped_file) else {}
     keys = sk.get("keys") if isinstance(sk, dict) and isinstance(sk.get("keys"), list) else []
     cs = chats_of(meta)
+    if stop_chat is not None:
+        assert stop_chat in cs, "run-plan: --stop-chat=%r is no chat on this page (its keys: %s)" % (
+            stop_chat,
+            ", ".join(sorted(cs)),
+        )
+    if stop_msg is not None:
+        stop_msg = stop_msg.strip()
+        assert len(stop_msg) <= STOP_MSG_MAX, "run-plan: --stop-msg is over %d characters" % STOP_MSG_MAX
+        assert not re.search(r"mid\.|https?://|\d{6,}", stop_msg), "run-plan: --stop-msg holds no ids or addresses"
     # a chat without a whole-number order comes after the others, as on the page
     num = lambda v: isinstance(v, int) and not isinstance(v, bool)
     by = lambda k: (not cs[k].get("home"), cs[k]["order"] if num(cs[k].get("order")) else float("inf"), k)
@@ -645,11 +688,20 @@ def run_plan_cmd(
         "status": None,
         "skippedDoc": None,
     }
+    if nxt or done or stop:  # B114: when this run stops waiting for photos
+        if len(base) == 1:
+            until = t0 + datetime.timedelta(minutes=PHOTO_ONE_CHAT)
+        elif scheduled:
+            until = t0 + datetime.timedelta(minutes=limit - PHOTO_MARGIN)
+        else:
+            until = now + datetime.timedelta(minutes=PHOTO_ASKED if nxt else 0)
+        out["photosUntil"] = until.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     if nxt:
         out["status"] = {"state": "running", "startedAt": _now_iso(), "step": "scan", "by": "refresh " + nxt}
         out["status"].update({"run": run_at, "i": len(done) + 1, "of": len(order)})
     elif done or stop:
         out["status"] = {"state": "error" if stop else "done", "finishedAt": _now_iso()}
+        out["tabs"] = TABS_END
         out["skippedDoc"] = {"keys": left, "at": _now_iso(), "run": run_at}
         keep = {k: v for k, v in rec.items() if k in cs and cs[k].get("state") != "deleted"}
         out["skippedDoc"]["last"] = dict(keep, **{k: run_at for k in done if k in cs and k not in failed})
@@ -662,6 +714,9 @@ def run_plan_cmd(
             entry.update({"why": "error" if stop else "limit" if left else "done", "sched": bool(scheduled)})
             got = [("left", left), ("failed", [k for k in done if k in failed]), ("later", len(later))]
             entry.update({k: v for k, v in got if v})
+            if stop and stop_why:  # B113: why the run stopped, where, and the status message
+                entry["stop"] = {"why": stop_why}
+                entry["stop"].update({k: v for k, v in (("chat", stop_chat), ("msg", stop_msg)) if v})
             rd = _load(runs_file) if os.path.exists(runs_file) else {}
             path = os.path.join(os.path.dirname(os.path.abspath(runs_file)), "runs-doc.json")
             _dump(runs_doc(meta, rd, entry, t0), path)
@@ -4106,9 +4161,19 @@ if __name__ == "__main__":
         fl = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--failed=")]
         rf = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--runs=")]
         ad = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--added=")]
+        wy = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--why=")]
+        sc = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--stop-chat=")]
+        sm = [x.split("=", 1)[1] for x in sys.argv[2:] if x.startswith("--stop-msg=")]
         if len(a) != 2 or (ad and not ad[0].isdigit()):
             sys.exit(__doc__)
         flags = sys.argv[2:]
+        if "--stop" in flags and not wy:
+            sys.exit(
+                "run-plan --stop needs --why=chrome|hidden|selfcheck|lock (chrome: Chrome unreachable or the chosen"
+                " Chrome not connected; hidden: the Messenger tab hidden; selfcheck: selfcheck not ok; lock: the lock"
+                " taken by another run), --stop-chat=<the chat it stopped at> and --stop-msg=<refresh/status.message,"
+                " no ids>"
+            )
         run_plan_cmd(
             a[0],
             a[1],
@@ -4119,6 +4184,9 @@ if __name__ == "__main__":
             fl[0].split(",") if fl else (),
             rf[0] if rf else None,
             int(ad[0]) if ad else None,
+            wy[0] if wy else None,
+            sc[0] if sc else None,
+            sm[0] if sm else None,
         )
     elif cmd == "allchats":
         a = [x for x in sys.argv[2:] if not x.startswith("--")]

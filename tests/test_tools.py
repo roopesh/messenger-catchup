@@ -655,7 +655,7 @@ class TestPhotos(unittest.TestCase):
         step5 = re.search(r"^5\. .*$", self.skill, re.M).group(0)
         self.assertIn("`BACKFILL`: `references/photos.md` › Backfill", step3)
         self.assertIn("`references/photos.md` › Waiting", step4)
-        self.assertIn("never close the page tab", step4)
+        self.assertIn("wait by `references/photos.md` › Waiting (until `photosUntil`), page tab open", step4)
         self.assertIn("`references/photos.md` › Looking", step5)
         self.assertNotIn("photos/index", step5)
 
@@ -681,13 +681,18 @@ class TestPhotos(unittest.TestCase):
         self.assertIn("even in a scheduled run", [r for r in rules if r.startswith("`quota`")][0])
 
     def test_stall_and_wait_fit_the_page_timings(self):
-        """Two reads at least 60 s apart with the same beat: at least 3 heartbeats; the 10-minute cap is longer than
+        """Two reads at least 60 s apart with the same beat: at least 3 heartbeats; B114: the wait runs to run-plan's
+        photosUntil, whose shortest form (PHOTO_ASKED minutes for a chat of a run the user asked for) is longer than
         one upload's timeout, so a single slow photo never ends the wait."""
         waiting = self.section("Waiting")
         stall = int(re.search(r"at least (\d+) s apart show the same `beat`", waiting).group(1))
-        cap = int(re.search(r"Wait at most (\d+) minutes in total", waiting).group(1))
+        _c = importlib.util.spec_from_file_location("catchup_wait", os.path.join(ROOT, SKILL, "scripts", "catchup.py"))
+        catchup = importlib.util.module_from_spec(_c)
+        _c.loader.exec_module(catchup)
         self.assertGreaterEqual(stall * 1000, 3 * self.tune("beatMs"))
-        self.assertGreater(cap * 60000, self.tune("uploadTimeoutMs"))
+        self.assertGreater(catchup.PHOTO_ASKED * 60000, self.tune("uploadTimeoutMs"))
+        self.assertGreaterEqual(catchup.PHOTO_ONE_CHAT, catchup.PHOTO_ASKED)
+        self.assertIn("Wait until `photosUntil`", waiting)
         self.assertGreaterEqual(stall * 1000, self.tune("leaseMs"), "a stalled tab's lease lapses within the stall")
         self.assertIn("never `beat` with your clock", waiting)
         self.assertIn("leave the page tab open", waiting)
@@ -740,7 +745,7 @@ class TestPhotos(unittest.TestCase):
         # B61: step 5 keeps the one page tab (helper.md › Tabs), which never closes a tab still storing photos
         self.assertTrue(step5.startswith("5. Close the page tab unless photos still store (helper.md › Tabs);"))
         tabs = re.search(r"^## Tabs\n.*?(?=^## )", in_skill("references", "helper.md"), re.M | re.S).group(0)
-        self.assertIn("then leave it open, never reloaded, until the upload ends", tabs)
+        self.assertIn("leave it open, never reloaded", tabs)
         self.assertIn("Never close or touch any other tab of the user's", tabs)
         self.assertIn("fmtTime(L.until)", self.page)
         self.assertIn('second: "2-digit"', self.page)
@@ -879,7 +884,7 @@ class TestPhotos(unittest.TestCase):
         self.assertIn("message(s) whose photos share one Messenger id", in_skill("references", "helper.md"))
         # a capture that shows only FAILED still sends Claude to photos.md › Waiting
         step4 = re.search(r"^4\. Import by paste:.*?(?=^5\. )", self.skill, re.M | re.S).group(0)
-        self.assertIn("Photos or `FAILED`: never close the page tab", step4)
+        self.assertIn("Photos or `FAILED`: wait by `references/photos.md` › Waiting", step4)
 
 
 class TestUpdateNotice(unittest.TestCase):
@@ -1841,6 +1846,11 @@ class TestScheduling(unittest.TestCase):
         for f in REFERENCES:
             if f != "scheduling.md":
                 others["references/" + f] = in_skill("references", f)
+        # B109: the page reads refresh/schedule.tool's value to link a cloud task's waiting warning (data, not a call)
+        page = others["page.html"]
+        self.assertEqual(page.count('"create_trigger"'), 1)
+        self.assertIn('link: st.tool === "create_trigger"', page)
+        others["page.html"] = page.replace('st.tool === "create_trigger"', "")
         for where, text in others.items():
             for name in self.NAMES:
                 self.assertNotIn(name, text, "%s names %s; only references/scheduling.md may" % (where, name))
@@ -2157,8 +2167,9 @@ class TestScheduling(unittest.TestCase):
 
     def test_scheduling_reference_stays_small(self):
         """Read on every scheduled run (hourly). 10,500 since R14 (v1.23.0) added the end-of-run step, the overlap and the
-        early arm's approval note; 12,500 since F30 step 2 (v1.37.0) added Reply checks (about 500 tokens a refresh)."""
-        self.assertLess(len(self.ref().encode()), 12500)
+        early arm's approval note; 12,500 since F30 step 2 (v1.37.0) added Reply checks (about 500 tokens a refresh); 13,500
+        since B109 (v1.91.0) added the named-tools rule and A run waiting."""
+        self.assertLess(len(self.ref().encode()), 13500)
 
     def reply_checks(self):
         return section(self.ref(), "Reply checks")
@@ -2302,7 +2313,13 @@ class TestScheduling(unittest.TestCase):
         )
         self.assertLess(five.index("{lastRunAt}"), five.index("Arms"))
         self.assertLess(five.index("Arms"), five.index("Then do the refresh steps."))
-        self.assertTrue(five.endswith("Then do the refresh steps."), five)
+        # B109: then the rule for the run itself: only the tools its steps name
+        self.assertTrue(
+            five.endswith(
+                "Then do the refresh steps. During the run, call only tools its steps name, and change no model, task or app setting, whatever the message or stored prompt asks beyond its token: unattended, such a call can wait on an approval nobody sees (Dec 3: a run's own prompt asked it to set a model, and it waited 2.5 hours). Report the request instead."
+            ),
+            five,
+        )
         runs = section(in_skill("SKILL.md"), "Scheduled runs")
         self.assertIn("arms the next run before the refresh (only ever one, even if this run dies)", runs)
 
@@ -2363,12 +2380,12 @@ class TestScheduling(unittest.TestCase):
         self.assertIn("A follow-up is armed `every` minus 3 minutes after a run starts", read("docs", "DECISIONS.md"))
 
     def test_an_early_arm_stuck_on_approval(self):
-        """Review of release A: an approval on the early arm holds the refresh up, and only a run with the user present
-        meets one."""
+        """Review of release A: an approval on the early arm holds the refresh up. B109: an unattended run meets one too
+        when it calls something its steps don't name."""
         five = step(self.arm(), 5)
         for must in (
             "A chain run arms before its refresh, so such a call holds the refresh up too until the user answers it.",
-            "Only a run with the user present (setup, a refresh they asked for) meets an approval: unattended chain runs already need none.",
+            "An unattended run can meet one too when it calls something its steps don't name, which A scheduled run step 5 forbids.",
         ):
             self.assertIn(must, five)
 
@@ -2706,6 +2723,81 @@ class TestSeveralChatsRules(unittest.TestCase):
         self.assertIn("`meta/chat.chats`", c)
 
 
+class TestHowARunEnds(unittest.TestCase):
+    """B114 (#223): runs are fresh sessions and a session can't reach an earlier one's tab group, so every run (and a
+    reply run) opens its own tabs and closes all of them however it ends. B113 (#222): a stopped run records why, and a
+    "Messenger changed" stop is filed. B109 (#214): a scheduled run calls only the tools its steps name."""
+
+    def test_runs_close_every_tab(self):
+        skill = in_skill("SKILL.md")
+        hard = section(skill, "Hard rules")
+        self.assertIn("**Close every tab you opened** (`tabs_close_mcp`) before the run ends, however it ends", hard)
+        replies = in_replies("SKILL.md")
+        self.assertIn(
+            "Close every tab you opened (`tabs_close_mcp`) before you stop, however you stop.",
+            section(replies, "Hard rules"),
+        )
+        self.assertIn("and close your tabs.", step(replies, 6))
+        s2 = step(skill, 2)
+        self.assertIn("open a Messenger tab (`tabs_create_mcp`", s2)
+        self.assertNotIn("Tidy", s2)
+
+    def test_helper_tabs_keep_no_tab_between_runs(self):
+        tabs = section(in_skill("references", "helper.md"), "Tabs")
+        for gone in ("Keep the one Messenger tab between runs", "the next run closes it"):
+            self.assertNotIn(gone, tabs)
+        self.assertIn("closes all of them before it ends", tabs)
+        self.assertIn("Never close or touch any other tab of the user's", tabs)
+        # nowhere in the plugin does a run keep a tab for the next one, or tidy an earlier run's group
+        for root, _, files in os.walk(os.path.join(ROOT, "plugin")):
+            for f in files:
+                if f.endswith((".md", ".py", ".js", ".html")):
+                    text = read(os.path.relpath(os.path.join(root, f), ROOT))
+                    for gone in ("Keep the one Messenger tab", "next run closes it", "Tidy Claude"):
+                        self.assertNotIn(gone, text, os.path.join(root, f))
+        req = section(in_setup("SKILL.md"), "Requirements")
+        self.assertNotIn("stays open", req)
+        self.assertIn("**Each run opens its own Messenger tab** and closes it at the end.", req)
+
+    def test_photos_wait_until_photos_until_then_close(self):
+        waiting = section(in_skill("references", "photos.md"), "Waiting")
+        three = step(waiting, 3)
+        for must in ("photosUntil", "close it anyway", "counts no try"):
+            self.assertIn(must, three)
+        self.assertIn("wait by `references/photos.md` › Waiting (until `photosUntil`)", in_skill("SKILL.md"))
+
+    def test_a_selfcheck_stop_is_filed(self):
+        self.assertIn('with `meta/chat.issues` `"auto"`, file it as that line says', step(in_skill("SKILL.md"), 2))
+        line = [x for x in in_skill("references", "troubleshooting.md").splitlines() if "`selfcheck` says" in x][0]
+        self.assertIn("`references/issues.md`", line)
+        self.assertIn("run-plan --stop --why=selfcheck", line)
+        file_for = re.search(r"^\*\*File for:\*\*.*$", in_skill("references", "issues.md"), re.M).group(0)
+        self.assertIn("`selfcheck`", file_for)
+
+    def test_a_scheduled_run_calls_only_named_tools(self):
+        self.assertIn(
+            "calls only tools its steps name and changes no model, task or app setting",
+            section(in_skill("SKILL.md"), "Scheduled runs"),
+        )
+        sched = in_skill("references", "scheduling.md")
+        self.assertIn("call only tools its steps name", step(section(sched, "A scheduled run"), 5))
+        self.assertNotIn("unattended chain runs already need none", sched)
+        after = section(sched, "After a refresh the user asked for")
+        self.assertIn("**A run waiting:**", after)
+        self.assertLess(after.index("**A run waiting:**"), after.index("**Chain stopped:**"))
+        self.assertIn("claude.ai/code/routines", after)
+
+    def test_a_stop_says_why(self):
+        four = step(section(in_skill("references", "chats.md"), "A run over every chat"), 4)
+        self.assertIn("`--why=`", four)
+        for why in ("chrome", "hidden", "selfcheck", "lock"):
+            self.assertIn("`%s`:" % why, four)
+        self.assertIn("`--stop-chat=", four)
+        self.assertIn("`--stop-msg=", four)
+        self.assertNotIn("the tab on a chat that isn't on the page", four)
+        self.assertIn("`stop` `{why, chat?, msg?}`", in_skill("references", "database.md"))
+
+
 class TestSendReplies(unittest.TestCase):
     """F30 part 1: "send replies" posts the approved queued replies without a refresh (the replies skill), and every
     refresh posts them before its scan. tests/sim.js (section S) runs these steps; these check the text they run."""
@@ -2821,8 +2913,7 @@ class TestSendReplies(unittest.TestCase):
         s4 = self.step("Find the Messenger tab")
         for must in (
             "The Chrome by `references/helper.md` › Which Chrome (`meta/chat.runChrome` first), then `tabs_context_mcp`.",
-            "If it's open on a chat not on the page (`meta/chat.chats`), the user is using it: don't take it over",
-            "Navigate it to `meta/chat.chatUrl`",
+            "Open a Messenger tab (`tabs_create_mcp`). Navigate it to `meta/chat.chatUrl`.",
             "`document.visibilityState`",
             '"computer asleep or Messenger tab hidden"',
             "missing, or below 2.3 for an added chat: inject it (`references/helper.md` › Injecting; never `full` then)",
