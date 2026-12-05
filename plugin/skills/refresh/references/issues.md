@@ -2,7 +2,7 @@
 
 Read this when a run hits an error that neither SKILL.md's steps nor `references/troubleshooting.md` resolve, after its retries. The plugin's repo is public, so what you file is public under the user's GitHub account.
 
-**File for:** an error the procedure doesn't cover or says to stop on, and that isn't the user's to fix: a helper `err` with no rule, an import or verify that fails after its retries, a crash or refusal in `catchup.py` you can't clear, a run stopped by something in the skill (two Chromes, #137), or a limit that keeps holding chats back. **Not for:** the user's own choices, a state the page already shows as pending, a sleeping computer or hidden tab, or anything the steps already handle.
+**File for:** an error the procedure doesn't cover or says to stop on, and that isn't the user's to fix: a helper `err` with no rule, an import or verify that fails after its retries, a crash or refusal in `catchup.py` you can't clear, a run stopped by something in the skill (two Chromes, #137), a `selfcheck` not ok ("Messenger changed": troubleshooting.md), or a limit that keeps holding chats back. **Not for:** the user's own choices, a state the page already shows as pending, a sleeping computer or hidden tab, or anything the steps already handle.
 
 ## Consent
 `meta/chat.issues` (the page's Settings › For all chats › Report errors Claude can't fix):

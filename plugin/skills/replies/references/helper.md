@@ -20,12 +20,13 @@ Start each with the bridge in SKILL.md › Helper, with a fresh id, and poll unt
 - `groupComment{group,pid,cid,rid,to,text,me,helperPost:true}` (4.4, F25 G3a), only when `meta/chat.helperPost` is true: on an open group post, posts an approved comment on it, or with `cid` (and `rid`) a reply to that comment, after checking the tab is on that group and post (else `wrong-group`, `wrong-post`, nothing typed) and that the reply box names `to`. Answers `{sent:true, cid, rid, id, who, at}` or `{sent:false, err, stage, detail}` (`references/outbox.md` › Group comments).
 
 ## Tabs
-Runs used to open a new tab on the page for every import and leave some behind, so the user found a pile of "Messenger Catch-up" tabs in Claude's tab group (B61, Nov 25). The user's rule: the page tab is open only while a run imports.
-- **Only Claude's tab group:** the tabs `tabs_context_mcp` lists. Never close or touch any other tab of the user's.
-- **At the start (step 2):** keep one Messenger tab (the one on a chat in `meta/chat.chats`, else the most recent `facebook.com` tab); close every other `facebook.com` tab in the group, and every page tab except one still storing photos (below).
-- **Step 4:** paste into a page tab left storing photos by an earlier run if there is one (don't reload it), else open a page tab. A run over several chats pastes every chat's capture into that same tab, picking each chat in its title (`references/chats.md` › The paste), and uses the one Messenger tab for every chat.
-- **At the end of the run** (step 5 for each import, and wherever the run stops, early stops included): close the page tab, unless its import is still storing photos (`refresh/lastImport.state` is `uploading`, `references/photos.md` › Waiting): then leave it open, never reloaded, until the upload ends; the next run closes it once it's done.
-- Keep the one Messenger tab between runs.
+A scheduled run is a fresh session, and Claude in Chrome ties a tab group to the session that made it: a later run can't see or close an earlier run's tabs, and closing a group's last tab removes the group. So every run opens its own tabs and closes all of them before it ends (B114, Dec 5). Runs used to keep one Messenger tab for the next run (B61), which left a group behind per run.
+- **Only this run's tabs:** the ones it opened with `tabs_create_mcp`. Never close or touch any other tab of the user's, nor a tab this conversation opened for the user to see (open-message.md, setup).
+- **Step 2:** open a Messenger tab and navigate it to the chat. A run over several chats uses that one tab for every chat, and groups.md, people.md and outbox.md use it too.
+- **Step 4:** open one page tab for the paste. A run over several chats pastes every chat's capture into that same tab (`references/chats.md` › The paste).
+- **Step 5:** close the page tab once its import is done; while photos still store (`refresh/lastImport.state` is `uploading`), leave it open, never reloaded, as `references/photos.md` › Waiting says.
+- **At the end of the run, however it ends** (done, nothing new, a stop, an error, a skip after Chrome was reached): last, close every tab this run opened with `tabs_close_mcp`, the page tab too once `photosUntil` has passed (photos.md › Waiting step 3). `run-plan` prints this as `tabs` when a run ends.
+- A run that dies (a crash, the context limit, a prompt nobody answers) can't close anything: its group stays until the user closes it.
 
 ## Which Chrome
 Every run that uses Chrome (a refresh, "send replies", and so a reply check that hands over to it) picks the Chrome here first, before `tabs_context_mcp`.

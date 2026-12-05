@@ -6718,6 +6718,170 @@ class TestRunHistory(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
 
 
+class TestRunEnds(unittest.TestCase):
+    """B113 (#222): a run a failure stopped records why in refresh/runs (`stop` {why, chat?, msg?}, run-plan --stop
+    --why= --stop-chat= --stop-msg=), and the CLI refuses --stop without --why. B114 (#223): run-plan prints
+    `photosUntil` (when the run stops waiting for photos) on every call with a `next` and at the run's end, and `tabs`
+    (close every tab the run opened) only at the run's end. Every case runs on a fixed clock (catchup.NOW)."""
+
+    T0 = "2026-11-23T18:00:00"
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.meta = {"thread": "4242", "threadName": "Trail Crew", "tz": "America/Los_Angeles"}
+        self.meta["chats"] = {
+            "trail": {"name": "Trail Crew", "tag": "Trail", "home": True, "state": "active", "order": 0},
+            "book": {"name": "Book Club", "tag": "Book", "state": "active", "order": 1},
+            "cam": {"name": "Camera Club", "tag": "Cam", "state": "active", "order": 2},
+        }
+        self.meta["schedule"] = {"mode": "recurring", "every": 60}
+        self.runs = os.path.join(self.t.name, "refresh", "runs.json")
+
+    def tearDown(self):
+        catchup.NOW = None
+        self.t.cleanup()
+
+    def at(self, minutes):
+        catchup.NOW = utc(self.T0) + catchup.datetime.timedelta(minutes=minutes)
+        return catchup._now_iso()
+
+    def iso(self, minutes):
+        t = utc(self.T0) + catchup.datetime.timedelta(minutes=minutes)
+        return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def plan(self, done=(), start=None, stop=False, scheduled=True, runs=False, skipped=None, **kw):
+        w(os.path.join(self.t.name, "chat.json"), self.meta)
+        w(os.path.join(self.t.name, "skipped.json"), skipped or {})
+        a = (os.path.join(self.t.name, "chat.json"), os.path.join(self.t.name, "skipped.json"), done, start)
+        a += (stop, scheduled, (), self.runs if runs else None, 3 if runs else None)
+        return json.loads(quiet(lambda: catchup.run_plan_cmd(*a, **kw)))
+
+    def cli(self, *flags):
+        import subprocess
+
+        w(os.path.join(self.t.name, "chat.json"), self.meta)
+        cmd = [sys.executable, os.path.join(ROOT, "plugin", "skills", "refresh", "scripts", "catchup.py"), "run-plan"]
+        cmd += [os.path.join(self.t.name, "chat.json"), os.path.join(self.t.name, "skipped.json")]
+        cmd += ["--started=2026-11-23T18:00:00Z", "--runs=" + self.runs, "--added=2"] + list(flags)
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    def test_a_stop_records_why_where_and_the_message(self):
+        start = self.at(0)
+        self.at(6)
+        out = self.plan(
+            ["trail"], start, stop=True, runs=True, stop_why="selfcheck", stop_chat="cam", stop_msg=" quotes missing "
+        )
+        self.assertEqual(out["run"]["stop"], {"why": "selfcheck", "chat": "cam", "msg": "quotes missing"})
+        self.assertEqual(out["run"]["why"], "error")
+        with open(out["runsDoc"], encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["runs"][-1]["stop"]["why"], "selfcheck")
+        # the CLI takes the same three
+        p = self.cli("--done=trail", "--stop", "--why=lock", "--stop-chat=book", "--stop-msg=another run held it")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(
+            json.loads(p.stdout)["run"]["stop"], {"why": "lock", "chat": "book", "msg": "another run held it"}
+        )
+        # chat and msg are optional
+        p = self.cli("--stop", "--why=chrome")
+        self.assertEqual(json.loads(p.stdout)["run"]["stop"], {"why": "chrome"})
+
+    def test_bad_stop_fields_are_refused(self):
+        start = self.at(0)
+        self.at(6)
+        bad = [
+            dict(stop=True, stop_why="bogus"),
+            dict(stop=False, stop_why="selfcheck"),
+            dict(stop=True, stop_why="selfcheck", stop_chat="nochat"),
+            dict(stop=True, stop_why="selfcheck", stop_msg="x" * (catchup.STOP_MSG_MAX + 1)),
+            dict(stop=True, stop_why="selfcheck", stop_msg="the message mid.$abc"),
+            dict(stop=True, stop_why="selfcheck", stop_msg="see https://x"),
+            dict(stop=True, stop_why="selfcheck", stop_msg="thread 1234567"),
+        ]
+        for kw in bad:
+            with self.assertRaises(AssertionError, msg=str(kw)):
+                self.plan(["trail"], start, runs=True, **kw)
+        # exactly STOP_MSG_MAX characters is fine
+        out = self.plan(["trail"], start, stop=True, runs=True, stop_why="hidden", stop_msg="y" * catchup.STOP_MSG_MAX)
+        self.assertEqual(len(out["run"]["stop"]["msg"]), catchup.STOP_MSG_MAX)
+        for flags in (["--stop", "--why=bogus"], ["--why=chrome"], ["--stop", "--why=chrome", "--stop-chat=nochat"]):
+            self.assertNotEqual(self.cli(*flags).returncode, 0, flags)
+
+    def test_the_cli_refuses_stop_without_why(self):
+        p = self.cli("--done=trail", "--stop")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("run-plan --stop needs --why=chrome|hidden|selfcheck|lock", p.stderr)
+        self.assertIn("--stop-chat=", p.stderr)
+        self.assertIn("--stop-msg=", p.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.t.name, "refresh", "runs-doc.json")))
+
+    def test_no_stop_no_stop_field(self):
+        start = self.at(0)
+        self.at(10)
+        out = self.plan(["trail", "book", "cam"], start, runs=True)
+        self.assertEqual(out["run"]["why"], "done")
+        self.assertNotIn("stop", out["run"])
+        self.at(16)
+        out = self.plan(["trail"], start, runs=True)
+        self.assertEqual(out["run"]["why"], "limit")
+        self.assertNotIn("stop", out["run"])
+
+    def test_tabs_only_at_the_run_end(self):
+        start = self.at(0)
+        first = self.plan()
+        self.assertEqual(first["next"], "trail")
+        self.assertNotIn("tabs", first)
+        self.at(5)
+        mid = self.plan(["trail"], start)
+        self.assertEqual(mid["next"], "book")
+        self.assertNotIn("tabs", mid)
+        self.at(10)
+        done = self.plan(["trail", "book", "cam"], start)
+        self.assertIsNone(done["next"])
+        self.assertEqual(done["tabs"], catchup.TABS_END)
+        self.at(16)
+        limit = self.plan(["trail"], start)
+        self.assertEqual((limit["next"], limit["tabs"]), (None, catchup.TABS_END))
+        stopped = self.plan(["trail"], start, stop=True, stop_why="hidden")
+        self.assertEqual(stopped["tabs"], catchup.TABS_END)
+        self.assertIn("tabs_close_mcp", catchup.TABS_END)
+        # a scheduled run with nothing due (only `later`): no tab was opened
+        self.meta["chats"] = {k: dict(c, every=240) for k, c in self.meta["chats"].items() if k != "trail"}
+        self.meta["chats"]["trail"] = {"name": "Trail Crew", "home": True, "state": "paused", "order": 0}
+        start = self.at(0)
+        nothing = self.plan(skipped={"last": {"book": self.iso(-30), "cam": self.iso(-30)}})
+        self.assertEqual((nothing["next"], nothing["later"]), (None, ["book", "cam"]))
+        self.assertEqual(nothing["status"]["due"], 0)
+        self.assertNotIn("tabs", nothing)
+        self.assertNotIn("photosUntil", nothing)
+
+    def test_photos_until(self):
+        # a scheduled run over several chats, runMinutes 30 and hourly: its limit (30) less 3
+        self.meta["runMinutes"] = 30
+        start = self.at(0)
+        self.assertEqual(self.plan()["photosUntil"], self.iso(27))
+        self.at(8)
+        self.assertEqual(self.plan(["trail"], start)["photosUntil"], self.iso(27))
+        self.at(20)
+        end = self.plan(["trail", "book", "cam"], start)
+        self.assertEqual((end["next"], end["photosUntil"]), (None, self.iso(27)))
+        # runMinutes unset: 15 less 3
+        del self.meta["runMinutes"]
+        self.at(4)
+        self.assertEqual(self.plan(["trail"], start)["photosUntil"], self.iso(12))
+        # a run the user asked for: 10 minutes from now for each chat, now at its end
+        self.at(40)
+        self.assertEqual(self.plan(["trail"], start, scheduled=False)["photosUntil"], self.iso(50))
+        self.at(55)
+        self.assertEqual(self.plan(["trail", "book", "cam"], start, scheduled=False)["photosUntil"], self.iso(55))
+        # a one-chat page: 12 minutes after the start (--started)
+        self.meta["chats"] = {"trail": self.meta["chats"]["trail"]}
+        start = self.at(100)
+        self.at(103)
+        for sched in (True, False):
+            self.assertEqual(self.plan(["trail"], start, scheduled=sched)["photosUntil"], self.iso(112))
+        self.assertEqual(catchup.PHOTO_ONE_CHAT, 12)
+
+
 class TestAllChatsSummary(unittest.TestCase):
     """F1 stage C (SD7): at the end of a run over every chat that brought new messages, Claude writes the summary
     across chats (allchats/summary) from a draft that `catchup.py allchats` checks: points citing [key#n] of the page's

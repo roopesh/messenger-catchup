@@ -3696,7 +3696,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "11.3";
+  const PAGE_VERSION = "11.4";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -16074,6 +16074,16 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   const SCHED_MODES = ["chain", "recurring", "manual"];
   const STOPPED = "Scheduled refreshes have stopped"; /* a stopped chain's warning; schedOn reads it */
   const RUN_LATE = 30; /* F52: minutes past its time before a run counts as overdue (as "stopped" waits for a chain) */
+  const WAIT_START = 10; /* B109: minutes after lastRunAt with no sign of the run refreshing */
+  const WAIT_HELD = 25; /* B109: minutes a scheduled run's lock may go unrenewed (the page's "running" window) */
+  const TASKS_URL = "https://claude.ai/code/routines"; /* B109: the Scheduled tasks page, for a cloud scheduled task */
+  /* B113: why a run stopped (refresh/runs' stop.why, run-plan --stop --why=) */
+  const STOP_TEXT = {
+    chrome: "Chrome wasn't reachable",
+    hidden: "computer asleep or Messenger tab hidden",
+    selfcheck: "Messenger changed",
+    lock: "another run held the lock",
+  };
   /* "HH:MM" → minutes since midnight ("24:00" is the end of the day), or null */
   function hhmm(s) {
     const m = /^(\d{1,2}):(\d{2})$/.exec(typeof s === "string" ? s.trim() : "");
@@ -16152,15 +16162,75 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (w.all || inHours(w, t, tz)) return t;
     return t - (t % 60000) + ((w.from - minuteOfDay(t, tz) + 1440) % 1440) * 60000;
   }
+  /* B109: a scheduled run that may be waiting for an approval nobody sees, or null. "held": a scheduled run's lock (not
+     a reply run's) unrenewed for WAIT_HELD minutes; "start": lastRunAt (written as a run starts) is WAIT_START minutes
+     old and nothing since shows the run refreshing (refresh/status' run, startedAt and finishedAt, and the last
+     scheduled run's start from refresh/runs, LASTSTART, all before it), with no run going. `at` is that time (ms). */
+  function waitingRun(mode, st, status, now, lastStart) {
+    if ((mode !== "chain" && mode !== "recurring") || !isObj(st)) return null;
+    const s = isObj(status) ? status : {};
+    const ms = v => (typeof v === "string" ? Date.parse(v) : NaN);
+    const started = ms(s.startedAt);
+    if (s.state === "running" && s.step !== "replies" && now - started >= WAIT_HELD * 60000)
+      return { kind: "held", at: started };
+    const L = ms(st.lastRunAt);
+    if (!Number.isFinite(L) || !(now - L >= WAIT_START * 60000)) return null;
+    if ([ms(s.run), started, ms(s.finishedAt), lastStart].some(t => Number.isFinite(t) && t >= L)) return null;
+    if (s.state === "running" && now - started < 20 * 60000) return null;
+    return { kind: "start", at: L };
+  }
+  /* B109: the waiting warning's parts, shared by the run line, #sched and Settings › Runs: the run line's head, then
+     lead + the link (when there is one) + tail */
+  function waitText(w, now) {
+    const t = runWhen(w.at, now);
+    const head =
+      "A run may be waiting for you: the " +
+      t +
+      (w.kind === "start" ? " run hasn't begun refreshing" : " run hasn't finished");
+    const lead =
+      w.kind === "start"
+        ? "A scheduled run started at " +
+          t +
+          " but hasn't begun refreshing. It may be waiting for you to approve something: "
+        : "A scheduled run has held the refresh since " +
+          t +
+          " without finishing. It may be waiting for you to approve something: ";
+    if (w.link)
+      return { head, lead, link: "open your scheduled tasks ↗", tail: ", pick this task's newest run and answer." };
+    return {
+      head,
+      lead,
+      link: "",
+      tail: "open the conversation your scheduled runs post into and answer. Later runs wait until then.",
+    };
+  }
+  /* a <p> holding the waiting warning, with its link to the Scheduled tasks page when there is one (text nodes only) */
+  function waitBox(w, now, cls, id) {
+    const x = waitText(w, now);
+    const p = el("p", cls);
+    p.id = id;
+    p.append(x.lead);
+    if (x.link) {
+      const a = el("a", null, x.link);
+      a.href = TASKS_URL;
+      a.target = "_blank";
+      a.rel = "noopener";
+      p.append(a);
+    }
+    p.append(x.tail);
+    return p;
+  }
   /* Pure: meta/chat, refresh/schedule, refresh/status, the time and the refresh phrase in; {line, warns, next,
-     overdue} out. sched is undefined until its snapshot arrives (nothing about the live state yet) and null when the
+     overdue, wait} out. sched is undefined until its snapshot arrives (nothing about the live state yet) and null when the
      document doesn't exist (a chain then has nothing armed). Nothing at all until meta/chat has loaded. F52: lastStart
      (the last run's start, from refresh/runs) gives a recurring task, which writes no nextAt, its next run: the later of
      it and lastRunAt, plus `every`, at the window's start when that falls outside the hours. `next` is the next run
      (ms, or null), `overdue` true when a recurring task's next run is over RUN_LATE minutes past inside the hours with
-     no run going (a chain that late is "stopped", in warns). */
+     no run going (a chain that late is "stopped", in warns). B109: `wait` ({kind, at, link}, else null) is a scheduled
+     run that may be waiting for an approval (waitingRun); it replaces the overdue and stopped-chain warnings, and
+     `link` says a cloud scheduled task's warning links to the Scheduled tasks page. */
   function scheduleView(meta, sched, status, now, rp, lastStart) {
-    const out = { line: "", warns: [], next: null, overdue: false };
+    const out = { line: "", warns: [], next: null, overdue: false, wait: null };
     if (!isObj(meta)) return out;
     const sc = isObj(meta.schedule) ? meta.schedule : null;
     const mode = sc && SCHED_MODES.includes(sc.mode) ? sc.mode : null;
@@ -16183,6 +16253,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       if (bs.length) next = windowFrom(w, Math.max(...bs) + Number(sc.every) * 60000, tz);
       out.overdue = Number.isFinite(next) && now - next > RUN_LATE * 60000 && inHours(w, now, tz) && !running;
     }
+    const wait = waitingRun(mode, st, status, now, lastStart);
+    if (wait) {
+      out.wait = { kind: wait.kind, at: wait.at, link: st.tool === "create_trigger" };
+      out.overdue = false;
+    }
     /* a chain's wake-up outside the hours only arms the next one: the next refresh is at the window's start */
     if (mode && Number.isFinite(next)) out.next = w ? windowFrom(w, next, tz) : next;
     /* the zone's name at that time (it can differ from now's across a daylight-saving change) */
@@ -16199,7 +16274,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       inHours(w, now, tz) &&
       !(next > now - 30 * 60000) &&
       !running &&
-      !(ago(st.lastRunAt) < 30);
+      !(ago(st.lastRunAt) < 30) &&
+      !wait;
     const problem = typeof st.problem === "string" ? st.problem.trim() : "";
     if (stopped || problem) {
       let t = stopped
@@ -16232,7 +16308,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
      `i`, `of`) the chat shows one short line (the last run and the next, or running, overdue, hit the limit) with a link
      to Settings › For all chats › Runs: the last and next run, how long runs usually take, and the run history. Before
      the first run that writes it, the last run comes from refresh/skipped (a run's start and end) or, on a one-chat
-     page, refresh/status. */
+     page, refresh/status. B113: a run a failure stopped records `stop` {why, chat?, msg?} (run-plan --stop --why=):
+     the run line, Last run and the history say why, and the run line keeps "a run stopped at …" until a run covers
+     every chat again. */
   S.runs = undefined;
   S.runChart = "runs"; /* the run history's chart: "runs" (3 days, each run) or "days" (14 days, by day) */
   const RUN_DAYS = 14;
@@ -16242,7 +16320,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   const runTz = () => validTz((S.page || S.meta || {}).tz);
   const strs = v => (Array.isArray(v) ? v.filter(x => typeof x === "string") : []);
   const runInt = v => (Number.isInteger(v) && v >= 0 ? v : null);
-  /* the runs as {t0, t1, n, of, added, why, sched, left, failed, missed}, oldest first; anything unreadable left out */
+  /* the runs as {t0, t1, n, of, added, why, sched, left, failed, missed, stop}, oldest first; anything unreadable left
+     out; stop {why, chat, msg} only for a reason the page knows */
   function runsList() {
     const rs = isObj(S.runs) && Array.isArray(S.runs.runs) ? S.runs.runs : [];
     return rs
@@ -16258,6 +16337,14 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         left: strs(r.left),
         failed: strs(r.failed),
         missed: strs(r.missed).map(runMs).filter(Number.isFinite),
+        stop:
+          isObj(r.stop) && Object.hasOwn(STOP_TEXT, r.stop.why)
+            ? {
+                why: r.stop.why,
+                chat: typeof r.stop.chat === "string" ? r.stop.chat : "",
+                msg: typeof r.stop.msg === "string" ? r.stop.msg.trim().slice(0, 120) : "",
+              }
+            : null,
       }))
       .sort((a, b) => a.t0 - b.t0);
   }
@@ -16272,7 +16359,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const left = skippedKeys();
       const why = !left.length ? "done" : sk.why === "stopped" ? "error" : "limit";
       const t1 = runMs(sk.at) >= runMs(sk.run) ? runMs(sk.at) : NaN;
-      return { t0: runMs(sk.run), t1, n: null, of: null, added: null, why, left, failed: [], missed: [] };
+      return { t0: runMs(sk.run), t1, n: null, of: null, added: null, why, left, failed: [], missed: [], stop: null };
     }
     const st = S.refresh;
     if (!multi() && isObj(st) && st.state === "done" && runMs(st.finishedAt) >= runMs(st.startedAt))
@@ -16286,9 +16373,21 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         left: [],
         failed: [],
         missed: [],
+        stop: null,
       };
     return null;
   }
+  /* B113: the newest run a failure stopped with a known reason, while no run after it has covered every chat */
+  function lastStop(rs) {
+    for (let i = rs.length - 1; i >= 0; i--) {
+      if (rs[i].why === "done") return null;
+      if (rs[i].why === "error" && rs[i].stop) return rs[i];
+    }
+    return null;
+  }
+  /* " stopped at 11:23 AM: Messenger changed" (" stopped: …" with no end time) */
+  const stopAt = (r, now) =>
+    (Number.isFinite(r.t1) ? " stopped at " + runWhen(r.t1, now) : " stopped") + ": " + STOP_TEXT[r.stop.why];
   /* the run going now (not a reply run): its start, the chat it's on and that chat's place, from refresh/status */
   function runNow(now) {
     const st = S.refresh;
@@ -16354,15 +16453,19 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         text: ["Running now" + (R.chat ? ": " + R.chat + (R.i ? ", chat " + R.i + " of " + R.of : "") : ""), lastBit],
         late: false,
       };
+    if (v.wait) return { text: [waitText(v.wait, now).head, lastBit], late: true };
     if (v.overdue)
       return { text: ["Overdue: the " + runWhen(v.next, now) + " run hasn't started", lastBit], late: true };
     let head = last ? "Last run " + last : "No run yet";
     if (L && L.why === "limit" && L.left.length)
       head += ", " + runNames(L.left) + " not reached (your " + runLimit() + "-minute limit)";
     else if (L && L.why === "error")
-      head += " stopped early" + (L.left.length ? ", " + runNames(L.left) + " not reached" : "");
+      head +=
+        (L.stop ? stopAt(L, now) : " stopped early") + (L.left.length ? ", " + runNames(L.left) + " not reached" : "");
+    const ls = lastStop(runsList());
+    const stopBit = ls && !(L && L.t0 === ls.t0) ? "a run" + stopAt(ls, now) : "";
     const next = v.next != null && v.next > now - 2 * 60000 && !stopped ? "next about " + runWhen(v.next, now) : "";
-    return { text: [head, next], late: false };
+    return { text: [head, stopBit, next], late: false };
   }
   /* rebuilt only when something changed, so the status region isn't announced again every minute */
   let schedShown = null;
@@ -16373,7 +16476,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const v = schedNow(now);
     const rl = runLine(now, v);
     allRowFill();
-    const sig = JSON.stringify([rl, v.warns]);
+    const sig = JSON.stringify([rl, v.warns, v.wait]);
     if (sig === schedShown) return;
     schedShown = sig;
     box.textContent = "";
@@ -16388,8 +16491,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       p.append(b);
       box.append(p);
     }
+    if (v.wait) box.append(waitBox(v.wait, now, "warn", "sched-wait"));
     v.warns.forEach(t => box.append(el("p", "warn", t)));
-    box.hidden = !rl && !v.warns.length;
+    box.hidden = !rl && !v.warns.length && !v.wait;
   }
   /* Settings at For all chats › Runs (the run line's link) */
   function openRuns() {
@@ -16406,7 +16510,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const v = schedNow(now);
     const L = lastRun();
     const late = v.overdue || v.warns.some(t => t.startsWith(STOPPED));
-    const chip = runNow(now) ? ["running now", 0] : late ? ["run overdue", 1] : null;
+    const chip = runNow(now) ? ["running now", 0] : v.wait ? ["run waiting", 1] : late ? ["run overdue", 1] : null;
     const t = allSub(def) + (L && !chip ? " · last run " + runWhen(L.t0, now) : "");
     const sig = JSON.stringify([t, chip]);
     if (sub.dataset.sig === sig) return;
@@ -16451,7 +16555,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         ),
       );
     const stopped = v.warns.find(t => t.startsWith(STOPPED));
-    if (stopped || v.overdue) {
+    if (v.wait) w.append(waitBox(v.wait, now, "warnbox", "set-runs-wait"));
+    else if (stopped || v.overdue) {
       const b = el(
         "p",
         "warnbox",
@@ -16489,7 +16594,24 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
             "-minute limit, so the next run starts with " +
             (L.left.length > 1 ? "them." : "it."),
         );
-      if (L.why === "error")
+      if (L.why === "error" && L.stop)
+        note.push(
+          "The run" +
+            (Number.isFinite(L.t1) ? " stopped at " + runWhen(L.t1, now) : " stopped") +
+            (L.stop.chat ? " on " + runNames([L.stop.chat]) : "") +
+            ": " +
+            STOP_TEXT[L.stop.why] +
+            (L.stop.msg ? " (" + L.stop.msg + ")" : "") +
+            "." +
+            (L.left.length
+              ? " " +
+                runNames(L.left) +
+                (L.left.length > 1 ? " weren't" : " wasn't") +
+                " reached; the next run starts with " +
+                (L.left.length > 1 ? "them." : "it.")
+              : " The next run starts with the first chat."),
+        );
+      else if (L.why === "error")
         note.push(
           "The run stopped early" +
             (L.left.length ? ": " + runNames(L.left) + (L.left.length > 1 ? " weren't" : " wasn't") + " reached" : "") +
@@ -16561,7 +16683,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       return (
         "Hit your " + runLimit() + "-minute limit" + (r.left.length ? ": " + runNames(r.left) + " not reached" : "")
       );
-    if (r.why === "error") return "Stopped early" + (r.left.length ? ": " + runNames(r.left) + " not reached" : "");
+    if (r.why === "error")
+      return (
+        (r.stop ? "Stopped (" + STOP_TEXT[r.stop.why] + ")" : "Stopped early") +
+        (r.left.length ? ": " + runNames(r.left) + " not reached" : "")
+      );
     return r.failed.length ? runNames(r.failed) + " failed" : "";
   }
   function runHist(now, rs, R) {
