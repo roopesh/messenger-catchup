@@ -276,7 +276,7 @@ Nothing here ships: only `plugin/` reaches users, and a test keeps it to the shi
 | Path | What it is |
 |---|---|
 | `package.json` | `npm test` checks formatting, runs the Python suites and the sim side by side (`tests/run.js --py`), then the page tests; `npm run sync`; Playwright pinned |
-| `.github/workflows/test.yml` | CI: `test` (`npm test`), `version-bump` (PRs must raise `VERSION`), `pr-only` (commits on `main` must come from a merged PR) |
+| `.github/workflows/test.yml` | CI: `test` (`npm test`, in Playwright's image at the version `package.json` pins; a test checks the tag), `version-bump` (PRs must raise `VERSION`), `pr-only` (commits on `main` must come from a merged PR) |
 | `.githooks/pre-push` | Blocks direct pushes to `main` from a local clone (`npm run hooks`) |
 | `tools/sync.py` | Regenerates the page's `#jump-bm` bookmarklet and `HELPER_VERSION` from `helper.user.js`, and the setup and replies skills' copies of shared files; `--check` mode |
 | `tools/release.sh`, `tools/ci-green.sh` | The release (tag, ZIP, GitHub release with the userscript), refused unless `main`'s CI for that commit passed on its first attempt |
