@@ -24,7 +24,7 @@ When `meta/chat.helperPost` is true and the helper is 2.0 or later, post with `r
 About 3 calls per reply: one JS call types it, one DB batch records it, one browser batch sends and confirms it. Work through the approved rows one at a time, oldest `queuedAt` first. Keep a list of **pending outcomes**: `sent` or `failed` writes not made yet. Each DB batch carries them, so a row's `sent` lands with the next row's `sending`, and at most one row is ever in `sending`.
 
 - **No `mid`** (the row's `mid` is null): don't open Messenger. Add `failed` with `error:"no Messenger id"` to the pending outcomes and go on to the next row.
-- **Call 1, javascript_tool on the Messenger tab:** the code below, with `ROW` replaced by the row's `{mid,to,snip,text}` as JSON (copy the values as they are: `text` may hold line breaks). It starts `jump{mid,reply:true}`, waits for `#mcjump-tip`, checks that the "Replying to …" bar names `to` (the first name, since Messenger may shorten it; "yourself" for "You") and shows the start of `snip` (not for "[photo]"), checks the reply box is empty, and types the first line of `text` (it waits a moment after focusing the box, and again before checking it: Messenger's editor drops text typed the instant the box gets focus, and shows inserted text a moment later). Without the helper, inject it and start `jump` in one call first (SKILL.md › Helper), then run this with `START = false`.
+- **Call 1, javascript_tool on the Messenger tab:** the code below, with `ROW` replaced by the row's `{mid,to,snip,text}` as JSON (copy the values as they are: `text` may hold line breaks). It starts `jump{mid,reply:true}`, waits for `#mcjump-tip`, checks that the "Replying to …" bar names `to` (the first name, since Messenger may shorten it; "yourself" for "You") and shows the start of `snip` (not for "[photo]" or Messenger's attachment text, such as "One image attached"), checks the reply box is empty, and types the first line of `text` (it waits a moment after focusing the box, and again before checking it: Messenger's editor drops text typed the instant the box gets focus, and shows inserted text a moment later). Without the helper, inject it and start `jump` in one call first (SKILL.md › Helper), then run this with `START = false`.
 ```js
 await (async () => {
   const R = ROW, START = true;
@@ -46,7 +46,8 @@ await (async () => {
     t = document.body.innerText;
     k = t.lastIndexOf(bar);
   }
-  if (k < 0 || (R.snip !== '[photo]' && !sq(t.slice(k, k + 300)).includes(sq(R.snip).slice(0, 20))))
+  const att = /^(\[photo\]|(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached\b)/;
+  if (k < 0 || (!att.test(R.snip) && !sq(t.slice(k, k + 300)).includes(sq(R.snip).slice(0, 20))))
     return { fail: 'reply box points at a different message' };
   const box = document.querySelector('[role="textbox"][contenteditable="true"]');
   if (!box) return { fail: 'no reply box' };

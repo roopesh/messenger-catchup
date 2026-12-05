@@ -42,7 +42,9 @@
                                      open questions and Needs you messages of the last 3 days, newest first, at most
                                      20 in all, never the user's own), rxSum (meta/chat.rxSum, passed through),
                                      rxHave (B95: WORK's stored x/xw for each rxIds message, none for rxWant's) and
-                                     rxFrom "last" when there's no catch-up marker.
+                                     rxFrom "last" when there's no catch-up marker. names (B105, helper 5.5): the
+                                     chat's stored shown names that contain ": " (a nickname like "Cy: Night Owl"),
+                                     longest first, at most 20, [] when none, for the reader.
   catchup.py rx-sync WORK RUNDIR     B95: after a reactions-only import that changed stored messages, bring WORK's copy
                                      of their reactions up to the chunks in RUNDIR (the ones the toast names).
   catchup.py restore-summary WORK RUNDIR BACKUPDIR [DECISIONS] [--dry-run] [--backup=NAME]
@@ -2013,6 +2015,30 @@ def _no_rx(m):
     return {k: v for k, v in m.items() if k not in ("x", "xw")}
 
 
+# B104 (#207): Messenger's own text for an attachment ("One image attached", "3 images attached", "One image attached,
+# titled Happy Dance GIF") isn't what the person wrote. Helper 5.5 stores no text for it; a row stored before (helper 5.4
+# and older kept it as the message's text) is read as having none. Only a row that has an attachment (p, a photo id, or
+# a): a text-only message that reads "3 photos attached" stays as written. The same pattern is in the helper and the page.
+ATT_LABEL = re.compile(
+    r"(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached(?:, titled .*)?"
+)
+
+
+def _bare_att(m):
+    b = m.get("b")
+    return bool(m.get("p") or m.get("a")) and isinstance(b, str) and bool(ATT_LABEL.fullmatch(" ".join(b.split())))
+
+
+def _clean(m):
+    """The message as the build reads it: a stored bare attachment label is no text (a copy; the stored row is untouched)."""
+    return dict(m, b="") if _bare_att(m) else m
+
+
+def _chunk_msgs(path):
+    """A stored chunk's messages, each through _clean (B104)."""
+    return [_clean(m) for m in _load(path)["msgs"]]
+
+
 def _rx_hints(rxnew, s, pool):
     """B69: an open question whose asking message's reactions changed since it was stored, still open after this spec:
     the reaction may answer it (references/reactions.md)."""
@@ -2115,7 +2141,7 @@ def rx_sync(work, run):
     byi = {m["i"]: m for m in al}
     ms = []
     for f in sorted(glob.glob(_in(run, "chunks") + "/*.json")):
-        ms += _load(f)["msgs"]
+        ms += _chunk_msgs(f)
     assert ms, "no chunks in %s: get the chunks the import toast names into it with out_dir" % run
     got = _rx_merge(al, byi, ms)
     _dump(al, work + "/all.json")
@@ -2126,10 +2152,14 @@ def _rx_merge(al, byi, ms):
     """Stored messages in `ms` whose reactions differ from WORK's copy (al, byi): updated in place; returns their i."""
     got = []
     for m in ms:
-        if m["i"] in byi and byi[m["i"]] != m:
-            assert _no_rx(byi[m["i"]]) == _no_rx(m), ("stored copy differs", m["i"])
+        cur = byi.get(m["i"])
+        if cur is not None and cur != m:
+            # B104: a WORK bootstrapped before 5.5 holds a bare label the chunks are read without: not a difference
+            assert _no_rx(_clean(cur)) == _no_rx(m), ("stored copy differs", m["i"])
             al[m["i"]] = byi[m["i"]] = m
-            got.append(m["i"])
+            # a reaction change (when only a stored label differed, WORK's copy is replaced without reporting one)
+            if (cur.get("x"), cur.get("xw")) != (m.get("x"), m.get("xw")):
+                got.append(m["i"])
     return got
 
 
@@ -2249,10 +2279,23 @@ def scan_args(work, run, helper, no_backfill=False):
                 " #165); the page corrects photosOwed at this import"
                 % (owed["fromI"], owed["toI"], max(owed["fromI"], lo))
             )
+    # B105 (#208, helper 5.5): the chat's shown names that hold ": " (a nickname like "Cy: Night Owl"), longest first, for the
+    # reader: a message with no name line of its own can't say where its name ends. Always printed, [] when none.
+    out["names"] = _colon_names(work)
     out.update(recheck(work, last, meta.get("caughtUpI"), meta.get("lastFromI"), meta.get("rxSum"), meta.get("rxWant")))
     print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
     if note:
         print(note)
+
+
+NAMES_MAX = 20  # the shown names scan-args hands the reader (B105)
+
+
+def _colon_names(work):
+    p = work + "/all.json"
+    shown = {m.get("f") for m in (_load(p) if os.path.exists(p) else [])}
+    names = [f for f in shown if isinstance(f, str) and ": " in f and f != "You"]
+    return sorted(names, key=lambda f: (-len(f), f))[:NAMES_MAX]
 
 
 def _snapshot(work):  # the WORK a build started from, so `restore` can undo it
@@ -2307,6 +2350,7 @@ def bootstrap(work, db, rollback=False):
     ms, chunks = [], []
     for f in sorted(glob.glob(_in(db, "chunks") + "/*.json")):
         ch = _load(f)
+        ch["msgs"] = [_clean(m) for m in ch["msgs"]]  # B104
         ms += ch["msgs"]
         if ch["msgs"]:
             chunks.append(ch.get("start", ch["msgs"][0]["i"]))
@@ -2466,6 +2510,7 @@ def build(work, run, specp):
     ms, starts = [], set()
     for f in sorted(glob.glob(_in(run, "chunks") + "/*.json")):
         ch = _load(f)
+        ch["msgs"] = [_clean(m) for m in ch["msgs"]]  # B104
         ms += ch["msgs"]
         if ch["msgs"]:
             starts.add(ch.get("start", ch["msgs"][0]["i"]))
@@ -2856,7 +2901,7 @@ def _day_line(m):  # one message as Claude reads it to write a day's summary
 def _pool(work, run):  # WORK's messages and this run's import (stored, not built yet)
     msgs = {m["i"]: m for m in _load(work + "/all.json")}
     for f in sorted(glob.glob(_in(run, "chunks") + "/*.json")):
-        for m in _load(f)["msgs"]:
+        for m in _chunk_msgs(f):
             msgs.setdefault(m["i"], m)
     return msgs
 

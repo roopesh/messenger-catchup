@@ -1891,6 +1891,104 @@ sim('F: post: bar moves while typing', async b => {
   );
   await ctx.close();
 });
+/* B103 (#202, helper 5.5): a photo reply's bar. Live it reads "Replying to <name>" and "Image", with no thumbnail, and a
+   1x1 px screen-reader live region can keep a stale "Replying to <name>" after the bar is gone. The row's snip is
+   "[photo]" or Messenger's own attachment text; the check is the name and an attachment word, and the same bar text
+   at the first check and right before Enter. */
+sim('B103: post replies to a photo-only message whatever its snip says', { s: 30 }, async b => {
+  const { ctx, p, state, row } = await freshF(b);
+  const photoRow = Object.assign({}, row, { mid: 'mid.$mock100', to: 'Ana', text: 'Looks great', helperPost: true });
+  for (const snip of [
+    'One image attached',
+    '3 images attached',
+    'One image attached, titled Happy Dance GIF',
+    'One image attached, titled Happy Dance GIF that goes on and on past the cut the page makes at 120 charac…',
+    '[photo]',
+  ]) {
+    await mode(p, { barimage: '1' });
+    const r = await bridge(p, 'post', Object.assign({}, photoRow, { snip }));
+    const s = await state();
+    ok(
+      r &&
+        r.sent === true &&
+        s.sent.length === 1 &&
+        s.sent[0].to === 'mid.$mock100' &&
+        s.sent[0].text === 'Looks great',
+      'B103: snip "' + snip.slice(0, 40) + '": posted as a reply to #100 (' + JSON.stringify([r, s.sent]) + ')',
+    );
+  }
+  /* a text snip that isn't in a photo's bar is still refused, and nothing is sent */
+  await mode(p, { barimage: '1' });
+  const rT = await bridge(p, 'post', Object.assign({}, photoRow, { snip: 'Is the blue tent still available?' }));
+  const sT = await state();
+  ok(
+    rT && rT.err === 'wrong-reply-target' && rT.stage === 'check' && !sT.sent.length && rT.barClosed,
+    'B103: a text snip that is not in the bar is refused at the first check (' + JSON.stringify(rT) + ')',
+  );
+  /* the bar of a text message never passes for a photo row: the first line after the name must be an attachment word */
+  await mode(p, { barimage: '1' });
+  const rX = await bridge(p, 'post', Object.assign({}, row, { snip: 'One image attached', helperPost: true }));
+  const sX = await state();
+  ok(
+    rX &&
+      rX.err === 'wrong-reply-target' &&
+      rX.stage === 'check' &&
+      /Message number 110/.test(rX.detail) &&
+      !sX.sent.length,
+    'B103: a photo row aimed at a text message is refused, and the detail quotes the bar (' + JSON.stringify(rX) + ')',
+  );
+  await ctx.close();
+});
+sim('B103: a bar that moves while a photo reply is typed is caught before Enter', async b => {
+  const { ctx, p, state, row } = await freshF(b);
+  /* the bar moves from photo-only #100 to Ana's text message #105 while typing: the name is still Ana's */
+  await mode(p, { barimage: '1', retarget: '1' });
+  const r = await bridge(
+    p,
+    'post',
+    Object.assign({}, row, { mid: 'mid.$mock100', snip: '[photo]', text: 'Looks great', helperPost: true }),
+  );
+  const s = await state();
+  ok(
+    r && r.err === 'wrong-reply-target' && r.stage === 'enter' && r.cleared && r.barClosed && !s.sent.length && !s.box,
+    'B103: the bar moved to another message by the same person: refused at stage enter, box cleared, nothing sent (' +
+      JSON.stringify([r, s.sent]) +
+      ')',
+  );
+  await ctx.close();
+});
+sim('B103: a stale copy of the bar in the page never counts', async b => {
+  const { ctx, p, state, row } = await freshF(b);
+  /* the bar closes on the first keystroke, as Cancel does; a 1x1 px live region still says "Replying to Ana" */
+  await mode(p, { barimage: '1', srbar: '1', retarget: 'close' });
+  const r = await bridge(
+    p,
+    'post',
+    Object.assign({}, row, { mid: 'mid.$mock100', snip: '[photo]', text: 'Looks great', helperPost: true }),
+  );
+  const s = await state();
+  const stale = await p.evaluate(() => (document.getElementById('srlive') || {}).textContent || '');
+  ok(
+    stale === 'Replying to Ana' &&
+      r &&
+      r.err === 'wrong-reply-target' &&
+      !s.sent.length &&
+      r.barClosed === true &&
+      !s.box,
+    'B103: the live region still says "Replying to Ana", the bar is gone: refused, nothing sent, box cleared (' +
+      JSON.stringify([r, s.sent, stale]) +
+      ')',
+  );
+  /* the same for a text row */
+  await mode(p, { srbar: '1', retarget: 'close' });
+  const rT = await bridge(p, 'post', Object.assign({}, row, { helperPost: true }));
+  const sT = await state();
+  ok(
+    rT && rT.err === 'wrong-reply-target' && !sT.sent.length,
+    'B103: a text row with only the stale copy left is refused too (' + JSON.stringify([rT, sT.sent]) + ')',
+  );
+  await ctx.close();
+});
 sim('F: post while a Reply link jumps', async b => {
   const { ctx, p, state, waitTip, row } = await freshF(b);
   let s, r;
@@ -3433,6 +3531,218 @@ sim('B95: the quiet run after new messages pastes nothing', { s: 40 }, async b =
       'B95 ' + what + ': a 👍 since on #110, new last run, still captures (' + JSON.stringify(r && r.rx) + ')',
     );
   }
+  await ctx.close();
+});
+/* B104 (#207, helper 5.5): Messenger writes "One image attached" (and "3 images attached", "…, titled <GIF title>") as a
+   photo-only message's label. It isn't what the person wrote, so the reader stores no text for it; a caption in the
+   body is still stored. */
+sim('B104: an attachment label is not stored as the message text', async b => {
+  const { ctx, p, capOf } = await fresh(b);
+  await mode(p, {
+    photolabel: JSON.stringify({
+      100: 'One image attached',
+      110: '3 images attached',
+      114: 'One image attached, titled Happy Dance GIF',
+      102: 'One image attached',
+      108: '3 photos attached',
+    }),
+    labeltext: '108' /* #108 is plain text whose body is the label: a sender who typed it, no photo */,
+    photos: '17' /* #102 has one photo with its caption (a "You" message), #119 two */,
+  });
+  const r = await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  await bridge(p, 'capture', { base: 99 });
+  const cap = await capOf();
+  const by = Object.fromEntries(cap.msgs.map(m => [m.m, m]));
+  const at = i => by['mid.$mock' + i] || {};
+  ok(
+    !r.err &&
+      [100, 110, 114].every(i => at(i).b === '' && at(i).p) &&
+      JSON.stringify(cap).indexOf('images attached') < 0 &&
+      JSON.stringify(cap).indexOf('One image attached') < 0,
+    'B104: #100 "One image attached", #110 "3 images attached", #114 "…, titled Happy Dance GIF": no text stored, the photo kept (' +
+      JSON.stringify([100, 110, 114].map(i => [at(i).i, at(i).b, at(i).p])) +
+      ')',
+  );
+  ok(
+    at(102).b === 'Message number 102 about trail shoes and packs' && at(102).p,
+    'B104: #102 has the label and a caption: the caption is stored, the label is not (' +
+      JSON.stringify(at(102).b) +
+      ')',
+  );
+  ok(
+    at(106).b === 'Message number 106 about trail shoes and packs' &&
+      at(101).b === 'Message number 101 about trail shoes and packs',
+    'B104: ordinary text messages are untouched (' + JSON.stringify([at(101).b, at(106).b]) + ')',
+  );
+  ok(
+    at(108).b === '3 photos attached' && !at(108).p && !at(108).a,
+    'B104: #108 has no photo and its label and body are "3 photos attached" (a sender typed it): stored as written (' +
+      JSON.stringify([at(108).b, at(108).p]) +
+      ')',
+  );
+  await ctx.close();
+});
+/* B105 (#208, helper 5.5): a shown name can hold ": " ("Cy: Night Owl"). The reader cut it at the first ": " when a
+   message had no name line of its own, storing f "Cy" and a b starting "Night Owl: ". It now matches the known names
+   longest first: the name lines and reply lines it saw, the previous sender, and the page's `names` (from scan-args). */
+sim('B105: a shown name that holds ": " is read whole', { s: 20 }, async b => {
+  const { ctx, p, capOf } = await fresh(b);
+  const NICK = 'Cy: Night Owl';
+  const txt = i => 'Message number ' + i + ' about trail shoes and packs';
+  /* #84 is Cy's reply and starts the run; #85 and #86 have no name line of their own */
+  await mode(p, { group: '1', colonnick: '1' }, 87);
+  let r = await bridge(p, 'scan', { stops: ['mid.$mock83', 'mid.$mock82', 'mid.$mock81'], base: 83 });
+  await bridge(p, 'capture', { base: 83 });
+  let cap = await capOf();
+  ok(
+    !r.err &&
+      cap.count === 3 &&
+      cap.msgs.every(m => m.f === NICK) &&
+      cap.msgs[1].b === txt(85) &&
+      cap.msgs[2].b === txt(86),
+    'B105: a run that starts with a reply: all three messages are "' +
+      NICK +
+      '", and #85 and #86 keep their whole text (' +
+      JSON.stringify(cap.msgs.map(m => [m.f, m.b.slice(0, 22)])) +
+      ')',
+  );
+  /* a window that starts mid-run holds no name line and no reply line: only the page's names can tell, and they
+     travel through full's reload */
+  await mode(p, { group: '1', colonnick: '1' }, 87);
+  r = await bridge(p, 'full', { stops: ['mid.$mock84', 'mid.$mock83', 'mid.$mock82'], base: 84, names: [NICK, 'Ana'] });
+  await p.waitForLoadState('load');
+  const res = await pollResult(p);
+  cap = JSON.parse((await p.evaluate(() => window.__capText)) || '{"msgs":[]}');
+  ok(
+    r &&
+      r.stage === 'reloading' &&
+      res &&
+      res.stage === 'captured' &&
+      cap.count === 2 &&
+      cap.msgs.every(m => m.f === NICK) &&
+      cap.msgs[0].b === txt(85) &&
+      cap.msgs[1].b === txt(86),
+    'B105: a window that starts mid-run, with names ["' +
+      NICK +
+      '"] passed to full: both read right after the reload (' +
+      JSON.stringify([res && res.stage, cap.msgs.map(m => [m.f, m.b.slice(0, 22)])]) +
+      ')',
+  );
+  await ctx.close();
+});
+sim('B105: a photo reply to a shown name that holds ": " links to its parent', { s: 25 }, async b => {
+  const { ctx, p, capOf } = await fresh(b);
+  /* #103 (Dee) replies to #100, a photo by "Cy: Night Owl": the focused parent's sender is read against that name */
+  await mode(p, { group: '1', colonnick: '1' });
+  const r = await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  await bridge(p, 'capture', { base: 99 });
+  const cap = await capOf();
+  const m103 = cap.msgs.find(m => m.m === 'mid.$mock103') || {};
+  ok(
+    !r.err && m103.pi === 100 && !JSON.stringify(r.perr || {}).includes('wrongfocus'),
+    'B105: the photo reply links to #100 (pi ' + m103.pi + '), not "wrongfocus" (' + JSON.stringify(r.perr) + ')',
+  );
+  await ctx.close();
+});
+sim('B105: people lists a shown name that holds ": " whole', { s: 25 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, { group: '1', colonnick: '1' });
+  const pp = await bridge(p, 'people', { count: 1000 });
+  const rows = (pp && pp.people) || [];
+  ok(
+    rows.some(x => x[0] === 'Cy: Night Owl' && x[1] === 'Cy Chen' && x[2] > 0) && !rows.some(x => x[0] === 'Cy'),
+    'B105: people has ["Cy: Night Owl", "Cy Chen", n] and no "Cy" row (' + JSON.stringify(rows) + ')',
+  );
+  await ctx.close();
+});
+/* B106 (#209, helper 5.5): the digest alternated when one odd element with no reactions sat among the newest messages
+   on every other load, so a quiet chat pasted twice. The helper's digest (rxv 2) leaves messages without reactions out,
+   and the page keeps its own, computed from what it stores the same way: here the test does that, with Node's crypto. */
+sim('B106: an odd element in the recheck range doesn’t change the digest', { s: 40 }, async b => {
+  const { ctx, p } = await fresh(b);
+  const crypto = require('crypto');
+  const pageSum = (n, list) =>
+    n + ':' + crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 16);
+  const stored = [{ m: 'mid.$mock112', x: '1 👍' }]; /* what the page stores: the messages with reactions, {m, x} */
+  const Q = { stops: STOPS119, base: 119, rxBack: 50, rxMax: 30 };
+  let sum = null;
+  const seen = [];
+  for (let k = 0; k < 5; k++) {
+    await mode(p, { rx: '112:👍', rxextra: '1' });
+    await p.evaluate(n => localStorage.setItem('mock_rxextra_n', String(n)), k % 2); /* odd: the extra element */
+    await p.reload();
+    await p.waitForTimeout(700);
+    const extra = await p.evaluate(() => !!document.querySelector('[data-message-id="mid.$extra"]'));
+    const r = await bridge(p, 'scan', Object.assign({}, Q, sum ? { rxSum: sum } : {}));
+    seen.push([extra, r && r.rx && r.rx.same, r && r.rx && r.rx.sum]);
+    if (!sum) sum = pageSum(+r.rx.sum.split(':')[0], stored);
+  }
+  ok(
+    seen.some(x => x[0]) &&
+      seen.some(x => !x[0]) &&
+      seen.slice(1).every(x => x[1] === true) &&
+      seen.every(x => x[2] === sum),
+    'B106: five quiet runs, the extra element there on some: every run after the first is same:true, and the helper’s digest is the page’s (' +
+      sum +
+      '): ' +
+      JSON.stringify(seen),
+  );
+  await ctx.close();
+});
+/* B108 (#211, helper 5.5): a reaction notification's text is its count, so every new reaction re-topped it as new. */
+sim('B108: a re-topped reaction notification is never new again', { s: 20 }, async b => {
+  const { ctx, p } = await fresh(b);
+  const NU = URL.replace(/messenger\.html$/, 'notifications/');
+  await p.goto(NU);
+  await p.waitForTimeout(400);
+  const id = n => String(7000000000000000 - n);
+  const retop = (n, text) =>
+    p.evaluate(
+      ([i, text]) => {
+        const li = Array.from(document.querySelectorAll('[role="listitem"]')).find(x =>
+          x.innerHTML.includes('notif_id=' + i + '&'),
+        );
+        Array.from(li.querySelector('a').childNodes).find(x => x.nodeType === 3).textContent = text + ' ';
+        li.parentNode.prepend(li);
+      },
+      [id(n), text],
+    );
+  const ids = r => ((r && r.items) || []).map(x => x.id.slice(-2)).join(',');
+  const r1 = await bridge(p, 'notifs', { more: 0 });
+  ok(
+    r1 && r1.items.length === 6 && r1.seen.includes(id(1) + ':r') && ids(r1) === '00,99,98,97,96,95',
+    'B108: the first read is all six, and the reaction (n=1) is keyed by its id alone, "id:r" (' +
+      JSON.stringify(r1 && r1.seen) +
+      ')',
+  );
+  let seen = r1.seen;
+  await retop(1, 'Ben Brooks and 3 others like your comment.');
+  const r2 = await bridge(p, 'notifs', { seen, more: 3, run: 'b108' });
+  ok(
+    r2 && r2.read === 0 && !Object.keys(r2.byGroup).length && !Object.keys(r2.want).length,
+    'B108: the reaction re-topped with a new count is not read: no item, no post to open (' +
+      JSON.stringify(r2 && [r2.read, r2.byGroup, r2.want]) +
+      ')',
+  );
+  seen = r2.seen;
+  await retop(0, 'Ana Alvarez and 2 others mentioned you in a comment in Gear Swap.');
+  const r3 = await bridge(p, 'notifs', { seen, more: 3 });
+  ok(
+    r3 && ids(r3) === '00' && /and 2 others/.test(r3.items[0].text),
+    'B108: a mention re-topped with new text is still new once (B97) (' + ids(r3) + ')',
+  );
+  /* a 5.4 run's seen holds the reaction as id and a digest of its text: still seen, so the update opens nothing */
+  await p.goto(NU);
+  await p.waitForTimeout(400);
+  const old = r1.seen.map(k => (k.startsWith(id(1) + ':') ? id(1) + ':0123456789ab' : k));
+  const r4 = await bridge(p, 'notifs', { seen: old, more: 0 });
+  ok(
+    r4 && !r4.items.length && r4.reachedSince === true,
+    'B108: a reaction seen under a 5.4 key (id and text digest) counts as seen (' +
+      JSON.stringify(r4 && [ids(r4), r4.reachedSince]) +
+      ')',
+  );
+  /* a brand-new reaction notification is read once, and keyed by its id */
   await ctx.close();
 });
 sim('F: Enter or line breaks not accepted', { s: 25 }, async b => {
