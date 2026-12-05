@@ -36,12 +36,12 @@ Builds, releases, bench checks and intake research run in agents; the main sessi
 - **Artifacts:** every URL in one is a clickable link. Real-host checks reuse a few persistent "Scratch · bench …" artifacts (republish to the same URL, mock data only); never delete an artifact (the confirmation stalls the owner) and never publish to the owner's page.
 
 ## The decision board
-The owner decides on a decision board (a claude.ai artifact, link in `.claude/local.json`; its source is kept locally under `.claude/board/`).
+The owner decides on a decision board (a claude.ai artifact, link in `.claude/local.json`). Its viewer and checks are kept locally, uncommitted, under `.claude/board/`, whose `README.md` says how to change it: cards are database writes, and the page is republished only when its viewer code changes.
 - **It mirrors the backlog:** every open item is on it (a card, or a row in its other-items table), work started straight from a request included; finished items leave both. After any backlog edit, compare the open IDs with the board's.
 - **Statuses:** To decide holds only undecided items. A decided item is in progress with a stage: `building` (really being worked on), `queued` (behind named work), `checking` (released, being checked on the owner's page), `yours` (a concrete step only the owner can take), `done` (released and verified on the owner's page). New questions or results that need a decision set it back to undecided, keeping earlier answers. Re-check statuses after each change of state (`mc-board`).
 - **Every question for the owner has a control** (options with a selector, or a button), never a bare note, and puts the item under Needs you. A `yours` step is checked against the owner's live data at each board check and moved on once done.
 - **Answer the owner's notes** in the item's history on the board, not only in chat.
-- **Upkeep:** every decision write stamps `workAt` from `date -u` taken right before it; fixed text never carries a typed date, item list or cadence (compute it or leave it out); every publish is rendered and measured with real data (`all.js`, `measure.js`) and looked at on claude.ai.
+- **Upkeep:** every decision write stamps `workAt` from `date -u` taken right before it; fixed text never carries a typed date, item list or cadence (compute it or leave it out); after a change, the board's local checks run on its real data, and a republished viewer is looked at on claude.ai.
 - **Board checks run when the owner asks** (no scheduled checks): new decisions and unanswered notes, stalled `building`/`checking` items, `yours` steps, and `gh issue list --state open` (a new issue gets intake or is closed with a reason).
 
 ## A failing test is never ignored
