@@ -18,7 +18,8 @@ export const meta = {
 //   benchDone (resume only): true when a bench check already ran on this PR's page; the bench then runs again only if the rebase changed the page or helper.
 // After a fix or a resume push, only what it touched runs again (B117): the builder runs npm test and watches CI itself (no second test agent);
 // the bench check runs again only if the push changed page.html or the helper (`git diff <pre-push head>..<new head> --name-only`, which the builder reports);
-// when the evaluator marked its findings paperwork only (paperworkOnly: docs, the PR body, comments, the plan file), CI is green and the bench didn't re-run,
+// when the evaluator marked its findings paperwork only (paperworkOnly: docs, the PR body, comments, the plan file), npm test and CI are green, the diff touches no
+// skill step, reference, version, CI or test file, and the bench didn't re-run,
 // the next round skips the evaluator and the workflow returns status "check-paperwork": the main session checks those findings itself, then starts the release.
 // Two fix rounds, then a re-plan, as before.
 // The owner's links and ids (owner's page, board, scratch bench, Chromes) are in the main checkout's uncommitted .claude/local.json; the agents read them there.
@@ -37,6 +38,9 @@ const step = k => { const n = budget.spent(); usage[k] = n - last; last = n }
 // A push touches the page when its diff names page.html or the helper (or their synced copies); an unknown diff counts as touching it.
 const PAGE_OR_HELPER = /(^|\/)(page\.html|helper\.user\.js)$/
 const touchesPage = files => !Array.isArray(files) || files.some(f => PAGE_OR_HELPER.test(f))
+// Never paperwork, whatever the evaluator said (mc-eval.md): skill steps and references, versions, CI and tests. An unknown diff isn't paperwork either.
+const NEVER_PAPERWORK = /^(plugin\/skills\/.+\/SKILL\.md|plugin\/skills\/.+\/references\/.+|VERSION|package\.json|package-lock\.json|plugin\/\.claude-plugin\/plugin\.json|\.github\/.+|tests\/.+)$/
+const paperworkDiff = files => Array.isArray(files) && !files.some(f => NEVER_PAPERWORK.test(f))
 const CI = pr => "After the push, watch CI yourself: `gh pr checks " + pr + " --watch` (if the Bash call times out at its 10-minute limit, run the watch again, never the checks) and report every check and every run on the branch (`gh run list --branch <branch>`) in ci, with ciAllGreen; report npm test's exit code in npmExit and its counts in tests. "
 const DIFF = pre => "Report head (`git rev-parse HEAD` after your push) and changed: the file list of `git diff " + pre + "..<head> --name-only`. "
 const REPUBLISH = "If changed lists page.html or the helper and the plan has a bench check, publish the PR's page.html to the scratch bench again as your role says. "
@@ -47,7 +51,7 @@ const BUILT = { type: "object", properties: { pr: { type: "number" }, branch: { 
 const TESTED = { type: "object", properties: { npmExit: { type: "number" }, counts: { type: "string" }, fails: { type: "array", items: { type: "string" } }, ciAllGreen: { type: "boolean" }, ciRed: { type: "array", items: { type: "string" } }, bench: { type: "string" }, screenshots: { type: "array", items: { type: "string" } } }, required: ["npmExit", "counts", "fails", "ciAllGreen", "ciRed", "bench"] }
 const VERDICT = { type: "object", properties: { verdict: { type: "string", enum: ["PASS", "FIX", "RE-PLAN"] }, findings: { type: "array", items: { type: "string" } }, paperworkOnly: { type: "boolean" }, why: { type: "string" } }, required: ["verdict", "findings", "paperworkOnly", "why"] }
 const RELEASED = { type: "object", properties: { ok: { type: "boolean" }, tag: { type: "string" }, prRuns: { type: "string" }, mainRun: { type: "string" }, red: { type: "string" } }, required: ["ok", "tag", "red"] }
-const BENCH = { type: "object", properties: { bench: { type: "string" }, frame: { type: "string" }, screenshots: { type: "array", items: { type: "string" } } }, required: ["bench"] }
+const BENCH = { type: "object", properties: { bench: { type: "string" }, screenshots: { type: "array", items: { type: "string" } } }, required: ["bench"] }
 
 // Resume mode: args.pr (+ worktree, benchCheck, benchDone) skips plan and build and starts from a rebase of the open PR
 let plan = null, built
@@ -86,15 +90,15 @@ for (let round = 0; round <= 2; round++) {
   }
   const benchAgain = !!tested && plan.benchCheck && (!pushed || touchesPage(built.changed) || (round === 0 && !A.benchDone))
   if (benchAgain) {
-    const b = await agent(ROLE("mc-test") + ITEM + "Plan: " + plan.planPath + ". Browser check only: run the plan's claude.ai bench check script literally, by the method in your role's Bench check section: the plan's seed step first, verified by its read-back (meta/chat pageVersion, lastI and the plan's seed markers; if any differs, stop and return bench \"bench not seeded: <what differed>\" without checking anything else); each result read from the bench's data with ArtifactData before any look at the page; the page's DOM through javascript_tool when the artifact frame is reachable (report what the frame probe returned in frame); screenshots only for the visual checks the plan names, never one per step. Timing: only between minute :20 and :52 of the owner's local hour and when the owner's refresh/status isn't running; if outside that, wait with the Monitor tool (an until-loop on the minute and refresh/status; foreground sleep is blocked) for up to 45 minutes, and if Monitor isn't available or the wait runs out, return bench \"deferred: outside the window\". The builder has already published this PR's page.html to the scratch bench (`bench` in .claude/local.json); you don't publish anything. If the page itself shows an older PAGE_VERSION than the plan's, record the one you see and carry on.", { label: "bench-" + round, phase: "Test", model: "sonnet", effort: "high", schema: BENCH })
-    if (b) { tested.bench = b.bench; tested.frame = b.frame || ""; tested.screenshots = b.screenshots || []; benchLast = "round " + round + ": " + b.bench }
+    const b = await agent(ROLE("mc-test") + ITEM + "Plan: " + plan.planPath + ". Browser check only: run the plan's claude.ai bench check script literally, by the method in your role's Bench check section: the plan's seed step first, verified by its read-back (meta/chat pageVersion, lastI and the plan's seed markers; if any differs, stop and return bench \"bench not seeded: <what differed>\" without checking anything else); each result read from the bench's data with ArtifactData before any look at the page; then one screenshot per check the plan reads from the page (the page sits in a cross-origin frame: no javascript_tool, no DOM reads), clicked by its coordinates; never a screenshot per step. Timing: only between minute :20 and :52 of the owner's local hour and when the owner's refresh/status isn't running; if outside that, wait with the Monitor tool (an until-loop on the minute and refresh/status; foreground sleep is blocked) for up to 45 minutes, and if Monitor isn't available or the wait runs out, return bench \"deferred: outside the window\". The builder has already published this PR's page.html to the scratch bench (`bench` in .claude/local.json); you don't publish anything. If the page itself shows an older PAGE_VERSION than the plan's, record the one you see and carry on.", { label: "bench-" + round, phase: "Test", model: "sonnet", effort: "high", schema: BENCH })
+    if (b) { tested.bench = b.bench; tested.screenshots = b.screenshots || []; benchLast = "round " + round + ": " + b.bench }
     step("bench" + round)
   } else if (tested && plan.benchCheck) {
     tested.bench = "not re-run: the push changed no page or helper file (" + (built.changed || []).join(", ") + "). Last bench result: " + benchLast
   }
-  // A paperwork-only fix with green CI and no new bench result: the main session checks it (a red CI still goes to the evaluator).
-  if (round > 0 && verdict && verdict.paperworkOnly && tested && tested.ciAllGreen && !benchAgain) {
-    log("paperwork-only findings applied, CI green: the main session checks them, then starts the release")
+  // A paperwork-only fix with npm test and CI green, a diff of paperwork files only and no new bench result: the main session checks it (anything else goes to the evaluator).
+  if (round > 0 && verdict && verdict.paperworkOnly && tested && tested.npmExit === 0 && tested.ciAllGreen && paperworkDiff(built.changed) && !benchAgain) {
+    log("paperwork-only findings applied, npm test and CI green: the main session checks them, then starts the release")
     return { status: "check-paperwork", findings: verdict.findings, plan, built, tested, usage }
   }
   verdict = await agent(ROLE("mc-eval") + ITEM + "Build evaluation, round " + round + " of 2. " + PLANS + "PR #" + built.pr + ". Builder's report: " + JSON.stringify(built) + ". Tester's raw report: " + JSON.stringify(tested) + (round === 2 ? " This is the last round: if it doesn't pass, answer RE-PLAN." : ""), { label: "eval-" + round, phase: "Evaluate", model: "opus", effort: "high", schema: VERDICT })
