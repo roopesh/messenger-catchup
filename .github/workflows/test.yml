@@ -14,23 +14,39 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Playwright's own image, at the version package.json pins (a test checks the tag; bump them together): Chromium
+    # and its system libraries come in the image, so nothing is installed with apt, which a slow Ubuntu mirror once
+    # stalled past the job's limit (B111, #219). --user 1001 is the runner's own user (Playwright's CI docs), so the
+    # checkout, HOME and the tool cache belong to it as they do outside a container. --ipc=host: Chromium's shared
+    # memory (Playwright's Docker docs).
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.0-noble
+      options: --user 1001 --ipc=host
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # tags: tests compare the page with the last release
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: The checkout has the release tags   # without them, or if git can't read the checkout, those tests skip
+        run: test -n "$(git tag --list 'v*')"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npm run setup:py   # pinned ruff for the format check
-      - run: npx playwright install --with-deps chromium
+      # The pinned Ruff in .venv, as `npm run setup:py` makes it, on the image's own Python. No setup-python step: in a
+      # container it hands over the runner's cached Python, built for the runner's newer Ubuntu, whose ssl module can't
+      # load the image's OpenSSL. Ubuntu's Python has no ensurepip, so the venv starts without pip and pip runs from its
+      # pinned zipapp (pip's docs: standalone zip application).
+      - name: Pinned Ruff in .venv
+        run: |
+          python3 -m venv --without-pip .venv
+          curl -sSfL --retry 3 --max-time 120 -o /tmp/pip.pyz https://bootstrap.pypa.io/pip/zipapp/pip-26.3.pyz
+          .venv/bin/python /tmp/pip.pyz install -q --disable-pip-version-check -r requirements-dev.txt
+      - run: npx playwright install chromium   # the image has it (PLAYWRIGHT_BROWSERS_PATH): a check, not a download
       - run: npm install -g @anthropic-ai/claude-code@2.1.311   # claude plugin validate, used by tests/test_tools.py
       - run: npm test
+        timeout-minutes: 15
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

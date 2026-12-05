@@ -2520,6 +2520,20 @@ class TestPrePushHook(unittest.TestCase):
             self.assertIn("\n" + job + "\n", wf)
         self.assertIn("npm test", wf)
 
+    def test_ci_test_job_runs_in_the_playwright_image_of_the_pinned_version(self):
+        """B111 (#219): CI's test job installs nothing with apt. It runs in Playwright's image at package.json's version,
+        as the runner's user, on the image's own Python, and `npm test` has its own time limit."""
+        wf = read(".github", "workflows", "test.yml")
+        job = wf[wf.index("\n  test:\n") : wf.index("\n  version-bump:\n")]
+        pw = json.loads(read("package.json"))["devDependencies"]["playwright"]
+        self.assertRegex(pw, r"^\d+\.\d+\.\d+$")
+        self.assertIn("image: mcr.microsoft.com/playwright:v%s-noble\n" % pw, job)
+        self.assertRegex(job, r"options: .*--user 1001")
+        for gone in ("--with-deps", "apt-get", "uses: actions/setup-python"):
+            self.assertNotIn(gone, job)
+        self.assertIn("-r requirements-dev.txt", job)
+        self.assertRegex(job, r"- run: npm test\n\s+timeout-minutes: \d+\n")
+
 
 class TestOutboxStates(unittest.TestCase):
     def test_page_labels_every_outbox_state_skill_uses(self):
@@ -3013,7 +3027,9 @@ class TestReplyCheck(unittest.TestCase):
 
 
 class TestZip(unittest.TestCase):
-    def test_make_zip_contents(self):
+    def zip_names(self, path=None):
+        """Runs make-zip.sh on a staged copy of the plugin (with junk added) and returns the ZIP's file names and the
+        files it should hold. `path`, when given, is the script's whole PATH."""
         with tempfile.TemporaryDirectory() as t:
             dst = os.path.join(t, "some-other-clone-name")  # any folder name works (B10)
             files = (
@@ -3033,15 +3049,30 @@ class TestZip(unittest.TestCase):
             os.makedirs(os.path.join(sk, "scripts", "__pycache__"))
             with open(os.path.join(sk, "scripts", "__pycache__", "x.pyc"), "w") as f:
                 f.write("junk")
-            subprocess.run(["sh", os.path.join(dst, "make-zip.sh")], check=True, capture_output=True)
+            subprocess.run(
+                [shutil.which("sh"), os.path.join(dst, "make-zip.sh")],
+                check=True,
+                capture_output=True,
+                env=dict(os.environ, PATH=path) if path else None,
+            )
             names = sorted(
                 n
                 for n in zipfile.ZipFile(os.path.join(dst, "dist", "messenger-catchup-plugin.zip")).namelist()
                 if not n.endswith("/")
             )
-            self.assertEqual(
-                names, sorted("messenger-catchup/" + f for f in files), "ZIP holds exactly the plugin's files, no junk"
-            )
+            return names, sorted("messenger-catchup/" + f for f in files)
+
+    def test_make_zip_contents(self):
+        names, files = self.zip_names()
+        self.assertEqual(names, files, "ZIP holds exactly the plugin's files, no junk")
+
+    def test_make_zip_without_zip_uses_python(self):
+        """B111 (#219): where zip isn't installed (CI's Playwright image), make-zip.sh builds the same ZIP with Python."""
+        with tempfile.TemporaryDirectory() as bin_dir:
+            for x in ("dirname", "mktemp", "mkdir", "cp", "rm", "python3"):
+                os.symlink(shutil.which(x), os.path.join(bin_dir, x))
+            names, files = self.zip_names(path=bin_dir)
+        self.assertEqual(names, files, "the Python fallback's ZIP holds exactly the plugin's files, no junk")
 
     def test_plugin_holds_only_shipped_files(self):
         """Everything under plugin/ reaches users; dev files stay outside it."""

@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.89.3] - 2026-12-05
+**CI's test job runs in Playwright's own image, so nothing is installed with apt** (B111, #219). PATCH (CI and a dev script only: nothing changes in what the page, helper, skill steps or `catchup.py` do). Page 11.2, helper 5.4 (both unchanged).
+
+### Fixed
+- **B111:** PR #218's `test` job (run 47248441105, Dec 3) was cancelled by the job's 20-minute limit: `npx playwright install --with-deps chromium` took 1,035 s (47 s on that PR's run before) because apt fetched 35.1 MB of fonts and graphics libraries from the Ubuntu mirror at 34.7 kB/s, and `npm test` was cut off with no failure. The same stall on `main`'s post-merge run would block `tools/release.sh`.
+- **The `test` job now runs in `mcr.microsoft.com/playwright:v1.65.0-noble`**, the image at the version `package.json` pins, with `--user 1001 --ipc=host` (the runner's own user, as Playwright's CI docs set it, so git can read the checkout; Chromium's shared memory). No `actions/setup-python`: `.venv` is built from the image's own Python (`python3 -m venv --without-pip`, then pip's pinned zipapp installs `requirements-dev.txt`). A step fails the job when the checkout has no release tags (the tests that compare with the last release would otherwise skip). `npm test` has its own 15-minute limit; the job's is 25.
+- **`make-zip.sh` falls back to Python's `zipfile` where `zip` isn't installed** (the image has none): the same folders and files, junk left out. Where `zip` exists it runs exactly as before, so release ZIPs are built as they were.
+- PR #220, the first attempt, is closed: in a container, setup-python handed over the runner's cached Python, whose `ssl` module couldn't load the image's OpenSSL, so pip couldn't install Ruff.
+
+### Tests
+- Python: `TestPrePushHook.test_ci_test_job_runs_in_the_playwright_image_of_the_pinned_version` (the image tag matches `package.json`'s `playwright`, `--user 1001`, no `--with-deps`, `apt-get` or setup-python, the pinned Ruff from `requirements-dev.txt`, `npm test` with its own limit) and `TestZip.test_make_zip_without_zip_uses_python` (with no `zip` on `PATH`, the ZIP holds the same files). Both fail on v1.89.2. `test_make_zip_contents` now shares a helper with it.
+
+### Docs
+- STATUS (release line, Enforcement), ARCHITECTURE (the workflow's row), DEVELOPMENT (the image tag goes up with `playwright`), LEARNINGS (container-job gotchas), BACKLOG (intake of B110 #217, B112 #221, B113 #222 and B114 #223, and L1's done lines dropped, carried from the `docs/intake-b110` branch). The plan is `docs/plans/B111.md`.
+
 ## [1.89.2] - 2026-12-03
 **CLAUDE.md says how work is executed** (#215). PATCH (docs only: nothing changes in what the page, helper, skill steps or `catchup.py` do). Page 11.2, helper 5.4 (both unchanged).
 

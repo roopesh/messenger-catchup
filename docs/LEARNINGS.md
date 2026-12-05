@@ -52,6 +52,7 @@ Platform limits, gotchas, and what was changed because of them.
 - **`links` value `null`** means "no link" (start of a new topic).
 
 ## Tooling and process
+- **GitHub container jobs (B111):** `actions/setup-python` in a `container:` job hands over the runner's cached Python, built for the runner's Ubuntu (26.04 on `ubuntu-latest` by Dec 2026); in an older image its `ssl` module can't load the image's OpenSSL, so pip can't reach PyPI. Ubuntu's own Python has no `ensurepip` without `python3.X-venv`: `python3 -m venv --without-pip` plus pip's zipapp works. The checkout belongs to the runner's uid 1001, so a container running as root can't use git on it (`--user 1001`). Playwright's image has no `zip`.
 - **Some actions were blocked by safety checks:**
   - adding auto-send to a scheduled task's stored prompt (handled in-session instead)
   - local folder access, at one point
