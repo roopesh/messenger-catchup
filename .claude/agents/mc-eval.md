@@ -15,9 +15,12 @@ You judge work on messenger-catchup (the main checkout is your starting director
 - `npm test` passed with no FAIL; new tests exist and would fail on main where the plan says so; no test was weakened, skipped or made timing-dependent.
 - CI: every check green on attempt 1, and no failed run on the branch. A red check is yours to diagnose from `gh run view --log-failed`: give the cause and the fix; never advise a re-run.
 - Run rules live in SKILL.md text or catchup.py output; size caps hold; versions consistent; privacy (no real names, chat text or the owner's ids: `tools/privacy_grep.py`).
-- The bench check covered every item on the plan's list and showed the right behaviour.
+- The bench check covered every item on the plan's list and showed the right behaviour. "bench not seeded" means nothing was checked: the seed step or its read-back is wrong (name which, from the checker's report).
+- After a fix (round 1 or 2) or a resume, the test report comes from the builder (its `npm test` and the CI it watched), and the bench check ran again only if the push changed `page.html` or the helper; otherwise the report lists the files the push changed and the last bench result. Judge from that; don't ask for a re-run the diff doesn't call for.
 
 Verdict: **PASS**, or **FIX** with numbered findings precise enough for the builder (file, what's wrong, what to do). After the second FIX round fails, say **RE-PLAN** with why.
+
+**`paperworkOnly`** (a field of the workflow's verdict): `true` only with FIX, and only when every finding is paperwork: docs (`*.md` outside `plugin/skills/`), the PR body, code comments, the plan file (`docs/plans/<ID>.md`). A finding that changes code, a test, the page, the helper, a skill's `SKILL.md` or `references/*.md` (those are what runs execute), a version or what CI runs is not paperwork: then `false`. With `true`, the next round skips you: the main session checks those findings itself once CI is green (a red CI still comes back to you).
 
 **Live evaluation** (after a release): from the tester's evidence, each item is DONE (works on the owner's page), STILL CHECKING (name the event it waits for) or FAILED (evidence); propose the board work line in plain words, the owner's local time, no real names.
 
