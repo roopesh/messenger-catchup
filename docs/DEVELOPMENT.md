@@ -93,7 +93,7 @@ Related docs:
   - `cc-capture` dropped
   - chat-specific comment removed
   - versions not bumped: no behavior changed
-- **Sync tool:** `tools/sync-helper.py` (`npm run sync`) regenerates the page's helper copies.
+- **Sync tool:** `tools/sync-helper.py` (now `tools/sync.py`, `npm run sync`) regenerates the page's helper copies.
 - **Tests:** `npm test` now runs three suites, 165 checks:
   - Python: `catchup.py` plus repo checks
   - sim: the helper, now including a message deleted mid-run
@@ -162,6 +162,11 @@ About 40 releases, v1.21.0 → v1.53.x, each its own PR (CHANGELOG.md has them a
 Agents often work in a separate `git worktree`. Two things trip them up:
 - **Run `npm ci` in a new worktree first.** A worktree shares the repository but not the untracked `node_modules/` or `.venv/`, and the sim tests serve Lexical from `node_modules/lexical/dist/`, so without it the sims fail. Then `npm run setup:py` for the pinned Ruff (`npm run fmt` and the format check use `.venv/bin/ruff`); Playwright's Chromium is shared per user, so `npm run setup` is only needed once per machine. CI's `test` job runs in `mcr.microsoft.com/playwright:v<version>-noble` (#219), so when `playwright` in `package.json` goes up, the image tag in `.github/workflows/test.yml` goes up with it (a test fails until it does).
 - **Don't run `npm test` in the middle of a rebase before staging the resolved files.** `test_plugin_holds_only_shipped_files` reads `git ls-files plugin`, which lists each unmerged path once per conflict stage, so the test fails on duplicates that aren't real. Resolve, `git add` the files, then test (and `git rebase --continue`).
+
+## Agent tooling (`.claude/`)
+The agent roles, the two workflows and the routing hook are committed under `.claude/` (CLAUDE.md › How work is executed). Two files they read stay out of the repo, in the main checkout (worktrees find them there):
+- `.claude/local.json`: the owner's links and ids (their page, the decision board, the scratch bench, the Chrome checks may use). Copy `.claude/local.example.json` and fill it in.
+- `.claude/private-terms.txt`: the terms `tools/privacy_grep.py` looks for (real names, chat names, the owner's ids), one per line (the script's header gives the format). Without it the check exits 2 rather than pass.
 
 ## Version map
 | Thing | Versions |

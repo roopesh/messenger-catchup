@@ -1,0 +1,8 @@
+{
+  "ownerPage": "https://claude.ai/artifact/<the owner's catch-up page: read only>",
+  "board": "https://claude.ai/artifact/<the decision board>",
+  "bench": "https://claude.ai/artifact/<the scratch bench for page checks>",
+  "runsConversation": "https://claude.ai/code/<the scheduled runs' conversation>",
+  "checksChrome": { "deviceId": "<the Claude in Chrome deviceId checks may use>", "name": "<the owner's name for it>" },
+  "otherChromes": [{ "deviceId": "<another connected Chrome, never used for checks>", "name": "<its name>" }]
+}
