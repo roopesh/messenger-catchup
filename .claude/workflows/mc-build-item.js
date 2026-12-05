@@ -1,6 +1,6 @@
 export const meta = {
   name: "mc-build-item",
-  description: "messenger-catchup big path (page or helper release, anything writing the owner's data): Opus plan, Sonnet build, Haiku npm/CI test + Sonnet browser checks, Opus evaluate (2 fix rounds), Sonnet release",
+  description: "messenger-catchup big path (page or helper release, a database-layout change or a change to what runs write to the owner's page, or a one-time write to it): Opus plan, Sonnet build, Haiku npm/CI test + Sonnet browser checks, Opus evaluate (2 fix rounds), Sonnet release",
   phases: [
     { title: "Plan", detail: "Opus high writes the build plan" },
     { title: "Build", detail: "Sonnet high builds to an open PR" },

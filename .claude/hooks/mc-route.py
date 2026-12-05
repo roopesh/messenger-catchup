@@ -13,14 +13,16 @@ import re
 import sys
 import time
 
-# the checkout this hook sits in, its sibling worktrees (`../mc-<id>`) and the main checkout
+# the checkout this hook sits in, its sibling worktrees (`../mc-<id>`) and the main checkout; product files are what a
+# PR ships: the plugin, tests, tools, CI, the versioned and doc files, and the committed .claude/ tooling
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PARENT = os.path.dirname(REPO)
 ROOTS = re.escape(PARENT) + r"/(?:messenger-catchup|mc-[^/]+|" + re.escape(os.path.basename(REPO)) + r")/"
 PRODUCT = re.compile(
     ROOTS
-    + r"(?:plugin/|tests/|tools/|\.github/|README\.md$|CLAUDE\.md$|AGENTS\.md$|VERSION$|package(?:-lock)?\.json$"
-    + r"|docs/(?!BACKLOG\.md$))"
+    + r"(?:plugin/|tests/|tools/|\.github/|README\.md$|CLAUDE\.md$|AGENTS\.md$|CHANGELOG\.md$|VERSION$|\.gitignore$"
+    + r"|package(?:-lock)?\.json$|docs/(?!BACKLOG\.md$)"
+    + r"|\.claude/(?:agents/|workflows/|hooks/|settings\.json$|local\.example\.json$))"
 )
 START = r"(?:^|[;&|(]\s*|\bthen\s+|\bdo\s+)(?:cd\s+\S+\s*&&\s*)?(?:bash\s+|sh\s+|\./)?"
 BUILD_CMD = re.compile(

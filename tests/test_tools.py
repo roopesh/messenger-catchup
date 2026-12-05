@@ -3405,8 +3405,12 @@ class TestAgentTooling(unittest.TestCase):
             self.assertIn(private, ignored)
 
     def test_tooling_holds_no_private_ids(self):
-        """links and ids come from .claude/local.json, never the committed files"""
-        for f in self.TOOLING:
+        """links and ids come from .claude/local.json, never the committed files (the Codex roles in .codex/ included)"""
+        codex = subprocess.run(
+            ["git", "ls-files", ".codex"], cwd=ROOT, capture_output=True, text=True, check=True
+        ).stdout.split()
+        self.assertTrue(codex)
+        for f in self.TOOLING + codex:
             text = read(f)
             self.assertNotRegex(text, r"claude\.ai/artifact/[A-Za-z0-9]{12,}", f)
             self.assertNotRegex(text, r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", f)
@@ -3444,6 +3448,16 @@ class TestAgentTooling(unittest.TestCase):
             (main("Write", file_path=os.path.join(sibling, "tests", "a.py")), "ask"),
             (main("Edit", file_path=os.path.join(ROOT, "CLAUDE.md")), "ask"),
             (main("Edit", file_path=os.path.join(ROOT, "docs", "BACKLOG.md")), None),
+            (main("Edit", file_path=os.path.join(ROOT, "CHANGELOG.md")), "ask"),
+            (main("Edit", file_path=os.path.join(ROOT, ".gitignore")), "ask"),
+            (main("Edit", file_path=os.path.join(ROOT, ".claude", "agents", "mc-build.md")), "ask"),
+            (main("Write", file_path=os.path.join(ROOT, ".claude", "workflows", "mc-x.js")), "ask"),
+            (main("Edit", file_path=os.path.join(ROOT, ".claude", "hooks", "mc-route.py")), "ask"),
+            (main("Edit", file_path=os.path.join(ROOT, ".claude", "settings.json")), "ask"),
+            (main("Edit", file_path=os.path.join(ROOT, ".claude", "settings.local.json")), None),
+            (main("Write", file_path=os.path.join(ROOT, ".claude", "plans", "B1.md")), None),
+            (main("Write", file_path=os.path.join(ROOT, ".claude", "board", "README.md")), None),
+            (main("Write", file_path=os.path.join(ROOT, ".claude", "local.json")), None),
             (main("Edit", file_path="/elsewhere/plugin/x.md"), None),
             (main("Bash", command="git commit -m x"), "ask"),
             (main("Bash", command="cd ../mc-x && git push"), "ask"),

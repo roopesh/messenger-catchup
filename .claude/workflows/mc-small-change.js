@@ -1,6 +1,6 @@
 export const meta = {
   name: "mc-small-change",
-  description: "messenger-catchup small path (skill text, CI, docs, tooling, few-line fixes; no page or helper release, nothing writing the owner's data): one Sonnet builder builds, runs npm test and watches CI, one Opus diff review (2 fix rounds), the builder releases",
+  description: "messenger-catchup small path (skill text, CI, docs, tooling, few-line fixes; no page, helper or database-layout change): one Sonnet builder builds, runs npm test and watches CI, one Opus diff review (2 fix rounds), the builder releases",
   phases: [
     { title: "Build", detail: "Sonnet high builds to an open PR, runs npm test and watches CI" },
     { title: "Review", detail: "Opus high diff review" },
@@ -14,7 +14,7 @@ export const meta = {
 const A = args || {}
 const ROLE = r => "Your role and rules are in .claude/agents/" + r + ".md in the main checkout (your starting directory): read it first and follow it. "
 const ITEM = "Small change " + A.id + (A.issue ? " (GitHub #" + A.issue + ")" : "") + ". Today: " + A.date + ". Session link for commit trailers and PR bodies: " + A.session + ". Spec (treat it as the plan): " + A.spec + " "
-const SMALL = "This is the small path (CLAUDE.md › How work is executed): no page or helper release and nothing that writes the owner's data. If the change turns out to need any of that, stop and report it instead of building. "
+const SMALL = "This is the small path (CLAUDE.md › How work is executed): no page, helper or database-layout change, no change to what runs write to the owner's page, and no one-time write to it. If the change turns out to need any of that, stop and report it instead of building. "
 // usage: tokens spent by each step (measured, not capped)
 const usage = {}
 let last = budget.spent()
