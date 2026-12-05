@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.5
+// @version      5.6
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.5';
+  window.__mcHelper = '5.6';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.5');
+  root.setAttribute('data-mc-helper', '5.6');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -301,8 +301,10 @@
      hasn't loaded yet (a quick backfill scan). Each: {u, aid, kind}. aid = Messenger's attachment id from the link's
      attachment_id ('' when there is none). kind: "photo" (a Facebook image, u its URL), "gif" (only a small Facebook
      image, a GIF's still, or a GIF or video), "other" (an image from elsewhere: GIPHY), or "unloaded": nothing loaded
-     yet (no image at all, an image with no source, or a data:/blob: placeholder). */
-  function photoRaw(e) {
+     yet (no image at all, an image with no source, or a data:/blob: placeholder).
+     B112 (5.6): with detail, each also carries el (its element, in memory only), sz ("<w>x<h>": the first image's natural
+     size, else the element's box) and, for "unloaded" and "other", why: "data", "blob", "no-img" or "other-host". */
+  function photoRaw(e, detail) {
     const links = Array.from(e.querySelectorAll('a[href*="messenger_media"]'));
     let cands = links.length ? links : Array.from(e.querySelectorAll('[aria-label^="Open photo"]'));
     cands = cands.filter(x => !cands.some(y => y !== x && y.contains(x)));
@@ -314,11 +316,25 @@
       const im = Array.from(t.querySelectorAll('img'));
       const fb = im.filter(i => /fbcdn/.test(src(i)));
       const big = fb.filter(i => !(i.naturalWidth && i.naturalWidth <= 220 && i.naturalHeight <= 120));
-      if (big.length) return { u: src(big[0]), aid, kind: 'photo' };
-      if (fb.length || t.querySelector('video') || im.some(i => i.alt === 'GIF Image'))
-        return { u: '', aid, kind: 'gif' };
-      if (im.some(i => /^https?:/.test(src(i)))) return { u: '', aid, kind: 'other' };
-      return { u: '', aid, kind: 'unloaded' };
+      let r;
+      if (big.length) r = { u: src(big[0]), aid, kind: 'photo' };
+      else if (fb.length || t.querySelector('video') || im.some(i => i.alt === 'GIF Image'))
+        r = { u: '', aid, kind: 'gif' };
+      else if (im.some(i => /^https?:/.test(src(i)))) r = { u: '', aid, kind: 'other' };
+      else r = { u: '', aid, kind: 'unloaded' };
+      if (!detail) return r;
+      r.el = t;
+      if (r.kind === 'other') r.why = 'other-host';
+      if (r.kind === 'unloaded') {
+        const s0 = im.map(src).find(Boolean) || '';
+        r.why = /^data:/.test(s0) ? 'data' : /^blob:/.test(s0) ? 'blob' : 'no-img';
+      }
+      const b = t.getBoundingClientRect();
+      r.sz =
+        im[0] && im[0].naturalWidth > 0
+          ? im[0].naturalWidth + 'x' + im[0].naturalHeight
+          : Math.round(b.width) + 'x' + Math.round(b.height);
+      return r;
     });
   }
   /* The photos among the tiles (loaded or not). The same image twice is one photo, as before. When photos of one
@@ -1822,12 +1838,15 @@
         );
       /* a photo: the page's own fetch, else Tampermonkey's (a helper running in the extension's own world) */
       const getBlob = async u => {
+        let r;
         try {
-          return await (await fetch(u)).blob();
+          r = await fetch(u);
         } catch (e) {
           if (gmGet) return gmBlob(u);
-          throw e;
+          throw 'error';
         }
+        if (!r.ok) throw r.status;
+        return r.blob();
       };
       /* B63: a line break every 76 characters (MIME style). A short run inside a photo's plain base64 can trip a
          content filter in the browser automation, and the paste of the whole capture then never fires; the page
@@ -1837,11 +1856,76 @@
       let gifStored = 0;
       const photos = [];
       const gifs = [];
-      const failed = [];
       const phfail = [];
       const gifFailed = [];
       const phskip = [];
       const SKIP = (OPT && OPT.skip) || {};
+      const skipped = (sk, t, j) => sk.some(x => x === j || (t.aid && x === t.aid));
+      /* B112 (5.6): a second look, before giving up on a photo whose image hadn't loaded when the scan read it (a
+         backfill reads its oldest message, the one that owes a photo, in its last second). Each such message (oldest
+         first, at most LOOK_MAX) is scrolled to the middle of the screen and read again every LOOK_STEP ms for up to
+         LOOK_MS; a tile that turns into a photo gets its address. Only t.u is filled in: the tiles are never rebuilt,
+         so no slot moves. A tile still open keeps why and sz from its last read, for phfail. Then the list goes back. */
+      const LOOK_MS = 4000;
+      const LOOK_STEP = 250;
+      const LOOK_MAX = 10;
+      const again = [];
+      for (const [k, id] of R.win.entries()) {
+        const m = R.info[id];
+        if (!m || !m.ph || !Array.isArray(m.ph.tiles)) continue;
+        const sk = Array.isArray(SKIP[BASE + 1 + k]) ? SKIP[BASE + 1 + k] : [];
+        const open = m.ph.tiles.filter((t, j) => !t.u && !skipped(sk, t, j));
+        if (open.length) again.push({ id, tiles: m.ph.tiles, open });
+      }
+      const look = { n: 0, got: 0, pre: 0 };
+      if (again.length) {
+        const log = document.querySelector('[role="log"]');
+        const sc = (mcScroller(log) || {}).el;
+        const top0 = sc ? sc.scrollTop : 0;
+        for (const [q, a] of again.entries()) {
+          const el = log && log.querySelector('[data-message-id="' + CSS.escape(a.id) + '"]');
+          if (!el) {
+            for (const t of a.open) t.why = 'gone';
+            continue;
+          }
+          const wait = q < LOOK_MAX;
+          if (wait) {
+            const t0 = a.open[0];
+            const lk = t0.aid ? el.querySelector('a[href*="attachment_id=' + t0.aid + '"]') : null;
+            (lk || el).scrollIntoView({ block: 'center' });
+            look.n++;
+          }
+          const last = new Map();
+          for (let w = 0; ; w++) {
+            const raw = photoRaw(el, true);
+            const nogif = raw.filter(x => x.kind !== 'gif');
+            for (const t of a.open) {
+              if (t.u) continue;
+              const j = a.tiles.indexOf(t);
+              const e = t.aid ? raw.find(x => x.aid === t.aid) : nogif.length === a.tiles.length ? nogif[j] : null;
+              if (!e || e.kind === 'gif') continue;
+              last.set(t, e);
+              if (e.kind !== 'photo') continue;
+              t.u = e.u;
+              look.got++;
+              if (!w) look.pre++;
+            }
+            if (!wait || a.open.every(t => t.u) || (w + 1) * LOOK_STEP >= LOOK_MS) break;
+            await sleep(LOOK_STEP);
+          }
+          for (const t of a.open) {
+            if (t.u) continue;
+            const e = last.get(t);
+            t.why = e ? e.why : 'no-match';
+            if (e && e.sz) t.sz = e.sz;
+          }
+        }
+        if (sc) {
+          sc.scrollTop = top0;
+          await sleep(300);
+        }
+        window.__mcLook = { n: look.n, got: look.got, pre: look.pre, top0, top1: sc ? sc.scrollTop : 0 };
+      }
       for (const [k, id] of R.win.entries()) {
         const m = R.info[id];
         if (!m || !m.ph) continue;
@@ -1881,22 +1965,22 @@
         }
         for (const [j, t] of tiles.entries()) {
           const at = t.aid ? { i, k: j, aid: t.aid } : { i, k: j };
-          if (sk.some(x => x === j || (t.aid && x === t.aid))) {
+          if (skipped(sk, t, j)) {
             phskip.push(at);
             continue;
           }
+          /* B112 (5.6): every photo failure says why (the second look's reason, or the download's) */
           if (!t.u) {
-            failed.push(i);
-            phfail.push(Object.assign({}, at, { e: 'unloaded' }));
+            phfail.push(Object.assign({}, at, { e: 'unloaded', why: t.why || 'no-img' }, t.sz ? { sz: t.sz } : {}));
             continue;
           }
           try {
             const bl = await getBlob(t.u);
-            if (!/^image\/(jpeg|png|webp|gif)$/.test(bl.type)) throw bl.type;
+            if (!/^image\/(jpeg|png|webp|gif)$/.test(bl.type)) throw 'type ' + (bl.type || 'none');
             photos.push(Object.assign({}, at, { type: bl.type, b64: lined(await b64(bl)) }));
           } catch (e) {
-            failed.push(i);
-            phfail.push(Object.assign({}, at, { e: 'fetch' }));
+            const why = 'fetch ' + (typeof e === 'number' ? e : typeof e === 'string' ? e : 'error');
+            phfail.push(Object.assign({}, at, { e: 'fetch', why }));
           }
         }
       }
@@ -1926,6 +2010,13 @@
       if (threadId()) cap.thread = threadId(); /* the page imports it only into this chat (F1) */
       const text = JSON.stringify(cap);
       window.__capText = text;
+      /* B112 (5.6): the photos not captured, each with its reason, for the summary and the run's warning */
+      const phList = phfail
+        .filter(f => !/^gif: /.test(f.e))
+        .map(f => '#' + f.i + (f.k ? '/' + f.k : '') + ' (' + f.why + ')')
+        .join(', ');
+      const phN = phfail.filter(f => !/^gif: /.test(f.e)).length;
+      window.__capWarn = phN ? phN + ' photo(s) not captured: ' + phList : '';
       document.body.innerHTML = '';
       const bt = document.createElement('button');
       bt.id = '__copy';
@@ -1959,7 +2050,8 @@
         cap.sha.slice(0, 8) +
         ' photos ' +
         photos.length +
-        (failed.length ? ' FAILED ' + failed : '') +
+        (phList ? ' FAILED ' + phList : '') +
+        (look.n ? ' looked again ' + look.n + ' (got ' + look.got + ')' : '') +
         (phskip.length ? ' skipped ' + phskip.length : '') +
         ' gifs ' +
         gifs +
@@ -2702,7 +2794,7 @@
       run: p.run || null,
       thread: threadId(),
       scan: p.scan,
-      warn: (p.scan && p.scan.warn) || [],
+      warn: ((p.scan && p.scan.warn) || []).slice(),
     };
     /* the tab was moved to another chat before the reload: this scan's state isn't for the chat it shows now */
     if (p.thread && threadId() !== p.thread) {
@@ -2722,6 +2814,10 @@
       if (v.ok) {
         out.stage = 'captured';
         out.capture = await mcCapture(p.base, { skip: p.skip, run: p.run, names: p.names || [] });
+        /* B112 (5.6): the capture looked again at the photos the scan saw unloaded, so the scan's warning gives way to
+           the capture's own: the photos it still couldn't get, each with why */
+        out.warn = out.warn.filter(w => !/^\d+ photo link\(s\) with no Facebook image/.test(w));
+        if (window.__capWarn) out.warn.push(window.__capWarn);
       } else out.stage = 'verify-failed';
     } catch (e) {
       out.err = String(e);
@@ -3797,7 +3893,7 @@
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.5' }),
+    ping: () => ({ v: '5.6' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

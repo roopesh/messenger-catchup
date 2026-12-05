@@ -37,14 +37,27 @@
   </head>
   <body>
     <div role="log" id="log"></div>
-    <div id="bar" hidden></div>
+    <div id="bar" hidden>
+      <div id="bartxt"></div>
+      <div
+        role="button"
+        aria-label="Cancel reply"
+        id="barx"
+        style="display: inline-block; width: 16px; height: 16px"
+      ></div>
+    </div>
     <div id="box" role="textbox" contenteditable="true"></div>
     <script>
       /* A stand-in for Messenger's reply composer (Lexical), for the outbox steps in references/outbox.md:
    - each message has a "Reply to this message" button that opens a "Replying to <name>" bar above the box
    - the box is a list of paragraphs; execCommand('insertText') adds to the current one and drops line breaks, as Lexical does
    - shift+Enter starts a new paragraph; Enter sends the box as "You replied to <name>" and empties it
-   window.__sent records each sent message's paragraphs. */
+   window.__sent records each sent message's paragraphs.
+   - the bar has an icon-only "Cancel reply" button, as in Messenger; clicking it closes the bar
+   Modes (query string, so nothing carries over between loads), B110 (helper 5.6):
+   - ?srbar: a 1x1 px screen-reader live region after the bar holds the last "Replying to <name>" and stays after Cancel
+     (the stale copy of B103's probe); ?srbar=Dee fills it with "Replying to Dee" at load (a bar cancelled earlier)
+   - ?nobar: Reply's click opens no bar and leaves the live region alone (Messenger ignored the click) */
       const MSGS = [
         { id: "mid.$c1", f: "Ana", b: "Is the blue tent still available? I could come by this week." },
         { id: "mid.$c2", f: "Ben", b: "Anyone free to help move on Saturday?" },
@@ -53,7 +66,17 @@
       ];
       const log = document.getElementById("log"),
         bar = document.getElementById("bar"),
+        bartxt = document.getElementById("bartxt"),
         box = document.getElementById("box");
+      const Q = new URLSearchParams(location.search);
+      let sr = null;
+      if (Q.has("srbar")) {
+        sr = document.createElement("div");
+        sr.id = "srlive";
+        sr.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)";
+        if (Q.get("srbar")) sr.textContent = "Replying to " + Q.get("srbar");
+        bar.after(sr);
+      }
       let paras = [""],
         replyTo = null,
         sent = 0;
@@ -80,14 +103,16 @@
           btn.setAttribute("aria-label", "Reply to this message");
           btn.style.display = "none";
           btn.onclick = () => {
+            if (Q.has("nobar")) return;
             replyTo = m;
-            bar.textContent = "";
+            bartxt.textContent = "";
             const a = document.createElement("div");
             a.textContent = "Replying to " + m.f;
             const q = document.createElement("div");
             q.textContent = m.photo ? "Image" : m.b;
-            bar.append(a, q);
+            bartxt.append(a, q);
             bar.hidden = false;
+            if (sr) sr.textContent = "Replying to " + m.f;
             box.focus();
           };
           d.append(btn);
@@ -95,6 +120,10 @@
         log.append(d);
       }
       MSGS.forEach(add);
+      document.getElementById("barx").onclick = () => {
+        replyTo = null;
+        bar.hidden = true;
+      };
       function render() {
         box.textContent = "";
         paras.forEach(t => {

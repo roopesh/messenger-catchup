@@ -933,8 +933,10 @@ sim('H1-H4, H6: photo ids and slots, the skip list, failures listed, run id', { 
     Z.res &&
       Z.res.stage === 'captured' &&
       at(Z.cap, 104).join() === '1:921041,2:921042' &&
-      JSON.stringify(Z.cap.phfail) === '[{"i":104,"k":0,"aid":"921040","e":"unloaded"}]' &&
-      / FAILED 104 /.test(Z.res.capture),
+      /^\d+x\d+$/.test((Z.cap.phfail[0] || {}).sz) &&
+      JSON.stringify(Z.cap.phfail.map(f => Object.assign({}, f, { sz: undefined }))) ===
+        '[{"i":104,"k":0,"aid":"921040","e":"unloaded","why":"no-img"}]' &&
+      / FAILED #104 \(no-img\) /.test(Z.res.capture),
     'H2: an image that never loaded doesn’t shift the slots after it (#104: 1, 2) and is listed in phfail (' +
       JSON.stringify([at(Z.cap, 104), Z.cap.phfail, Z.res && Z.res.capture]) +
       ')',
@@ -969,9 +971,11 @@ sim('H1-H4, H6: photo ids and slots, the skip list, failures listed, run id', { 
     F.res &&
       F.res.stage === 'captured' &&
       at(F.cap, 112).join() === '1:921121' &&
-      JSON.stringify(F.cap.phfail) === '[{"i":112,"k":0,"aid":"921120","e":"fetch"}]' &&
-      / FAILED 112 /.test(F.res.capture),
-    'H4: a fetch that fails is listed in phfail {i, k, aid, e:"fetch"} (' + (F.res && F.res.capture) + ')',
+      JSON.stringify(F.cap.phfail) === '[{"i":112,"k":0,"aid":"921120","e":"fetch","why":"fetch error"}]' &&
+      / FAILED #112 \(fetch error\) /.test(F.res.capture),
+    'H4: a fetch that fails is listed in phfail {i, k, aid, e:"fetch", why:"fetch error"} (' +
+      (F.res && F.res.capture) +
+      ')',
   );
   fs.writeFileSync(D + 'tests/out/sim_cap_keys.json', JSON.stringify({ loaded: L.cap, lazy: Z.cap }));
   // H6: the capture carries the run id of `full`, so the page counts a failed photo once per run
@@ -1101,10 +1105,83 @@ sim('H7, H8: photos sharing an id, placeholder boxes', { s: 28 }, async b => {
   ok(
     SK.res &&
       at(SK.cap, 104).join() === '1:921041,2:921042' &&
-      JSON.stringify(SK.cap.phfail) === '[{"i":104,"k":0,"aid":"921040","e":"unloaded"}]',
+      JSON.stringify(SK.cap.phfail.map(f => Object.assign({}, f, { sz: undefined }))) ===
+        '[{"i":104,"k":0,"aid":"921040","e":"unloaded","why":"no-img"}]',
     'H8: a photo link holding only a placeholder keeps its slot and is listed as unloaded (' +
       JSON.stringify([at(SK.cap, 104), SK.cap.phfail]) +
       ')',
+  );
+  await ctx.close();
+});
+/* H11 (B112, helper 5.6): before giving up on a photo that hadn't loaded, the capture scrolls it into view and reads it
+   again (up to 4 s); each photo it still can't get carries why, and full's warn says which instead of the scan's. */
+sim('H11: a photo that loads late is looked at again, and each failure says why (B112)', { s: 85 }, async b => {
+  const { ctx, p } = await fresh(b);
+  const { capture, at } = photoKeysOn(p);
+  const look = () => p.evaluate(() => window.__mcLook || null);
+  // H11a: #100's image loads only after 2 s in view: the scan read it unloaded, the second look stores it
+  const A = await capture({ photos: '4', slowimg: '100-0' });
+  const LA = await look();
+  ok(
+    A.res &&
+      A.res.stage === 'captured' &&
+      has(A.res.scan && A.res.scan.warn, 'photo link(s) with no Facebook image') &&
+      at(A.cap, 100).join() === '0:9100100' &&
+      JSON.stringify(A.cap.phfail) === '[]' &&
+      !has(A.res.warn, 'no Facebook image') &&
+      !has(A.res.warn, 'not captured') &&
+      / looked again 1 \(got 1\)/.test(A.res.capture) &&
+      LA &&
+      LA.pre === 0,
+    'H11a: a photo that loads only once in view is looked at again and stored, and the scan’s no-image warning is gone (' +
+      JSON.stringify([A.res && A.res.capture, A.res && A.res.warn, A.res && A.res.scan && A.res.scan.warn, LA]) +
+      ')',
+  );
+  // H11b: the list is put back where it was
+  ok(LA && LA.top1 === LA.top0, 'H11b: the second look puts the list back (' + JSON.stringify(LA) + ')');
+  // H11c: a photo that never loads: why "no-img", and full's warn names it instead of the scan's warning
+  const C = await capture({ photos: '4', lazy: '104-0' });
+  ok(
+    C.res &&
+      (C.cap.phfail[0] || {}).why === 'no-img' &&
+      has(C.res.warn, '1 photo(s) not captured: #104 (no-img)') &&
+      !has(C.res.warn, 'no Facebook image'),
+    'H11c: a photo that never loads says no-img, in phfail and in full’s warn (' +
+      JSON.stringify([C.cap.phfail, C.res && C.res.warn]) +
+      ')',
+  );
+  // H11d: only a data: placeholder image
+  const D0 = await capture({ noimg: '1' });
+  const d100 = D0.cap.phfail.find(f => f.i === 100) || {};
+  ok(
+    d100.e === 'unloaded' && d100.why === 'data',
+    'H11d: a data: placeholder says why "data" (' + JSON.stringify(D0.cap.phfail) + ')',
+  );
+  // H11e: a blob: image (never fetched): #104's other photos keep their slots
+  const E = await capture({ photos: '4', blobimg: '104-1' });
+  const e104 = E.cap.phfail.find(f => f.i === 104) || {};
+  ok(
+    e104.k === 1 &&
+      e104.aid === '921041' &&
+      e104.e === 'unloaded' &&
+      e104.why === 'blob' &&
+      /#104\/1 \(blob\)/.test(E.res && E.res.capture) &&
+      at(E.cap, 104).join() === '0:921040,2:921042',
+    'H11e: a blob: image says why "blob" and keeps the slots around it (' +
+      JSON.stringify([E.cap.phfail, at(E.cap, 104), E.res && E.res.capture]) +
+      ')',
+  );
+  // H11f: an HTTP error on the download
+  const R112 = /p100\.jpg\?m=112-0$/;
+  await p.route(R112, r =>
+    r.request().resourceType() === 'fetch' ? r.fulfill({ status: 403, body: 'no' }) : r.continue(),
+  );
+  const F = await capture({ photos: '4' });
+  await p.unroute(R112);
+  const f112 = F.cap.phfail.find(f => f.i === 112) || {};
+  ok(
+    f112.e === 'fetch' && f112.why === 'fetch 403' && /#112 \(fetch 403\)/.test(F.res && F.res.capture),
+    'H11f: an HTTP error says why "fetch 403" (' + JSON.stringify([F.cap.phfail, F.res && F.res.capture]) + ')',
   );
   await ctx.close();
 });
