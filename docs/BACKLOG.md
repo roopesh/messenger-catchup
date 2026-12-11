@@ -14,6 +14,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | B107 | P2 | bug | One chat's "need you" count depends on whether its messages are loaded, and the chat column and All chats' cards re-render at different moments, so they disagree (#210) |
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
 | B119 | P2 | bug | Mark read scrolls the reader to the bottom of the page (the scroll anchor follows the card into Read (N)); the Dec 7 hand fix on the owner's page must be folded into `page.html` (#233) |
+| B120 | P2 | bug | The run Chrome's helper reported 5.6 on Dec 7 and 5.2 on Dec 10, so helper 5.5 and 5.6 changes can't run live (#241) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -59,6 +60,11 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Cause (from the code, to confirm with a test):** `placeOf()` anchors on the first `article.cv` on screen, usually the card just marked; Mark read moves it into the "Read (N)" group at the bottom and `restorePlace()` keeps the anchor at the same screen position, so the page follows the card down. ✓ Done in Needs you (into "Dismissed (N)") likely has the same problem.
 - **Expected:** the reader stays put; the next card moves up into the marked card's spot.
 - **Note:** a hand fix was applied to the owner's live page from a comment thread on Dec 7, outside the repo process. It must be folded into `page.html` with a `PAGE_VERSION` bump, or the next page release overwrites it.
+
+### B120 · P2 · The run Chrome's helper went back from 5.6 to 5.2 (#241)
+- **Seen:** the Chrome picked for runs reported helper 5.6 on Dec 7 and 5.2 on Dec 10 (`meta/chat.versions.browsers.<id>.helper`); the other Chrome last reported 5.1 on Dec 1. The version went down, so it isn't a missed update.
+- **Why it matters:** helper 5.5 and 5.6 changes can't run live on a 5.2 helper, so their live checks and the one-time page fixes held on the board stay on hold.
+- **Cause:** not known. Candidates: Tampermonkey reinstalled or reset the script from an older copy; auto-update off. Needs the version Tampermonkey shows on that Chrome, which only the owner can see. Diagnosis first; a fix only if the helper is at fault.
 
 ## Risks
 

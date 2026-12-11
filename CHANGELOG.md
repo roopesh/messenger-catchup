@@ -2,6 +2,18 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.91.4] - 2026-12-11
+**A text-only tier for changes that touch no code** (B122 #244). PATCH (tooling: CLAUDE.md, skill text under `.claude/`, docs). Page 11.5 and helper 5.6 are unchanged; nothing under `plugin/skills/` changes.
+
+### Added
+- **Text-only tier** (CLAUDE.md, How work is executed): for docs, skill text, agent text, board tooling and backlog rows, one mid-tier `mc-build` agent, called directly, builds, runs `npm test`, opens the PR and watches CI, then stops and reports the diff. The main session reads the diff and CI and replies PASS or numbered findings; on PASS the same builder merges and releases. No Opus review and no separate release agent (measured: a small change's three agents each start at about 125k cache-written tokens). The `goRef` rule still applies, named in the prompt. Anything that touches code or tests is Small or Big. The Small bullet no longer lists text changes; the two workflows are unchanged.
+
+### Changed
+- **`mc` skill, `build`:** step 3 names the three tiers and how each starts (`mc-build` directly with `goRef` in the prompt; `mc-small-change`; `mc-build-item`).
+
+### Docs
+- CLAUDE.md, STATUS (release line, How work is executed), BACKLOG (row B120 #241: the run Chrome's helper went back from 5.6 to 5.2).
+
 ## [1.91.3] - 2026-12-11
 **"Check the board" is intake, triage and board updates; triage does its own testing and ends in board cards** (F60 #240). PATCH (tooling: skill and agent text under `.claude/`, CLAUDE.md, docs). Page 11.5 and helper 5.6 are unchanged; nothing under `plugin/skills/` changes.
 
