@@ -9,11 +9,14 @@ export const meta = {
   ],
 }
 
-// args: { id, issue, spec, session, date }  (spec = what to change, written by the main session; no plan step)
+// args: { id, issue, spec, session, date, goRef }  (spec = what to change, written by the main session; no plan step)
+//   goRef (required, non-empty string): the owner's go for this build, a board item marked Decided or the owner's go quoted from chat (F55, #238).
+//   Without it the script returns { status: "refused", why } before any agent starts. Pass an object as args, never a string.
 // The owner's links and ids are in the main checkout's uncommitted .claude/local.json; the agents read them there.
-const A = args || {}
+const A = args && typeof args === "object" ? args : {}
+if (typeof A.goRef !== "string" || !A.goRef.trim()) return { status: "refused", why: "goRef is required: the board item marked Decided, or the owner's go quoted from chat. Pass args as an object, e.g. { id, issue, spec, session, date, goRef }. Nothing was started." }
 const ROLE = r => "Your role and rules are in .claude/agents/" + r + ".md in the main checkout (your starting directory): read it first and follow it. "
-const ITEM = "Small change " + A.id + (A.issue ? " (GitHub #" + A.issue + ")" : "") + ". Today: " + A.date + ". Session link for commit trailers and PR bodies: " + A.session + ". Spec (treat it as the plan): " + A.spec + " "
+const ITEM = "Small change " + A.id + (A.issue ? " (GitHub #" + A.issue + ")" : "") + ". Today: " + A.date + ". Owner's go: " + A.goRef + ". Session link for commit trailers and PR bodies: " + A.session + ". Spec (treat it as the plan): " + A.spec + " "
 const SMALL = "This is the small path (CLAUDE.md › How work is executed): no page, helper or database-layout change, no change to what runs write to the owner's page, and no one-time write to it. If the change turns out to need any of that, stop and report it instead of building. "
 // usage: tokens spent by each step (measured, not capped)
 const usage = {}

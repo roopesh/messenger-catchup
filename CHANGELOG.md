@@ -2,6 +2,19 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.91.2] - 2026-12-11
+**The `mc` project skill, and a required go reference in the build workflows** (F55 #238). PATCH (tooling: skill text and workflow scripts under `.claude/`, CLAUDE.md, docs). Page 11.5 and helper 5.6 are unchanged; nothing under `plugin/skills/` changes.
+
+### Added
+- **The `mc` skill** (`.claude/skills/mc/SKILL.md`, committed, not part of the plugin): one thin project skill with five verbs, each a few lines that route to what exists. `status` (read-only: releases, PRs, open issues; the board only if the owner asked), `triage` (intake sized to the item, small or big, the issue and backlog row with the tier on both, then stop and ask), `board` (the `mc-board` agent, only when asked), `build` (reads the item's tier, refuses without a go, launches `mc-small-change` or `mc-build-item` with a `goRef`) and `verify` (the `mc-verify` agent). It restates no CLAUDE.md rule; handoffs go through the issue, the backlog row and the board. The owner's pick was option B (the skill plus the `goRef` check, no hook).
+- **`goRef` in `mc-small-change` and `mc-build-item`:** a required non-empty string (a board item marked Decided, or the owner's go quoted from chat). Without it the script returns `{status: "refused", why}` before any agent starts, and with it the go is part of the task text every agent gets. Resume runs (`args.pr`) still need it; the builder says in the PR which way it went if it chose otherwise. A string passed as `args` (the workflows take an object) is refused the same way.
+
+### Docs
+- CLAUDE.md (How work is executed: where the skill lives and the `goRef` rule), STATUS (release line, How work is executed), DEVELOPMENT (Agent tooling), BACKLOG (rows F55 and F56: F56 is #232, scheduled runs don't record their token cost).
+
+### Tests
+- `TestAgentTooling`: the skill is in the committed tooling list (so no other file may appear under `.claude/` unannounced), its frontmatter names `mc` and its description and sections cover the five verbs, and both workflows return `refused` before their first agent call and say in their args comment that `goRef` is required.
+
 ## [1.91.1] - 2026-12-05
 **Photos that hadn't loaded are looked at again, and each one not captured says why; posting by hand reads the visible reply bar** (B112 #221, B110 #217). PATCH (two fixes). Page 11.5 (it carries the helper version only), helper 5.6.
 

@@ -11,7 +11,10 @@ export const meta = {
   ],
 }
 
-// args: { id, issue, decision, planPath?, skipPlan?, session, date }; resume mode adds { pr, worktree, benchCheck?, benchDone?, resumeNote? } and skips plan and build
+// args: { id, issue, decision, goRef, planPath?, skipPlan?, session, date }; resume mode adds { pr, worktree, benchCheck?, benchDone?, resumeNote? } and skips plan and build
+//   goRef (required, non-empty string, resume runs too): the owner's go for this build, a board item marked Decided or the owner's go quoted from chat (F55, #238).
+//   Without it the script returns { status: "refused", why } before any agent starts. Pass an object as args, never a string.
+//   A resume run (args.pr) is the builder's call: if it chose a different course than the goRef covers, it says in the PR which way it went.
 //   decision: the owner's pick, quoted from the board.
 //   planPath: defaults to .claude/plans/<slug>.md in the main checkout (public); the private plan sits beside it as -private.md.
 //   skipPlan: true when the plan is already written. If the plan file exists, no planning agent runs: a small reader confirms the file and takes benchCheck from its section 5 (false only when it says "page unchanged: no bench check"). If the file is missing, the planner runs as usual.
@@ -23,9 +26,10 @@ export const meta = {
 // the next round skips the evaluator and the workflow returns status "check-paperwork": the main session checks those findings itself, then starts the release.
 // Two fix rounds, then a re-plan, as before.
 // The owner's links and ids (owner's page, board, scratch bench, Chromes) are in the main checkout's uncommitted .claude/local.json; the agents read them there.
-const A = args || {}
+const A = args && typeof args === "object" ? args : {}
+if (typeof A.goRef !== "string" || !A.goRef.trim()) return { status: "refused", why: "goRef is required: the board item marked Decided, or the owner's go quoted from chat. Pass args as an object, e.g. { id, issue, decision, goRef, session, date }. Nothing was started." }
 const ROLE = r => "Your role and rules are in .claude/agents/" + r + ".md in the main checkout (your starting directory): read it first and follow it. "
-const ITEM = "Item " + A.id + " (GitHub #" + A.issue + "). Owner's decision: " + A.decision + ". Today: " + A.date + ". Session link for commit trailers and PR bodies: " + A.session + ". "
+const ITEM = "Item " + A.id + " (GitHub #" + A.issue + "). Owner's decision: " + A.decision + ". Owner's go: " + A.goRef + ". Today: " + A.date + ". Session link for commit trailers and PR bodies: " + A.session + ". "
 // usage: cumulative tokens spent after each step (measured, not capped)
 const SLUG = String(A.id || "item").split(/[ (]/)[0]
 const PUB = A.planPath || ".claude/plans/" + SLUG + ".md"
@@ -57,7 +61,7 @@ const BENCH = { type: "object", properties: { bench: { type: "string" }, screens
 let plan = null, built
 if (A.pr) {
   plan = { planPath: PUB, summary: "resumed", benchCheck: A.benchCheck !== false }
-  built = await agent(ROLE("mc-build") + ITEM + "Phase: FIX. Resume an existing PR: first run `git rev-parse HEAD` in the worktree and keep it as the pre-rebase head; then rebase PR #" + A.pr + " (worktree " + A.worktree + ") onto an up-to-date origin/main, resolve conflicts, take the next free versions if main moved, npm run fmt and npm test, push. " + (A.resumeNote || "") + " " + PLANS + "Commit docs/plans/" + SLUG + ".md from the public plan if the branch doesn't have it yet. " + DIFF("<pre-rebase head>") + (plan.benchCheck ? "Then publish the PR's page.html to the scratch bench as your role says. " : "") + CI(A.pr), { label: "resume", phase: "Fix", model: "sonnet", effort: "high", schema: BUILT })
+  built = await agent(ROLE("mc-build") + ITEM + "Phase: FIX. Resume an existing PR: first run `git rev-parse HEAD` in the worktree and keep it as the pre-rebase head; then rebase PR #" + A.pr + " (worktree " + A.worktree + ") onto an up-to-date origin/main, resolve conflicts, take the next free versions if main moved, npm run fmt and npm test, push. If you chose a different course than the owner's go above covers, say in the PR which way you went. " + (A.resumeNote || "") + " " + PLANS + "Commit docs/plans/" + SLUG + ".md from the public plan if the branch doesn't have it yet. " + DIFF("<pre-rebase head>") + (plan.benchCheck ? "Then publish the PR's page.html to the scratch bench as your role says. " : "") + CI(A.pr), { label: "resume", phase: "Fix", model: "sonnet", effort: "high", schema: BUILT })
   if (!built) return { status: "failed", step: "resume", usage }
   step('resume')
 } else {
