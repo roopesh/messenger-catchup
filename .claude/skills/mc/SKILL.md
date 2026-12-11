@@ -9,10 +9,13 @@ Routes to what already exists in this repo. The rules are in [CLAUDE.md](../../.
 Read-only, in the main session. Report releases (`gh release list --limit 5`), open PRs (`gh pr list`), `main`'s latest CI run, open issues (`gh issue list --state open`) against `docs/BACKLOG.md` on an up-to-date `origin/main`, and what's in flight. Touch the board only if the owner asked.
 
 ## triage
-For a complaint, bug or idea. Do the intake CLAUDE.md describes, sized to the item; size it small or big; file the GitHub issue and the `docs/BACKLOG.md` row (with its issue number) and write the tier on both. Then stop and ask the owner. A complaint or a described fix is not a go.
+For a complaint, bug or idea. Do the intake CLAUDE.md describes, sized to the item, and run its testing, experiments, probes and prototypes yourself, in scratch (an experiment the owner's chats would see still needs their yes first); the owner gets no homework you could have done. Size it small or big; file the GitHub issue and the `docs/BACKLOG.md` row (with its issue number) and write the tier on both. End with every decision the owner must make as a board card, never a chat question alone: `items/<id>` plus `decisions/<id>` with stage `yours` and `ask`, as `.claude/board/README.md` describes, each with a control (options with a selector, or a button), clear and defined, with your recommendation first. A complaint or a described fix is not a go.
 
 ## board
-Only when the owner asks: run the `mc-board` agent and give its findings.
+"Check the board" is intake, triage and board updates in one go, only when the owner asks:
+1. Run the `mc-board` agent. It applies its own board writes (stage, work line, `ask`, new rows or cards, closing a card, thread replies) and reads them back. Never ask before those routine writes.
+2. Triage (above) every new or untiered open issue and every unanswered owner note.
+3. Report what changed and what needs the owner, in the owner's local time (`meta/chat.tz`); what needs them is already a card on the board.
 
 ## build
 1. Read the item's tier from its issue and backlog row. No tier: run triage first.
