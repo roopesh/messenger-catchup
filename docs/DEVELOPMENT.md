@@ -164,7 +164,7 @@ Agents often work in a separate `git worktree`. Two things trip them up:
 - **Don't run `npm test` in the middle of a rebase before staging the resolved files.** `test_plugin_holds_only_shipped_files` reads `git ls-files plugin`, which lists each unmerged path once per conflict stage, so the test fails on duplicates that aren't real. Resolve, `git add` the files, then test (and `git rebase --continue`).
 
 ## Agent tooling (`.claude/`)
-The agent roles, the two workflows and the routing hook are committed under `.claude/` (CLAUDE.md › How work is executed). Two files they read stay out of the repo, in the main checkout (worktrees find them there):
+The agent roles, the two workflows, the routing hook and the `mc` project skill (`skills/mc/SKILL.md`) are committed under `.claude/` (CLAUDE.md › How work is executed). Both workflows take an object as `args` with a required `goRef`; without it they return `{status:"refused"}` before any agent starts. Two files they read stay out of the repo, in the main checkout (worktrees find them there):
 - `.claude/local.json`: the owner's links and ids (their page, the decision board, the scratch bench, the Chrome checks may use). Copy `.claude/local.example.json` and fill it in.
 - `.claude/private-terms.txt`: the terms `tools/privacy_grep.py` looks for (real names, chat names, the owner's ids), one per line (the script's header gives the format). Without it the check exits 2 rather than pass.
 

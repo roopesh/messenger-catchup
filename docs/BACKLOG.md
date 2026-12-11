@@ -24,6 +24,8 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F30 | P2 | feature | Send queued replies without a full refresh: part 1 ("send replies", replies first) in v1.27.0; option C step 1 (the `reply-check` skill) in v1.34.0; measured (0.2% of a 5-hour session per check); scheduling it ("schedule reply checks") in v1.37.0; left: make the interval and hours changeable in the page |
 | F33 | P3 | feature | Windowed loading of day summaries for very long histories (deferred from F29; only past about a year of days, or a measured threshold) |
 | F54 | P2 | feature | Needs you keeps items you already answered by typing: your reply to it, or a later message of yours in its conversation, doesn't settle it (#213) |
+| F55 | P3 | feature | The `mc` project skill (status, triage, board, build, verify) and a required `goRef` in the build workflows: built; left, its live check in the owner's own sessions (#238) |
+| F56 | P3 | feature | Scheduled runs don't record their token cost, so what they cost is a guess (#232) |
 
 ## Bugs
 
@@ -98,6 +100,18 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 - **With reaction notifications (B108, v1.90.0):** separate: they are never in Needs you. A re-topped mention or reply notification (B97) matched to a comment you answered in its thread stays settled.
 - **Version (D with B107 A):** MINOR (Needs you behaves differently). Page 11.3 → 11.4 (groups, B107's counts and redraw), catchup.py, refresh SKILL.md (mentions line), references/reactions.md, writing-the-build.md, database.md; README and STATUS.
 - **Tests:** `test_catchup`: build settles a mention you replied to (`rq` link), one followed by your message in its conversation, not one you wrote before or in another conversation, a spec mention with `"answered": "nothing asked"`, and an old block's mention settled on the first build. Page: a group comment you answered later in its thread leaves the group's list and its count on All chats; a settled mention marked done stays gone after your next message. After the release, the owner's next run settles #20280, #20296, #20261 and #20244 and their Needs you shows the rest (read only).
+
+### F55 · P3 · The `mc` project skill and a required go reference in the build workflows (#238)
+- **Tier:** small (skill text, workflow script lines, CLAUDE.md; no page, helper or database change).
+- **Decided (owner, Dec 2026):** "let's build that skill with five verbs", then option B (the skill plus a `goRef` check, no hook). One thin skill, `.claude/skills/mc/SKILL.md` (committed, not under `plugin/`), routes five verbs (`status`, `triage`, `board`, `build`, `verify`) to what exists and restates no rule. `mc-small-change` and `mc-build-item` take a required `goRef` (a board item marked Decided, or the owner's go quoted from chat) and return `{status:"refused"}` before any agent starts without it.
+- **Built (v1.91.2).** Verified: a fresh `claude -p` session started in the repo lists the skill by name (the builder's check, in the PR).
+- **Left:** that the skill also loads in the owner's own interactive sessions and in the scheduled session. Verified: unproven: test planned. Not in scope: a hook that blocks a build without a go (option C), changing the agents' roles, one skill per verb.
+
+### F56 · P3 · Scheduled runs don't record their token cost (#232)
+- **What:** nothing records what a scheduled run costs in tokens. `refresh/runs` holds times and counts only (`run`, `end`, `added`, `n`, `of`, `why`), so "runs are expensive" is a guess. Where: `refresh/runs` (written by the refresh skill at the end of a run), `plugin/skills/refresh/SKILL.md` and `references/scheduling.md`.
+- **Measured (Dec 5, 2026):** scheduled runs never read the page (922 KB) or the helper (180 KB): they publish `page.html` by file path only when the version rises and read data with `out_dir`. A run loads `SKILL.md` (20 KB) plus the references its steps name, roughly 100 to 150 KB (an estimate). Runs last a median of 16.7 minutes (max 25.9) across 46 logged runs, mostly in the Messenger tab and the photo wait; screenshots and polling there are the likely biggest cost.
+- **Proposal (to confirm, not decided):** each run writes its own token total (and, if available, input / cache-read / output) into its `refresh/runs` entry; read a week of runs to see which runs and steps cost. Verified: unproven: test planned. Whether a scheduled run's session can read its own token usage is not established; first step is a probe on one run; if it can't, the fallback is the cloud scheduled-task run history, if that shows usage.
+- **Not in scope:** changing the page's size or architecture (the data above doesn't show it costs tokens).
 
 ### F1 · P3 · Several chats
 - **Decided Nov 22 (option A):** one page, Messenger Catch-up, holds several chats; the title is the picker and a fresh load opens on All chats; each chat has a fixed key and a tag the owner can rename; people stay separate per chat; the owner manages chats on the page. The prototype, the decisions and the 130-case test plan were reviewed by the owner before the build.

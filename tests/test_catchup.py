@@ -6709,7 +6709,11 @@ class TestRunHistory(unittest.TestCase):
         w(os.path.join(self.t.name, "chat.json"), self.meta)
         cmd = [sys.executable, os.path.join(ROOT, "plugin", "skills", "refresh", "scripts", "catchup.py"), "run-plan"]
         cmd += [os.path.join(self.t.name, "chat.json"), os.path.join(self.t.name, "skipped.json")]
-        cmd += ["--done=trail,book,cam", "--started=2026-11-23T18:00:00Z", "--runs=" + self.runs, "--added=12"]
+        # the CLI runs in its own process on the real clock, and refresh/runs keeps only the last 14 days: start two hours ago
+        started = (
+            catchup.datetime.datetime.now(catchup.datetime.timezone.utc) - catchup.datetime.timedelta(hours=2)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cmd += ["--done=trail,book,cam", "--started=" + started, "--runs=" + self.runs, "--added=12"]
         out = json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout)
         self.assertEqual((out["run"]["added"], out["run"]["why"], out["run"]["sched"]), (12, "done", False))
         with open(out["runsDoc"], encoding="utf-8") as fh:
@@ -6762,7 +6766,10 @@ class TestRunEnds(unittest.TestCase):
         w(os.path.join(self.t.name, "chat.json"), self.meta)
         cmd = [sys.executable, os.path.join(ROOT, "plugin", "skills", "refresh", "scripts", "catchup.py"), "run-plan"]
         cmd += [os.path.join(self.t.name, "chat.json"), os.path.join(self.t.name, "skipped.json")]
-        cmd += ["--started=2026-11-23T18:00:00Z", "--runs=" + self.runs, "--added=2"] + list(flags)
+        started = (
+            catchup.datetime.datetime.now(catchup.datetime.timezone.utc) - catchup.datetime.timedelta(hours=2)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        cmd += ["--started=" + started, "--runs=" + self.runs, "--added=2"] + list(flags)
         return subprocess.run(cmd, capture_output=True, text=True)
 
     def test_a_stop_records_why_where_and_the_message(self):

@@ -3508,6 +3508,7 @@ class TestAgentTooling(unittest.TestCase):
         ".claude/hooks/mc-route.py",
         ".claude/local.example.json",
         ".claude/settings.json",
+        ".claude/skills/mc/SKILL.md",
         ".claude/workflows/mc-build-item.js",
         ".claude/workflows/mc-small-change.js",
     ]
@@ -3535,6 +3536,26 @@ class TestAgentTooling(unittest.TestCase):
             self.assertNotIn("/Users/", text, f)
         example = json.loads(read(".claude", "local.example.json"))
         self.assertTrue({"ownerPage", "board", "bench", "checksChrome"} <= set(example))
+
+    def test_mc_skill_and_go_reference(self):
+        """F55 (#238): the project skill `mc` has its five verbs and a name and description that load it, and both build
+        workflows refuse to start without a goRef."""
+        skill = read(".claude", "skills", "mc", "SKILL.md")
+        front = re.match(r"---\nname: mc\ndescription: (.+)\n---\n", skill)
+        self.assertTrue(front, "frontmatter: name mc and a description")
+        for verb in ("status", "triage", "board", "build", "verify"):
+            self.assertIn("## " + verb + "\n", skill)
+            self.assertIn(verb, front.group(1))
+        for name in ("mc-board", "mc-verify", "mc-small-change", "mc-build-item", "goRef"):
+            self.assertIn(name, skill)
+        for wf in ("mc-small-change", "mc-build-item"):
+            js = read(".claude", "workflows", wf + ".js")
+            self.assertIn('return { status: "refused"', js, wf)
+            self.assertLess(js.index('status: "refused"'), js.index("await agent("), wf)
+            self.assertIn("A.goRef", js, wf)
+            self.assertRegex(js, r"//\s+goRef \(required", wf)
+        self.assertIn("goRef", read("CLAUDE.md"))
+        self.assertIn(".claude/skills/mc/SKILL.md", read("CLAUDE.md"))
 
     def test_hook_is_wired_for_the_project(self):
         hooks = json.loads(read(".claude", "settings.json"))["hooks"]["PreToolUse"]
