@@ -2,6 +2,17 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.91.3] - 2026-12-11
+**"Check the board" is intake, triage and board updates; triage does its own testing and ends in board cards** (F60 #240). PATCH (tooling: skill and agent text under `.claude/`, CLAUDE.md, docs). Page 11.5 and helper 5.6 are unchanged; nothing under `plugin/skills/` changes.
+
+### Changed
+- **`mc` skill, `board`:** runs `mc-board` (which applies its own board writes), then triages every new or untiered open issue and unanswered owner note, then reports what changed and what needs the owner in their local time. No asking before routine board writes.
+- **`mc` skill, `triage`:** runs the testing, experiments, probes and prototypes itself (an experiment the owner's chats would see still needs their yes) and ends with each decision for the owner as a board card (`items/<id>` plus `decisions/<id>` with stage `yours` and `ask`, with a control and a recommendation), not a chat question alone.
+- **`mc-board` agent:** no longer report-only. It applies its fixes to the board's own collections (`items`, `decisions`, `threads`) pinned with `if_version`, stamps `workAt` from `date -u`, reads back both `items` and `decisions` and reports each write with before and after. It still never writes the owner's page.
+
+### Docs
+- CLAUDE.md (How work is executed and The decision board), STATUS (release line, How work is executed), BACKLOG (rows B118 #237, B119 #233, F57 #234, F58 #235, F59 #236 and F60 #240).
+
 ## [1.91.2] - 2026-12-11
 **The `mc` project skill, and a required go reference in the build workflows** (F55 #238). PATCH (tooling: skill text and workflow scripts under `.claude/`, CLAUDE.md, docs). Page 11.5 and helper 5.6 are unchanged; nothing under `plugin/skills/` changes.
 

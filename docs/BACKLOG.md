@@ -12,6 +12,8 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B107 | P2 | bug | One chat's "need you" count depends on whether its messages are loaded, and the chat column and All chats' cards re-render at different moments, so they disagree (#210) |
+| B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
+| B119 | P2 | bug | Mark read scrolls the reader to the bottom of the page (the scroll anchor follows the card into Read (N)); the Dec 7 hand fix on the owner's page must be folded into `page.html` (#233) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -26,6 +28,10 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F54 | P2 | feature | Needs you keeps items you already answered by typing: your reply to it, or a later message of yours in its conversation, doesn't settle it (#213) |
 | F55 | P3 | feature | The `mc` project skill (status, triage, board, build, verify) and a required `goRef` in the build workflows: built; left, its live check in the owner's own sessions (#238) |
 | F56 | P3 | feature | Scheduled runs don't record their token cost, so what they cost is a guess (#232) |
+| F57 | P3 | feature | Photo viewer: swipe between a post's photos (touch, drag, sideways scroll); a hand version has been on the owner's page since Dec 7 and is not in `page.html` (#234) |
+| F58 | P3 | feature | Conversations: let the reader choose the sort order (newest, oldest, most messages since the catch-up), remembered per viewer; a hand version has been on the owner's page since Dec 7 (#235) |
+| F59 | P2 | feature | Group post photos are only a count (`📷 4 photos`): their photos are never stored or shown (#236) |
+| F60 | P2 | feature | The `mc` board and triage verbs were report-only: "check the board" is now intake, triage and board updates, and triage does its own testing and ends in clear board cards (#240) |
 
 ## Bugs
 
@@ -41,6 +47,18 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **With F53:** done items come from `meta/needs`, which every chat's listener has, so they count the same everywhere already; A's redraw also covers a done item coming back (today only when entries exist). An auto-settled mention leaves Needs you whether or not it was marked done.
 - **Version (A):** PATCH. Page 11.3 → 11.4, catchup.py (build settles), references/reactions.md.
 - **Tests:** the scratch page test made permanent (switching chats, a stored reaction changing, a column-only redraw); a `test_catchup` case where build settles a mention with your 👍 in `xw` and not one with someone else's. After the release, the owner's page shows one count per chat in the column, the cards and the header (read only).
+
+### B118 · P1 · Scheduled runs can't start: no `out_dir` in a fresh scheduled session (#237)
+- **Seen (Dec 8 to Dec 10, plugin 1.91.1, page 11.5, helper 5.6):** after the refresh moved from a `send_later` chain to a recurring scheduled task that starts a fresh session each run (cron hourly, tied to the computer), every run since about 9 PM Pacific on Dec 8 stopped before step 1 with "this session's db tools have no `out_dir` (cannot save documents to files), which `catchup.py` needs". About 32 hours with no chat refreshed; the page showed an error each hour. The same refresh works in an interactive session, where ArtifactData `get`/`list`/`query` accept `out_dir`.
+- **Expected:** a scheduled fresh-session run can save documents to files (bootstrap, RUN folders, `--runs`), or the skill has a fallback when `out_dir` is missing (for example writing each returned document to the expected path itself); at the least the run flags the problem prominently, not only `refresh/status` set to error.
+- **Triage done; the owner's A/B pick is on the board** (the decision card, not repeated here).
+- **Workaround:** refresh in an interactive session.
+
+### B119 · P2 · Mark read scrolls the reader to the bottom of the page (#233)
+- **What:** on the owner's page (page 11.5), tapping Mark read on a conversation in Summary scrolls the reader to the bottom. Where: `plugin/skills/refresh/assets/page.html`, `setRead` → `placeOf()` / `restorePlace()`.
+- **Cause (from the code, to confirm with a test):** `placeOf()` anchors on the first `article.cv` on screen, usually the card just marked; Mark read moves it into the "Read (N)" group at the bottom and `restorePlace()` keeps the anchor at the same screen position, so the page follows the card down. ✓ Done in Needs you (into "Dismissed (N)") likely has the same problem.
+- **Expected:** the reader stays put; the next card moves up into the marked card's spot.
+- **Note:** a hand fix was applied to the owner's live page from a comment thread on Dec 7, outside the repo process. It must be folded into `page.html` with a `PAGE_VERSION` bump, or the next page release overwrites it.
 
 ## Risks
 
@@ -112,6 +130,25 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 - **Measured (Dec 5, 2026):** scheduled runs never read the page (922 KB) or the helper (180 KB): they publish `page.html` by file path only when the version rises and read data with `out_dir`. A run loads `SKILL.md` (20 KB) plus the references its steps name, roughly 100 to 150 KB (an estimate). Runs last a median of 16.7 minutes (max 25.9) across 46 logged runs, mostly in the Messenger tab and the photo wait; screenshots and polling there are the likely biggest cost.
 - **Proposal (to confirm, not decided):** each run writes its own token total (and, if available, input / cache-read / output) into its `refresh/runs` entry; read a week of runs to see which runs and steps cost. Verified: unproven: test planned. Whether a scheduled run's session can read its own token usage is not established; first step is a probe on one run; if it can't, the fallback is the cloud scheduled-task run history, if that shows usage.
 - **Not in scope:** changing the page's size or architecture (the data above doesn't show it costs tokens).
+
+### F57 · P3 · Photo viewer: swipe between a post's photos (#234)
+- **What:** in the photo viewer (`#lb`), swipe left/right (touch), drag or sideways trackpad scroll goes to the next or previous photo of a message or post; today only the Prev/Next buttons and arrow keys work. A swipe never closes the viewer, tapping the dark backdrop still does, and it needs 2 or more stored photos. Where: `page.html`'s photo viewer.
+- **Note:** a hand version has been on the owner's live page since Dec 7 (from a comment thread, outside the repo process); it is not in `page.html`, so the next page release overwrites it.
+
+### F58 · P3 · Conversations: choose the sort order (#235)
+- **What:** the Conversations list (Summary) is fixed at "Newest activity first". Suggested: a sort control under the filters (Newest first, Oldest first, Most messages, counting only messages since the last catch-up), remembered per viewer. Where: `page.html`, the Conversations section of Summary.
+- **Note:** a hand version has been on the owner's live page since Dec 7, outside the repo process; the next page release overwrites it.
+
+### F59 · P2 · Group post photos are only a count (#236)
+- **What:** a Facebook group post with photos shows only `📷 4 photos` on the Posts tab and in the post opened from Needs you: no thumbnails, no viewer, no link. The group import stores only Facebook photo ids (`KEY_posts/<id>.photos`); no image files are downloaded or stored for group posts. `renderPosts()` and `gThread()` render the ids as a count.
+- **Expected:** group post photos show like Messenger photos: thumbnails on the post card, the photo viewer (with F57's swipe), captions so Ask and Views can find them.
+- **Suggested (to be planned, big path: helper and database layout):** (1) group capture downloads each post's photos into the same store, packing and `photosOwed` backfill as chats; (2) the page renders them with the existing `pics` / `lightbox` code; (3) stopgap: render each id as a link to `https://www.facebook.com/photo/?fbid=<id>`; (4) the same for group comments' photos if the capture sees them.
+
+### F60 · P2 · The `mc` board and triage verbs were report-only (#240)
+- **Tier:** small (skill text, agent text, CLAUDE.md, backlog rows; no page, helper or database-layout change).
+- **What happened (Dec 11):** the owner asked to "check the board"; the `board` verb and the `mc-board` agent were report-only ("You never write anything; the caller applies fixes"), so the check produced findings and a question, not intake, triage and board updates. The `triage` verb stopped at a chat question and nothing said it does its own testing.
+- **Fix:** `board` runs `mc-board`, which applies its own board writes (pinned, read back from `items` and `decisions`), then triages every new or untiered open issue and unanswered note, then reports; `triage` runs the testing, experiments and prototypes itself and ends with each decision as a board card; `mc-board` writes only the board's collections, never the owner's page; CLAUDE.md states both rules.
+- **Left:** that a real "check the board" in the owner's session does all three. Verified: unproven: test planned.
 
 ### F1 · P3 · Several chats
 - **Decided Nov 22 (option A):** one page, Messenger Catch-up, holds several chats; the title is the picker and a fresh load opens on All chats; each chat has a fixed key and a tag the owner can rename; people stay separate per chat; the owner manages chats on the page. The prototype, the decisions and the 130-case test plan were reviewed by the owner before the build.
