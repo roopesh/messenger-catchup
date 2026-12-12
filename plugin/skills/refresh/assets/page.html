@@ -1289,6 +1289,7 @@
     display: grid;
     place-items: center;
     min-height: 0;
+    touch-action: pan-y pinch-zoom; /* F57: sideways swipes are left to the page, which turns them into Prev / Next */
   }
   .lb .stage img {
     max-width: 100%;
@@ -1877,10 +1878,18 @@
     font-weight: 600;
     font-size: 0.92rem;
   }
+  .thr-end {
+    margin-top: 8px;
+    gap: 6px 16px;
+  }
+  .thr-end button.thr-close {
+    margin-top: 0;
+  }
   button.thr-close::before {
     content: "▴ ";
   }
-  .seg.filt {
+  .seg.filt,
+  .seg.sort {
     flex-wrap: wrap;
   }
   .seg.filt button:disabled {
@@ -3696,7 +3705,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "11.5";
+  const PAGE_VERSION = "11.6";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -4563,20 +4572,47 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     /* the message whose reply is being written (or was just queued), else the first row or card on screen */
     const act = document.activeElement;
     let n = act && act.closest ? act.closest("#msgs .msg[id]") : null;
-    if (!n || !seen(n)) {
-      n = null;
-      const sel =
-        v.id === "v-messages"
-          ? "#msgs .msg[id], #msgs details.conv > summary"
-          : "#v-summary article.cv, #v-summary .sec-head";
-      for (const x of v.querySelectorAll(sel)) {
-        if (seen(x) && placeKey(x)) {
-          n = x;
-          break;
-        }
+    if (!n || !seen(n)) n = null;
+    /* B119: the anchor plus the next few rows or cards after it. A redraw can move the anchor itself (Mark read sends a
+       conversation to "Read (N)" at the bottom, Done sends an item to "Dismissed (N)"); following it there jumped the
+       reader to the bottom of the page. The first one that stayed where it was is followed instead. */
+    const cands = [];
+    const per = new Map(); /* at most two from one conversation, so a long one that moves can't fill the list */
+    const add = x => {
+      const k = placeKey(x);
+      if (!k || cands.some(c => c.key === k)) return;
+      const cv = x.closest("[data-conv]");
+      const id = cv ? cv.dataset.conv : null;
+      if (id != null) {
+        if ((per.get(id) || 0) >= 2) return;
+        per.set(id, (per.get(id) || 0) + 1);
       }
+      cands.push({ key: k, top: x.getBoundingClientRect().top, grp: foldGrp(x) });
+    };
+    if (n) add(n);
+    const sel =
+      v.id === "v-messages"
+        ? "#msgs .msg[id], #msgs details.conv > summary"
+        : "#v-summary article.cv, #v-summary .sec-head";
+    let on = false;
+    for (const x of v.querySelectorAll(sel)) {
+      if (cands.length >= 8) break;
+      if (!on && seen(x) && placeKey(x)) on = true;
+      if (on) add(x);
     }
-    return { key: n && placeKey(n), top: n ? n.getBoundingClientRect().top : 0, inner };
+    return {
+      key: cands.length ? cands[0].key : null,
+      top: cands.length ? cands[0].top : 0,
+      inner,
+      cands,
+      navTop: top,
+      y: scrollY,
+    };
+  }
+  /* the fold group a row or card sits in ("Read (N)", "Dismissed (N)"), or null */
+  function foldGrp(x) {
+    const g = x.closest("details.readgrp, details.ndgrp");
+    return g ? (g.dataset.read ? "read:" + g.dataset.read : "nd:" + (g.className || "")) : null;
   }
   function restorePlace(a) {
     if (!a) return;
@@ -4584,10 +4620,23 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const x = document.querySelector('article.cv[data-conv="' + CSS.escape(id) + '"] details.thr > .msgs');
       if (x) x.scrollTop = st;
     });
-    const n = a.key && document.querySelector(a.key);
-    if (!n) return;
-    const r = n.getBoundingClientRect();
-    if (r.height) scrollTo(0, scrollY + r.top - a.top);
+    const cs = a.cands || (a.key ? [{ key: a.key, top: a.top, grp: undefined }] : []);
+    for (let k = 0; k < cs.length; k++) {
+      const c = cs[k];
+      /* a.key cleared by the caller: that anchor is the one that moved */
+      if (k === 0 && a.cands && !a.key) continue;
+      const n = document.querySelector(c.key);
+      if (!n) continue;
+      if (c.grp !== undefined && foldGrp(n) !== c.grp) continue; /* it moved into (or out of) a fold group */
+      const r = n.getBoundingClientRect();
+      if (!r.height) continue;
+      /* the first one kept stays put; one after a moved anchor takes the moved one's spot */
+      const want = k === 0 ? c.top : Math.max(cs[0].top, a.navTop || 0);
+      scrollTo(0, scrollY + r.top - want);
+      return;
+    }
+    /* none stayed: keep the scroll where it was (the redraw empties the view first, which can pull it elsewhere) */
+    if (a.cands && cs.length) scrollTo(0, a.y);
   }
   function keepPlace(fn) {
     const a = placeOf();
@@ -4776,7 +4825,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const cs = gCmts(p);
       const byId = new Map(cs.map(c => [c.rid || c.cid, c]));
       cs.forEach(c => {
-        if (c.byYou || !after(c.firstSeen)) return;
+        if (c.byYou || !after(c.firstSeen) || gAnswered(S.gcmts, p.pid, c.rid || c.cid)) return;
         const t = String(c.text || "").toLowerCase();
         const named = me.some(
           n => n && new RegExp("(^|\\W)" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(\\W|$)").test(t),
@@ -4792,6 +4841,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       .forEach(x => {
         const p = posts.find(y => y.pid === x.post);
         const c = p && gCmts(p).find(y => (x.reply ? y.rid === x.reply : y.cid === x.comment && !y.rid));
+        /* F54: a comment you answered later in its thread isn't Needs you, nor is its notification */
+        if (c && gAnswered(S.gcmts, p.pid, c.rid || c.cid)) return;
         /* F53: a notification of an item already listed is matched to it (ns), so its Done covers both */
         const y = c && out.find(o => o.c === c);
         if (y) return (y.ns = (y.ns || []).concat(x));
@@ -5840,6 +5891,21 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     } catch (e) {}
     renderSummary();
   }
+  /* F58: the order of the Conversations cards, per viewer like the filter */
+  const SUMSORT = { new: "Newest first", old: "Oldest first", most: "Most messages" };
+  function sumSort() {
+    try {
+      return localStorage.getItem("mcSumSort") || "new";
+    } catch (e) {
+      return "new";
+    }
+  }
+  function setSumSort(s) {
+    try {
+      localStorage.setItem("mcSumSort", s);
+    } catch (e) {}
+    renderSummary();
+  }
   if (!S.openThr) S.openThr = new Set();
   /* One tree for both views. Replies (r/rq/rg) and "answers" (i) nest under the message they answer; "continues" (c) sits
    right after the same person's previous message at the same level, so a run of messages doesn't staircase. No depth
@@ -6421,7 +6487,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         const close = el("button", "thr-close", "Close the thread");
         close.type = "button";
         close.addEventListener("click", () => (thr.open = false));
-        thr.append(built, close);
+        /* B123: Mark read at the thread's end too, the same as the one on the conversation's card */
+        const end = el("div", "rd-row thr-end");
+        end.append(close);
+        if (canRead(conv) || isRead(conv)) end.append(readBtn(conv, convTitle(conv)));
+        thr.append(built, end);
       }
     };
     thrHost(conv, thr);
@@ -6514,7 +6584,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           closing = true;
           thr.open = false;
         });
-        thr.append(built, close);
+        /* B123: Mark read again at the thread's end, the same as the one under the title */
+        const end = el("div", "rd-row thr-end");
+        end.append(close);
+        if (canRead(c.id) || isRead(c.id)) end.append(readBtn(c.id, convTitle(c.id)));
+        thr.append(built, end);
       }
       return built;
     };
@@ -6637,13 +6711,14 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   /* Needs you: the mentions (your name, or a reply to you) with a message in the window. One rule for a chat's Summary,
      its counter strip, its All chats card and the picker (B56: All chats read only summary/current, not the older
-     blocks, and counted fewer than the chats showed) */
+     blocks, and counted fewer than the chats showed). B107: the counts read only the summary's `answered` (the build
+     writes it for a reaction, a reply or a later message of yours), the outbox and meta/needs, never the loaded
+     messages, so a chat counts the same whichever chat is open. */
   function needsAll(sm, inW, ctx) {
-    const by = ctx ? ctx.byI : S.byI;
     const ob = ctx ? ctx.outbox : S.outbox;
     const ids = x => (x.refs || []).map(r => r[0] ?? r);
     return ((sm || {}).mentions || []).filter(
-      x => ids(x).some(inW) && !x.answered && !ids(x).some(i => ownAnswered(i, by, ob)),
+      x => ids(x).some(inW) && !x.answered && !ids(x).some(i => ownReacted(i, ob)),
     );
   }
   /* F53: the items still open, less those marked done (ctx.c: the chat, else the one on screen) */
@@ -6675,6 +6750,17 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       .sort((a, b) => (a.queuedAt || "").localeCompare(b.queuedAt || ""))
       .forEach(o => (cur = o.remove ? null : o.emoji));
     return !!cur && !!rxAnswer(cur, fx);
+  }
+  /* B107: a reaction of yours (any emoji) sent from this page on message i: the newest `react` row in the outbox with
+     state "sent" (by queuedAt), a `remove` row clearing it. It settles a Needs you item at once; the next build writes
+     it as `answered` (from xw). ob: the chat's outbox rows. */
+  function ownReacted(i, ob) {
+    let cur = null;
+    (ob || [])
+      .filter(o => o.kind === "react" && o.i === i && o.state === "sent")
+      .sort((a, b) => (a.queuedAt || "").localeCompare(b.queuedAt || ""))
+      .forEach(o => (cur = o.remove ? null : o.emoji));
+    return !!cur;
   }
   /* open questions in the window, less one to you that you answered with your own yes or no reaction (B69) */
   function openIn(sm, inW) {
@@ -6808,13 +6894,40 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       b.onclick = () => setSumFilter(k);
       fl.append(b);
     });
+    let so = sumSort();
+    if (!SUMSORT[so]) so = "new";
+    const sl = el("div", "seg sort");
+    sl.setAttribute("role", "group");
+    sl.setAttribute("aria-label", "Sort");
+    Object.keys(SUMSORT).forEach(k => {
+      const b = el("button", null, SUMSORT[k]);
+      b.setAttribute("aria-pressed", String(k === so));
+      b.onclick = () => setSumSort(k);
+      sl.append(b);
+    });
     bc.append(
       fl,
+      sl,
       el(
         "p",
         "note",
-        "Newest activity first. Tap a bullet to see those messages in the thread, or open the whole thread right in the card.",
+        {
+          new: "Newest activity first.",
+          old: "Oldest activity first.",
+          most: "Most messages since you caught up first.",
+        }[so] + " Tap a bullet to see those messages in the thread, or open the whole thread right in the card.",
       ),
+    );
+    /* sorted once, before the Read (N) split, so Read (N) keeps the order: the newest message of the conversation, or
+       the messages in the window (since the catch-up), ties newest first */
+    const newest = new Map(convs.map(c => [c.id, Math.max(-1, ...convMembers(c.id))]));
+    const nInWin = new Map(convs.map(c => [c.id, convMembers(c.id).filter(after).length]));
+    convs.sort(
+      {
+        new: (a, b) => newest.get(b.id) - newest.get(a.id),
+        old: (a, b) => newest.get(a.id) - newest.get(b.id),
+        most: (a, b) => nInWin.get(b.id) - nInWin.get(a.id) || newest.get(b.id) - newest.get(a.id),
+      }[so],
     );
     const lc = el("div", "list");
     const shown = convs.filter(has[f]);
@@ -7909,15 +8022,27 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const cs = id && cm && cm["p" + pid] && cm["p" + pid].comments;
     if (!Array.isArray(cs)) return false;
     const by = new Map(cs.map(c => [c.rid || c.cid, c]));
-    const root = c => {
-      for (let k = 0; c && c.parent && by.has(c.parent) && k < 50; k++) c = by.get(c.parent);
-      return c;
-    };
     const me = by.get(id);
     if (!me) return false;
-    const r = root(me),
+    const r = gRoot(by, me),
       t = isoMs(at);
-    return cs.some(c => c !== me && !c.byYou && isoMs(c.firstSeen) > t && root(c) === r);
+    return cs.some(c => c !== me && !c.byYou && isoMs(c.firstSeen) > t && gRoot(by, c) === r);
+  }
+  /* the top comment of c's thread (by: a post's comments by their id, rid || cid) */
+  function gRoot(by, c) {
+    for (let k = 0; c && c.parent && by.has(c.parent) && k < 50; k++) c = by.get(c.parent);
+    return c;
+  }
+  /* F54: you wrote a later comment (a higher number within the post, byYou) in the thread of comment id of post pid, so
+     that comment is answered. False when the comment isn't stored. cm: a group's comments ({"p<pid>": {comments}}). */
+  function gAnswered(cm, pid, id) {
+    const cs = id && cm && cm["p" + pid] && cm["p" + pid].comments;
+    if (!Array.isArray(cs)) return false;
+    const by = new Map(cs.map(c => [c.rid || c.cid, c]));
+    const me = by.get(id);
+    if (!me) return false;
+    const r = gRoot(by, me);
+    return cs.some(c => c.byYou && c.c > me.c && gRoot(by, c) === r);
   }
   /* a group's item x ({p, c} a comment, {n} a notification; ns: other notifications matched to it) */
   function gDone(c, x) {
@@ -8223,6 +8348,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const show = () => {
       /* a new img for each photo, so a pack that answers late never lands on the next one */
       const im = el("img");
+      im.draggable = false;
       im.alt = caps[k] || "Photo " + (k + 1) + " of " + urls.length;
       st.textContent = "";
       st.append(im);
@@ -8252,7 +8378,59 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     x.onclick = close;
     prev.onclick = () => go(-1);
     next.onclick = () => go(1);
+    /* F57: with two or more photos, a swipe (touch, pen or a mouse drag) or a sideways scroll (trackpad, shift + wheel)
+       on the photo goes to the next or previous one. A swipe isn't a tap: the click it ends with never closes the viewer.
+       No timers: the wheel gesture ends by the events' own times. */
+    let swipe = null,
+      swiped = false,
+      acc = 0,
+      locked = false,
+      lastWheel = null;
+    if (urls.length > 1) {
+      st.addEventListener("pointerdown", e => {
+        swiped = false;
+        swipe = { x: e.clientX, y: e.clientY };
+      });
+      st.addEventListener("pointerup", e => {
+        if (!swipe) return;
+        const dx = e.clientX - swipe.x,
+          dy = e.clientY - swipe.y;
+        swipe = null;
+        if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy)) {
+          swiped = true;
+          go(dx < 0 ? 1 : -1);
+        }
+      });
+      st.addEventListener("pointercancel", () => (swipe = null));
+      st.addEventListener(
+        "wheel",
+        e => {
+          /* a gesture ends at a pause (300 ms since the last wheel event) or a near-still event; the next starts anew */
+          if (lastWheel !== null && e.timeStamp - lastWheel >= 300) locked = false;
+          lastWheel = e.timeStamp;
+          if (Math.abs(e.deltaX) < 4) {
+            locked = false;
+            acc = 0;
+            return;
+          }
+          if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+          e.preventDefault();
+          if (locked) return;
+          acc += e.deltaX;
+          if (Math.abs(acc) >= 60) {
+            go(acc > 0 ? 1 : -1);
+            locked = true;
+            acc = 0;
+          }
+        },
+        { passive: false },
+      );
+    }
     o.onclick = e => {
+      if (swiped) {
+        swiped = false;
+        return;
+      }
       if (e.target === o || e.target === st) close();
     };
     addEventListener("keydown", key);
@@ -10272,24 +10450,41 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   const xChats = () => S.chats.filter(c => isLive(c) && !isGroup(c) && inAllSummary(c));
   let xturns = [];
   const X_WAIT = 20000; /* a chat whose data doesn't come within this is left out of the question */
-  /* the first snapshot of a listener, then it stops: what the page's own listeners would read */
+  /* the first snapshot of a listener, then it stops: what the page's own listeners would read. claude.ai allows 64 live
+     listeners per view and answers the 65th with resource_exhausted, which the page's own listeners swallow: reading
+     every chat at once (5 chats at about 8 each, on top of the 40 or so held) used to push a late one over (B107:
+     All chats never loaded a group's comments). So at most SNAP_MAX of these run at once, the rest wait their turn. */
+  const SNAP_MAX = 4;
+  let snapLive = 0;
+  const snapQ = [];
   function snapOnce(ref) {
     return new Promise((res, rej) => {
-      let done = false,
-        un = null;
-      const end = (s, e) => {
-        if (done) return;
-        done = true;
-        clearTimeout(t);
-        setTimeout(() => typeof un === "function" && un(), 0);
-        if (e) rej(e);
-        else res(s);
+      const run = () => {
+        snapLive++;
+        let done = false,
+          un = null;
+        const end = (s, e) => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          setTimeout(() => typeof un === "function" && un(), 0);
+          snapLive--;
+          if (snapQ.length) snapQ.shift()();
+          if (e) rej(e);
+          else res(s);
+        };
+        const t = setTimeout(() => end(null, new Error("timed out")), X_WAIT);
+        try {
+          un = ref.onSnapshot(
+            s => end(s),
+            e => end(null, e || new Error("read failed")),
+          );
+        } catch (e) {
+          end(null, e);
+        }
       };
-      const t = setTimeout(() => end(null, new Error("timed out")), X_WAIT);
-      un = ref.onSnapshot(
-        s => end(s),
-        e => end(null, e || new Error("read failed")),
-      );
+      if (snapLive < SNAP_MAX) run();
+      else snapQ.push(run);
     });
   }
   /* what one chat gives a question across chats: {c, key, msgs, byI, caps, P, daySums, digests, threading, err?} */
@@ -20832,10 +21027,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function needsSplitOf(c) {
     /* F25: a group's are its unread mentions and replies from notifications (meta/chat-KEY.notifs) */
     if (isGroup(c)) {
-      const after = gSince(metaOf(c));
       const out = { open: [], done: [] };
-      ((metaOf(c) || {}).notifs || [])
-        .filter(x => x.unread && /mention|reply/.test(String(x.kind || "")) && after(x.at))
+      const cm = gCmOf(c);
+      /* F54: less one whose comment you answered later in its thread (needs the group's comments: lightExtra) */
+      gNotifNeeds(c)
+        .filter(n => !gAnswered(cm, n.post, n.reply || n.comment))
         .forEach(n => {
           const x = { note: n.text, refs: [], n };
           const d = gDone(c, x);
@@ -20848,8 +21044,15 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       m = metaOf(c);
     if (!v || !v.sum || !m) return { open: [], done: [] };
     const lo = chatLo(m);
-    /* the chat on screen has its messages loaded (who reacted); another, only its outbox */
-    return needsSplit(v.sum, i => i > lo, c.key === CUR.key ? null : { c, byI: null, outbox: v.outbox });
+    /* B107: every chat the same way, from what All chats holds of it, whichever chat is on screen */
+    return needsSplit(v.sum, i => i > lo, { c, outbox: v.outbox });
+  }
+  /* a group's unread mention and reply notifications since its catch-up marker */
+  function gNotifNeeds(c) {
+    const after = gSince(metaOf(c));
+    return ((metaOf(c) || {}).notifs || []).filter(
+      x => x.unread && /mention|reply/.test(String(x.kind || "")) && after(x.at),
+    );
   }
   /* B99 (C): a group's last import counts as new until the group is marked caught up after it */
   const gNew = c => (m => (m && gSince(m)(m.lastImport) ? m.lastNew || {} : {}))(metaOf(c));
@@ -21130,8 +21333,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         q.docs.forEach(d => (S.gcmts[d.id] = d.data()));
         S.gLoaded |= 2;
         redraw();
-        /* F53 (B): a newer comment in a done item's thread brings it back in All chats' counts too */
-        if (Object.keys(needsDoc(CUR)).length) renderChats();
+        /* F53 (B), F54, B107: a newer comment in a done item's thread, or a later comment of yours in a thread, changes
+           the counts; the column and the cards are redrawn together, always */
+        renderChats();
       });
     }
     if (CUR.home) {
@@ -21187,9 +21391,20 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       },
       chunksIn,
     );
+    /* B107: the outbox decides whether a mention still needs you (ownReacted), so the strip, the Summary and the column
+       redraw when the set of messages you reacted to changes (the first snapshot counts), not for every queued reply */
+    let settledSig = null;
     on(db.collection("outbox"), q => {
       S.outbox = q.docs.map(d => Object.assign({ id: d.id }, d.data()));
       outboxChanged();
+      const sig = [...new Set(S.outbox.filter(o => o.kind === "react").map(o => o.i))]
+        .filter(i => ownReacted(i, S.outbox))
+        .sort((a, b) => a - b)
+        .join(",");
+      if (sig !== settledSig) {
+        settledSig = sig;
+        needsRedraw();
+      }
     });
     on(db.collection("rangeSummaries"), q => {
       S.rangeSums = {};
@@ -21304,6 +21519,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       if (!c.home)
         sub(db.doc("meta/chat"), s => {
           v.meta = s.exists ? s.data() : null;
+          lightExtra(c, v);
           renderChats();
         });
       /* the whole collection: a mention older than summary/current's activeFrom sits in a block (B56) */
@@ -21324,9 +21540,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     });
   }
   /* F53 (B): a chat other than the one on screen with items marked done gets one more listener while it has any: its
-     threading (a group's comments), to see a newer message join a done item's conversation. None without entries. */
+     threading (a group's comments), to see a newer message join a done item's conversation. None without entries.
+     F54: a group not on screen also loads its comments while it has an unread mention or reply since its marker, to
+     leave out one you answered later in its thread. */
   function lightExtra(c, v) {
-    const want = !isCur(c) && Object.keys(NEEDS.get(nId(c)) || {}).length > 0;
+    const want =
+      !isCur(c) && (Object.keys(NEEDS.get(nId(c)) || {}).length > 0 || (isGroup(c) && gNotifNeeds(c).length > 0));
     if (want && !v.xu) {
       const db = chatDb(S.rawDb, c);
       const u = isGroup(c)

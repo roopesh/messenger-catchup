@@ -139,8 +139,14 @@ def chat(n, seed=1, heavy=False, per_build=20):
             )
         others = [i for i in ids if msgs[i]["f"] != "You"]
         if others and rnd.random() < 0.5:
+            # answered already: a build now settles every open mention the user reacted to, replied to or wrote after in
+            # its conversation (B107), and these chats are full of such messages, which would rewrite old blocks
             mentions = [
-                {"note": _words(rnd, 3, 8), "refs": [[i] for i in rnd.sample(others, min(2, len(others)))]}
+                {
+                    "note": _words(rnd, 3, 8),
+                    "refs": [[i] for i in rnd.sample(others, min(2, len(others)))],
+                    "answered": "You: 👍 (reaction)",
+                }
             ] + mentions
     last = {c["id"]: max(c["members"]) for c in convs}
     sm = {

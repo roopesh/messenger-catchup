@@ -111,6 +111,7 @@ function runtime(seed) {
   const sub = (k, cb) => {
     if (!subs.has(k)) subs.set(k, []);
     subs.get(k).push(cb);
+    peakSubs = Math.max(peakSubs, liveSubs());
     return () => {
       const l = subs.get(k) || [];
       if (l.indexOf(cb) >= 0) l.splice(l.indexOf(cb), 1);
@@ -151,6 +152,19 @@ function runtime(seed) {
   const snapFail = (k, err) => {
     if (!(opts.snapFail || []).includes(k)) return false;
     setTimeout(() => err && err(Object.assign(new Error('injected listener failure'), { code: 'unavailable' })), 0);
+    return true;
+  };
+  /* The real runtime allows 64 live listeners per view (db.d.ts: the 65th calls its error callback with
+     resource_exhausted, and the page was never told otherwise); opts.subCap changes it. A page that holds more than
+     that loses the late ones silently (B107: All chats never loaded a group's comments on a page with five chats). */
+  const liveSubs = () => [...subs.values()].reduce((n, l) => n + l.length, 0);
+  let peakSubs = 0;
+  /* opts.snapLag ms: a listener's first snapshot takes that long, as a round trip to claude.ai does (0: the next tick) */
+  const refusedSubs = [];
+  const subFull = err => {
+    if (liveSubs() < (opts.subCap ?? 64)) return false;
+    refusedSubs.push(liveSubs());
+    setTimeout(() => err && err(Object.assign(new Error('subscription cap'), { code: 'resource_exhausted' })), 0);
     return true;
   };
   /* opts.snapHold: ['c:<collection>']: a new listener's first snapshot waits until __rt.releaseSnap(key) (a slow load,
@@ -225,9 +239,9 @@ function runtime(seed) {
         return { acquired: true, version: 1, expiresAt: new Date(exp).toISOString(), holder: o.holder };
       },
       onSnapshot: (cb, err) => {
-        if (snapFail('d:' + p, err)) return () => {};
+        if (snapFail('d:' + p, err) || subFull(err)) return () => {};
         const un = sub('d:' + p, cb);
-        setTimeout(() => cb(docSnap(p)), 0);
+        setTimeout(() => cb(docSnap(p)), opts.snapLag || 0);
         return un;
       },
     };
@@ -251,10 +265,10 @@ function runtime(seed) {
       return { docs, size: docs.length, empty: !docs.length };
     },
     onSnapshot: (cb, err) => {
-      if (snapFail('c:' + c, err)) return () => {};
+      if (snapFail('c:' + c, err) || subFull(err)) return () => {};
       const un = sub('c:' + c, cb);
       if (snapHeld('c:' + c, cb)) return un;
-      setTimeout(() => cb(collSnap(c, opts.snapPage)), 0);
+      setTimeout(() => cb(collSnap(c, opts.snapPage)), opts.snapLag || 0);
       return un;
     },
   });
@@ -553,6 +567,9 @@ function runtime(seed) {
     },
     blobText: async id => (blobs.has(id) ? blobs.get(id).text() : null),
     /* the live listeners, by 'c:<collection>' or 'd:<path>' (F1) */
+    liveListeners: liveSubs,
+    peakListeners: () => peakSubs,
+    refusedListeners: () => refusedSubs.slice(),
     listeners: () => Object.fromEntries([...subs].filter(([, l]) => l.length).map(([k, l]) => [k, l.length])),
     /* opts.snapHold: lets that listener's first snapshot through (B94) */
     releaseSnap,
@@ -1340,8 +1357,17 @@ function specFor(n, msgs, convOf) {
     s.answered = [{ conv: 'packs1', ask: o, answer: 'Answered later', refs: [] }];
     delete s._closed;
   }
-  const you = msgs.filter(m => /^you$/i.test(m.r || ''));
-  if (you.length) s.mentions = [{ note: 'Replied to you', refs: you.map(m => [m.i]) }];
+  /* B107: the build settles a mention you reacted to or wrote after in its conversation (or replied to), so the mention
+     here is on the newest message of other people that is none of those (this capture's replies to you all are) */
+  const you = msgs
+    .filter(
+      m =>
+        m.f !== 'You' &&
+        !(m.xw || []).some(w => w[0] === 'You') &&
+        !msgs.some(o => o.f === 'You' && o.i > m.i && convOf[o.i] === convOf[m.i]),
+    )
+    .slice(-2);
+  if (n === 1 && you.length) s.mentions = [{ note: 'Replied to you', refs: you.map(m => [m.i]) }];
   return s;
 }
 async function pipeline() {
@@ -2250,10 +2276,10 @@ async function texts(p) {
   t.summary = await p.$eval('#v-summary', e => e.innerText);
   sig.summaryCards = await p.$eval('#v-summary', e => {
     /* .thr-close: new in v1.27.0; Needs you threads new and the card heads' reply row gone in v1.51.0 (B62); Mark read
-       under each card's title and Mark caught up at the bottom new in v1.82.0 (F50) */
+       under each card's title and Mark caught up at the bottom new in v1.82.0 (F50); the Sort row new in v1.92.0 (F58) */
     const hid = [
       ...e.querySelectorAll(
-        '.msgs, .ctx, .thr-close, .item.mention details.thr, .cv-head .cv-act, .rd-row, .caught-bot',
+        '.msgs, .ctx, .thr-close, .item.mention details.thr, .cv-head .cv-act, .rd-row, .caught-bot, .seg.sort',
       ),
     ];
     hid.forEach(x => (x.style.display = 'none'));
@@ -3209,10 +3235,10 @@ async function messagesView() {
   const thrBox = await p.evaluate(() => {
     const t = document.querySelector('#v-summary article.cv[data-conv="packs"] details.thr');
     const m = t.querySelector('.msgs');
-    const c = t.lastElementChild;
+    const c = t.querySelector(':scope > .thr-end > button.thr-close');
     return {
       full: m.scrollHeight <= m.clientHeight + 1 && getComputedStyle(m).overflowY === 'visible',
-      close: c.matches('button.thr-close') && c.textContent === 'Close the thread',
+      close: !!c && t.lastElementChild === c.parentElement && c.textContent === 'Close the thread',
     };
   });
   ok(
@@ -17579,13 +17605,14 @@ const msgsText = p =>
     x.querySelectorAll('.rd-row').forEach(b => b.remove());
     return x.textContent;
   });
-/* Summary's text without what F50 added (Mark read under each card's title, Mark caught up at the bottom) */
+/* Summary's text without what F50 added (Mark read under each card's title, Mark caught up at the bottom) and F58 (the
+   Sort row) */
 const sumText = p =>
   p.evaluate(() => {
     const c = document.querySelector('#v-summary');
     if (!c) return '';
     const x = c.cloneNode(true);
-    x.querySelectorAll('.rd-row, .caught-bot').forEach(b => b.remove());
+    x.querySelectorAll('.rd-row, .caught-bot, .seg.sort').forEach(b => b.remove());
     return x.textContent;
   });
 /* F51: picks a chat in Chats: the column on the left from 960 px, the folded "Chats (N)" list under it (opened first) */
@@ -21152,27 +21179,28 @@ async function settledMentions() {
     strip: $('#strip').textContent,
   }));
   ok(
-    JSON.stringify(st.needs) === JSON.stringify(['late', 'friday', 'selling']),
-    'B69: Needs you leaves out a mention you answered with your 👍 (xw), one with your 👍 sent from the page, and one the build marked answered; a laugh, someone else’s 👍 and a count alone stay (' +
+    JSON.stringify(st.needs) === JSON.stringify(['stove', 'late', 'friday', 'selling']),
+    'B107 (was B69): Needs you leaves out a mention the build marked answered and one with a reaction of yours sent from the page; the page no longer reads who reacted (xw), so your 👍 on a message the build has not settled yet, a laugh, someone else’s 👍 and a count alone stay (' +
       JSON.stringify(st.needs) +
       ')',
   );
   ok(
-    st.cards === 3 && /3mentions of you/.test(st.strip) && /1open questions/.test(st.strip),
-    'B69: the Needs you cards and the strip agree (3 mentions; 1 open question: the one to you answered by your 👍 leaves it) (' +
+    st.cards === 4 && /4mentions of you/.test(st.strip) && /1open questions/.test(st.strip),
+    'B107 (was B69): the Needs you cards and the strip agree (4 mentions); open questions keep B69’s rule from the loaded messages (1: the one to you answered by your 👍 leaves it) (' +
       JSON.stringify(st) +
       ')',
   );
   ok(
     JSON.stringify(st.other) === JSON.stringify(['stove', 'late', 'friday', 'selling']),
-    'B69: for a chat whose messages aren’t loaded, the page’s own sent reaction and the build’s mark still count (' +
+    'B107: for a chat whose messages aren’t loaded the count is the same: the page’s own sent reaction and the build’s mark (' +
       JSON.stringify(st.other) +
       ')',
   );
   ok(p.errors.length === 0, 'B69 settled mentions: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
-  // several chats: the picker's and All chats' "need you" counts (needsOf) follow the same rule. Trail (on screen):
-  // your 👍 on #8 (xw); Camera Club: a 👍 sent from the page on #6; Book Club: your laugh on #3 (still needs you)
+  // several chats: the picker's and All chats' "need you" counts (needsOf) follow the same rule, from the summary's
+  // `answered`, the outbox and meta/needs only (B107). Trail (on screen): your 👍 on #8 (xw), not built yet, so it
+  // still needs you; Camera Club: a 👍 sent from the page on #6; Book Club: your laugh on #3 (xw, not built: still)
   const seed = mcSeed();
   seed['chunks/c0000'].msgs[8] = Object.assign({}, seed['chunks/c0000'].msgs[8], { x: '1 👍', xw: [['You', '👍']] });
   seed['book_chunks/c0000'].msgs[3] = Object.assign({}, seed['book_chunks/c0000'].msgs[3], {
@@ -21198,8 +21226,8 @@ async function settledMentions() {
     8000,
   );
   ok(
-    counts && counts.trail === 0 && counts.cam === 0 && counts.book === 1,
-    'B69: the picker’s and All chats’ counts: 0 for Trail (your 👍), 0 for Camera Club (your 👍 sent from the page), 1 for Book Club (a laugh) (' +
+    counts && counts.trail === 1 && counts.cam === 0 && counts.book === 1,
+    'B107 (was B69): the picker’s and All chats’ counts: 1 for Trail (your 👍 in xw, not built), 0 for Camera Club (your 👍 sent from the page), 1 for Book Club (xw laugh, not built) (' +
       JSON.stringify(counts) +
       ')',
   );
@@ -23223,6 +23251,23 @@ async function caughtUp() {
     },
     extra: {
       'allchats/summary': sumDoc(ago(60)),
+      ...Object.fromEntries(
+        ['chess', 'club'].map(k => [
+          'meta/chat-' + k,
+          {
+            key: k,
+            lastI: 3,
+            caughtUpI: 1,
+            markerMode: 'caught',
+            lastRefresh: 'Fri 9:10 AM',
+            thread: k === 'chess' ? '7171' : '8181',
+            chatUrl: 'https://www.facebook.com/messages/t/' + (k === 'chess' ? '7171' : '8181') + '/',
+            threadName: k === 'chess' ? 'Chess Club' : 'Film Club',
+            shortName: k === 'chess' ? 'Chess' : 'Film',
+            chunkSize: 82,
+          },
+        ]),
+      ),
       'meta/chat-gear': {
         kind: 'group',
         key: 'gear',
@@ -23915,8 +23960,8 @@ async function needsDone() {
     "F53: every item on All chats' cards has a ✓ Done",
   );
   ok(
-    await p.evaluate(() => [...LIGHT.values()].every(v => !v.xu)),
-    'F53: with nothing marked done, All chats adds no listener (no threading or comments read)',
+    await p.evaluate(() => [...LIGHT].every(([k, v]) => (k === 'gear' ? !!v.xu : !v.xu))),
+    'F53: with nothing marked done, All chats adds no listener (no threading read), but for a group with an unread mention or reply since its marker, whose comments it reads (F54)',
   );
 
   // All chats: Done on Camera Club's item writes meta/needs-cam and drops it from the card, the column and All
@@ -23946,8 +23991,8 @@ async function needsDone() {
       JSON.stringify([await card('cam'), n1]),
   );
   ok(
-    await until(p, () => !!LIGHT.get('cam').xu && !LIGHT.get('book').xu && !LIGHT.get('gear').xu),
-    'F53 (B): only the chat with an item done gets the one more listener (its threading) ' +
+    await until(p, () => !!LIGHT.get('cam').xu && !LIGHT.get('book').xu && !!LIGHT.get('gear').xu),
+    'F53 (B): only the chat with an item done gets the one more listener (its threading), and the group its comments (F54) ' +
       JSON.stringify(
         await p.evaluate(() =>
           [...LIGHT].map(([k, v]) => [k, !!v.xu, Object.keys(NEEDS.get(k === 'trail' ? '' : k) || {})]),
@@ -24655,10 +24700,971 @@ async function owedRecheck() {
   );
   await p.close();
 }
+/* B119 (#233): Mark read keeps the reader in place. A redraw anchored on the first card on screen, which was the card
+   just marked, so it moved into "Read (N)" at the bottom and the page scrolled after it. B123 (#246): an opened thread
+   ends with its own Mark read beside "Close the thread". The same for ✓ Done in Needs you. No timers: a macrotask
+   barrier (the stand-in's snapshot is a setTimeout 0 queued by the write) says the other device's listener has run. */
+async function markReadKeep() {
+  const ids = 'abcdefg'.split('');
+  const mem = Object.fromEntries(ids.map((id, k) => [id, range(k * 5, k * 5 + 4, i => i)]));
+  const seedPage = async () => {
+    const p = await open(SEED());
+    await paste(p, JSON.stringify(cap(range(0, 34))));
+    await p.evaluate(
+      ([ids, mem]) => {
+        __rt.write('threading/current', {
+          convs: ids.map(id => ({ id, title: 'Topic ' + id, members: mem[id] })),
+          links: {},
+          to: 34,
+          note: '',
+        });
+        __rt.write('summary/current', {
+          version: 2,
+          /* newest first, as a build writes them */
+          convs: ids
+            .slice()
+            .reverse()
+            .map(id => ({
+              id,
+              tag: '',
+              synopsis: mem[id].map(i => ['Point about message ' + i + ' in topic ' + id, [i]]),
+              outcome: '',
+              key: [],
+            })),
+          open: [],
+          answered: [],
+          deals: [],
+          mentions: [],
+          toI: 34,
+          generatedAt: 'now',
+        });
+      },
+      [ids, mem],
+    );
+    await p.click('nav a[data-tab="summary"]');
+    await until(
+      p,
+      () => !document.getElementById('v-summary').hidden && document.querySelector('#v-summary article.cv'),
+    );
+    return p;
+  };
+  /* a macrotask later than every timeout 0 queued before it: the snapshots of the writes so far have been delivered */
+  const settle = p => p.evaluate(() => new Promise(r => setTimeout(() => setTimeout(r, 0), 0)));
+  const geo = (p, id) =>
+    p.evaluate(id => {
+      const c = document.querySelector('#v-summary article.cv[data-conv="' + id + '"]');
+      return {
+        y: scrollY,
+        top: c ? Math.round(c.getBoundingClientRect().top) : null,
+        read: !!(c && c.closest('details.readgrp')),
+      };
+    }, id);
+  /* scrolls so card id is the first card on screen, just under the tabs */
+  const scrollTo2 = (p, id) =>
+    p.evaluate(id => {
+      const c = document.querySelector('#v-summary article.cv[data-conv="' + id + '"]');
+      /* twice: the tabs stick once the page has scrolled, so the first pass lands a little off */
+      for (let k = 0; k < 2; k++)
+        scrollTo(
+          0,
+          scrollY +
+            c.getBoundingClientRect().top -
+            document.querySelector('nav.tabs').getBoundingClientRect().bottom -
+            4,
+        );
+    }, id);
+  let p = await seedPage();
+  ok(
+    (await p.evaluate(() => document.documentElement.scrollHeight - innerHeight)) > 800,
+    'B119: the Summary is tall enough to scroll',
+  );
+  /* the host delivers a write's snapshot before the write's own promise settles (the stand-in settles it at once, so
+     the page's own redraw would come first): the order in which the listener's redraw anchors on the marked card */
+  await p.evaluate(() => {
+    const db = S.db,
+      doc = db.doc.bind(db);
+    db.doc = path => {
+      const r = doc(path);
+      if (path === 'meta/read')
+        ['set', 'update'].forEach(k => {
+          const f = r[k];
+          r[k] = async v => {
+            await f(v);
+            await new Promise(res => setTimeout(res, 0));
+          };
+        });
+      return r;
+    };
+  });
+  await scrollTo2(p, 'f');
+  const y0 = (await geo(p, 'f')).y;
+  const topB = (await geo(p, 'f')).top;
+  const topC0 = (await geo(p, 'e')).top;
+  await p.click('#v-summary article.cv[data-conv="f"] .cv-head button.mread');
+  await until(p, () => (__rt.get('meta/read') || {}).f === 29);
+  await settle(p);
+  await until(p, () => document.querySelector('#v-summary details.readgrp article.cv[data-conv="f"]'));
+  const gb = await geo(p, 'f'),
+    gc = await geo(p, 'e');
+  ok(
+    gb.read && Math.abs(gb.y - y0) <= 2 && Math.abs(gc.top - topB) <= 2,
+    'B119: Mark read on the card at the top of the view keeps the reader where they are: scrollY ' +
+      y0 +
+      ' -> ' +
+      gb.y +
+      ', the next card (top ' +
+      topC0 +
+      ') takes its spot (' +
+      gc.top +
+      ' vs ' +
+      topB +
+      ')',
+  );
+  // the same when the write comes from another device: the page follows the anchored card
+  await scrollTo2(p, 'c');
+  const y1 = (await geo(p, 'c')).y,
+    topD = (await geo(p, 'c')).top;
+  await p.evaluate(async () => (await claude.use('db')).doc('meta/read').update({ c: 14 }));
+  await until(
+    p,
+    () => (S.read || {}).c === 14 && document.querySelector('#v-summary details.readgrp article.cv[data-conv="c"]'),
+  );
+  await settle(p);
+  const ge = await geo(p, 'b');
+  ok(
+    Math.abs((await geo(p, 'c')).y - y1) <= 2 && Math.abs(ge.top - topD) <= 2,
+    "B119: another device's Mark read on the card at the top keeps the reader in place too: scrollY " +
+      y1 +
+      ' -> ' +
+      (await geo(p, 'c')).y +
+      ', the next card at ' +
+      ge.top +
+      ' vs ' +
+      topD,
+  );
+  ok(p.errors.length === 0, 'B119: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  // B123 (#246): the opened thread ends with Close the thread and its own Mark read, which marks it like the one on top
+  p = await seedPage();
+  await p.click('#v-summary article.cv[data-conv="a"] details.thr > summary');
+  await until(p, () => document.querySelector('#v-summary article.cv[data-conv="a"] details.thr[open] .thr-end'));
+  const end = await p.evaluate(() => {
+    const t = document.querySelector('#v-summary article.cv[data-conv="a"] details.thr');
+    const e = t.querySelector(':scope > .thr-end');
+    return {
+      last: t.lastElementChild === e,
+      buttons: [...e.querySelectorAll('button')].map(b => b.textContent),
+    };
+  });
+  ok(
+    end.last && JSON.stringify(end.buttons) === JSON.stringify(['Close the thread', 'Mark read']),
+    'B123: an opened thread in Summary ends with "Close the thread" and "Mark read" (' + JSON.stringify(end) + ')',
+  );
+  await p.click('#v-summary article.cv[data-conv="a"] details.thr > .thr-end button.mread');
+  ok(
+    (await until(p, () => (__rt.get('meta/read') || {}).a === 4)) &&
+      (await until(p, () => document.querySelector('#v-summary details.readgrp article.cv[data-conv="a"]'))),
+    "B123: the thread's own Mark read marks the conversation read (meta/read.a = 4) and folds it into Read (1)",
+  );
+  await p.click('details.readgrp[data-read="sum"] > summary');
+  await p.click('details.readgrp[data-read="sum"] article.cv[data-conv="a"] details.thr > summary');
+  const back = await until(p, () => {
+    const b = document.querySelector(
+      'details.readgrp[data-read="sum"] article.cv[data-conv="a"] details.thr > .thr-end button.mread',
+    );
+    return b && b.textContent;
+  });
+  ok(back === 'Mark unread', 'B123: in Read (1) the thread-end button says Mark unread (' + back + ')');
+  ok(p.errors.length === 0, 'B123: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  // guard: ✓ Done in Needs you keeps the reader in place (it already did; this keeps it so)
+  const s = SEED();
+  const msgs = range(0, 29);
+  s['chunks/c0000'] = { start: 0, msgs };
+  s['meta/chat'] = Object.assign({}, META, { lastI: 29, anchorMids: msgs.slice(-3).map(m => m.m), caughtUpI: -1 });
+  s['threading/current'] = { convs: [], links: {}, to: 29, note: '' };
+  s['summary/current'] = {
+    version: 2,
+    convs: [],
+    open: [],
+    answered: [],
+    deals: [],
+    mentions: range(0, 11, i => ({ note: 'Sam, question ' + i, refs: [[i * 2]] })),
+    toI: 29,
+    generatedAt: 'now',
+  };
+  p = await open(s);
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 12);
+  const itemTop = (n, y) =>
+    p.evaluate(n => {
+      const it = document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item')[n];
+      return it
+        ? { y: scrollY, top: Math.round(it.getBoundingClientRect().top), t: it.textContent.slice(0, 20) }
+        : null;
+    }, n);
+  await p.evaluate(() => {
+    const it = document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item')[2];
+    for (let k = 0; k < 2; k++)
+      scrollTo(
+        0,
+        scrollY +
+          it.getBoundingClientRect().top -
+          document.querySelector('nav.tabs').getBoundingClientRect().bottom -
+          4,
+      );
+  });
+  const d0 = await itemTop(2);
+  await p.click('#v-summary [data-blk="Needs you"] > .list > .item:nth-child(3) button.nd-btn');
+  await until(p, () => Object.keys(__rt.get('meta/needs') || {}).length === 1);
+  await settle(p);
+  await until(p, () => document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length === 11);
+  const after = await itemTop(2);
+  ok(
+    d0 && after && Math.abs(after.y - d0.y) <= 2 && Math.abs(after.top - d0.top) <= 2,
+    '✓ Done in Needs you keeps the reader in place: scrollY ' +
+      d0.y +
+      ' -> ' +
+      after.y +
+      ', the next item takes its spot',
+  );
+  ok(p.errors.length === 0, 'B119 guard: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* F57 (#234): swipe, drag or sideways scroll goes to the next or previous photo in the viewer. All input is dispatched
+   with fixed coordinates, order and event times: nothing waits on a clock, and the wheel gesture's pause (300 ms) is
+   the events' own timeStamp. */
+async function photoSwipe() {
+  const p = await open(SEED());
+  const png = 'data:image/png;base64,' + PNG;
+  const open3 = () => p.evaluate(u => lightbox([u, u, u], 0, 'Tent photos'), png);
+  const label = () => p.evaluate(() => (document.querySelector('#lb .bar span') || {}).textContent || null);
+  const isOpen = () => p.evaluate(() => !!document.querySelector('#lb'));
+  const ptr = (type, x, y = 200) =>
+    p.evaluate(
+      ([type, x, y]) =>
+        document
+          .querySelector('#lb .stage')
+          .dispatchEvent(
+            new PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, pointerType: 'touch', bubbles: true }),
+          ),
+      [type, x, y],
+    );
+  const swipe = async (x0, x1, y1 = 200) => {
+    await ptr('pointerdown', x0);
+    await ptr('pointerup', x1, y1);
+  };
+  const click = sel =>
+    p.evaluate(sel => document.querySelector(sel).dispatchEvent(new MouseEvent('click', { bubbles: true })), sel);
+  /* a wheel event at event time t (ms) */
+  const wheel = (dx, dy, t) =>
+    p.evaluate(
+      ([dx, dy, t]) => {
+        const e = new WheelEvent('wheel', { deltaX: dx, deltaY: dy, bubbles: true, cancelable: true });
+        Object.defineProperty(e, 'timeStamp', { value: t });
+        document.querySelector('#lb .stage').dispatchEvent(e);
+        return e.defaultPrevented;
+      },
+      [dx, dy, t],
+    );
+  await open3();
+  ok(
+    (await label()) === 'Tent photos · 1/3',
+    'F57: the viewer opens on the first of three photos (' + (await label()) + ')',
+  );
+  ok(
+    await p.evaluate(() => document.querySelector('#lb .stage img').draggable === false),
+    'F57: the photo has no native image drag',
+  );
+  ok(
+    await p.evaluate(() => /pan-y/.test(getComputedStyle(document.querySelector('#lb .stage')).touchAction)),
+    'F57: the stage leaves sideways swipes to the page (touch-action: pan-y pinch-zoom)',
+  );
+  await swipe(300, 100);
+  ok(
+    (await label()) === 'Tent photos · 2/3',
+    'F57: a swipe left (x 300 to 100) goes to the next photo (' + (await label()) + ')',
+  );
+  await click('#lb .stage');
+  ok(await isOpen(), 'F57: the click a swipe ends with leaves the viewer open');
+  await swipe(100, 300);
+  ok((await label()) === 'Tent photos · 1/3', 'F57: a swipe right goes back (' + (await label()) + ')');
+  await click('#lb .stage');
+  await swipe(300, 290);
+  ok((await label()) === 'Tent photos · 1/3', 'F57: a 10 px move is no swipe (' + (await label()) + ')');
+  await swipe(300, 100, 520);
+  ok(
+    (await label()) === 'Tent photos · 1/3',
+    'F57: a mostly vertical drag (200 sideways, 320 down) is no swipe (' + (await label()) + ')',
+  );
+  await ptr('pointerdown', 300);
+  await ptr('pointercancel', 0);
+  await ptr('pointerup', 100);
+  ok((await label()) === 'Tent photos · 1/3', 'F57: a cancelled pointer is no swipe (' + (await label()) + ')');
+  // sideways scroll: one step per gesture
+  const pv = await wheel(120, 0, 1000);
+  ok(
+    (await label()) === 'Tent photos · 2/3' && pv === true,
+    'F57: a sideways scroll (deltaX 120) goes to the next photo and is not left to the page',
+  );
+  await wheel(120, 0, 1010);
+  ok(
+    (await label()) === 'Tent photos · 2/3',
+    'F57: a second deltaX 120 right after is the same gesture: no further step (' + (await label()) + ')',
+  );
+  await wheel(2, 0, 1020);
+  await wheel(120, 0, 1030);
+  ok(
+    (await label()) === 'Tent photos · 3/3',
+    'F57: after a near-still event (deltaX 2) the next scroll steps again (' + (await label()) + ')',
+  );
+  await wheel(120, 0, 1040);
+  ok((await label()) === 'Tent photos · 3/3', 'F57: and again only one step per gesture');
+  await wheel(120, 0, 1400);
+  ok(
+    (await label()) === 'Tent photos · 1/3',
+    "F57: a pause of 300 ms or more (by the events' own times) ends a gesture too: the next step wraps to 1/3 (" +
+      (await label()) +
+      ')',
+  );
+  const vp = await wheel(10, 120, 2000);
+  ok(
+    (await label()) === 'Tent photos · 1/3' && vp === false,
+    'F57: a mostly vertical scroll (deltaY 120, deltaX 10) does nothing and is left to the page',
+  );
+  const small = await wheel(30, 0, 3000);
+  ok(
+    (await label()) === 'Tent photos · 1/3' && small === true,
+    'F57: a sideways scroll under 60 in all does not step yet (30)',
+  );
+  await wheel(40, 0, 3010);
+  ok((await label()) === 'Tent photos · 2/3', 'F57: the scroll adds up within a gesture (30 + 40 steps)');
+  // a tap on the dark area closes; so does a click on the overlay itself
+  await click('#lb');
+  ok(!(await isOpen()), 'F57: a plain click on the backdrop closes the viewer');
+  await open3();
+  await click('#lb .stage');
+  ok(!(await isOpen()), 'F57: a plain tap on the stage around the photo closes it too (no swipe before it)');
+  // after a swipe with no click (touch), the next tap on the backdrop still closes
+  await open3();
+  await swipe(300, 100);
+  await ptr('pointerdown', 50);
+  await ptr('pointerup', 50);
+  await click('#lb .stage');
+  ok(!(await isOpen()), 'F57: a swipe that ended with no click does not swallow the next tap on the backdrop');
+  // one photo: nothing happens
+  await p.evaluate(u => lightbox([u], 0, 'One photo'), png);
+  await swipe(300, 100);
+  await wheel(120, 0, 5000);
+  await wheel(120, 0, 5400);
+  ok(
+    (await label()) === 'One photo' && (await isOpen()),
+    'F57: a one-photo viewer ignores swipes and sideways scrolls (' + (await label()) + ')',
+  );
+  await click('#lb .stage');
+  ok(!(await isOpen()), 'F57: and a tap on it still closes');
+  ok(p.errors.length === 0, 'F57: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* F58 (#235): Conversations' order is chosen in a Sort row (Newest first, Oldest first, Most messages), remembered per
+   viewer in localStorage (mcSumSort). Five conversations with distinct newest messages and counts, two tied on count. */
+async function sumSort() {
+  const mem = {
+    a: [0, 1, 2, 3, 4, 5, 6],
+    b: [7, 12, 17],
+    c: [8, 13, 18, 22, 25],
+    d: [9, 27],
+    e: [10, 29],
+  };
+  const title = { a: 'Alpha', b: 'Bravo', c: 'Charlie', d: 'Delta', e: 'Echo' };
+  const s = SEED();
+  const msgs = range(0, 29);
+  s['chunks/c0000'] = { start: 0, msgs };
+  s['meta/chat'] = Object.assign({}, META, { lastI: 29, anchorMids: msgs.slice(-3).map(m => m.m), caughtUpI: -1 });
+  s['threading/current'] = {
+    convs: Object.entries(mem).map(([id, m]) => ({ id, title: title[id], members: m })),
+    links: {},
+    to: 29,
+    note: '',
+  };
+  /* a build writes them newest first */
+  s['summary/current'] = {
+    version: 2,
+    convs: ['e', 'd', 'c', 'b', 'a'].map(id => ({
+      id,
+      tag: '',
+      synopsis: [['About ' + title[id], [mem[id][0]]]],
+      outcome: '',
+      key: [],
+    })),
+    open: [],
+    answered: [],
+    deals: [],
+    mentions: [],
+    toI: 29,
+    generatedAt: 'now',
+  };
+  const p = await open(s);
+  await until(p, () => document.querySelectorAll('#v-summary article.cv').length === 5);
+  const order = pg => pg.$$eval('#v-summary article.cv', a => a.map(x => x.dataset.conv).join(''));
+  const sortRow = pg =>
+    pg.$$eval('#v-summary .seg.sort button', b =>
+      b.map(x => x.textContent + (x.getAttribute('aria-pressed') === 'true' ? '*' : '')),
+    );
+  const note = pg => pg.$eval('#v-summary [data-blk="Conversations"] p.note', n => n.textContent);
+  ok(
+    JSON.stringify(await sortRow(p)) === JSON.stringify(['Newest first*', 'Oldest first', 'Most messages']) &&
+      (await p.$eval('#v-summary .seg.sort', e => e.getAttribute('role') + '|' + e.getAttribute('aria-label'))) ===
+        'group|Sort',
+    'F58: the Sort row has Newest first (pressed by default), Oldest first and Most messages (' +
+      JSON.stringify(await sortRow(p)) +
+      ')',
+  );
+  ok((await order(p)) === 'edcba', 'F58: Newest first: Echo, Delta, Charlie, Bravo, Alpha (' + (await order(p)) + ')');
+  ok(
+    /^Newest activity first\./.test(await note(p)),
+    'F58: the note says Newest activity first (' + (await note(p)) + ')',
+  );
+  await p.click('#v-summary .seg.sort button:nth-child(2)');
+  await until(
+    p,
+    () => document.querySelector('#v-summary .seg.sort button[aria-pressed="true"]').textContent === 'Oldest first',
+  );
+  ok((await order(p)) === 'abcde', 'F58: Oldest first: Alpha, Bravo, Charlie, Delta, Echo (' + (await order(p)) + ')');
+  ok(
+    /^Oldest activity first\./.test(await note(p)),
+    'F58: the note says Oldest activity first (' + (await note(p)) + ')',
+  );
+  await p.click('#v-summary .seg.sort button:nth-child(3)');
+  await until(
+    p,
+    () => document.querySelector('#v-summary .seg.sort button[aria-pressed="true"]').textContent === 'Most messages',
+  );
+  ok(
+    (await order(p)) === 'acbed',
+    'F58: Most messages: Alpha (7), Charlie (5), Bravo (3), then Echo and Delta (2 each, the newer first) (' +
+      (await order(p)) +
+      ')',
+  );
+  ok(
+    /^Most messages since you caught up first\./.test(await note(p)),
+    'F58: the note says Most messages since you caught up first (' + (await note(p)) + ')',
+  );
+  ok(
+    (await p.evaluate(() => localStorage.getItem('mcSumSort'))) === 'most',
+    'F58: the choice is kept in localStorage (mcSumSort)',
+  );
+  // Read (N) keeps the order, and the filter still works with a sort
+  await p.click('#v-summary article.cv[data-conv="e"] .cv-head button.mread');
+  await p.click('#v-summary article.cv[data-conv="d"] .cv-head button.mread');
+  await until(p, () => document.querySelectorAll('#v-summary details.readgrp article.cv').length === 2);
+  ok(
+    (await p.$$eval('#v-summary details.readgrp article.cv', a => a.map(x => x.dataset.conv).join(''))) === 'ed' &&
+      (await p.$$eval('#v-summary .block > .list > article.cv', a => a.map(x => x.dataset.conv).join(''))) === 'acb',
+    'F58: Read (N) keeps the order too (Echo, Delta), the rest stays Alpha, Charlie, Bravo',
+  );
+  // a second page in the same browser context shows the chosen order
+  const q = await p.context().newPage();
+  q.errors = [];
+  q.on('pageerror', e => q.errors.push(e.message));
+  await q.goto(URL);
+  await q.waitForFunction(() => window.__rt && document.getElementById('window').textContent !== 'Loading the chat…');
+  await until(q, () => document.querySelectorAll('#v-summary article.cv').length === 5);
+  ok(
+    (await order(q)) === 'acbed' && (await sortRow(q))[2] === 'Most messages*',
+    'F58: a second page in the same browser shows the chosen order (' + (await order(q)) + ')',
+  );
+  await q.evaluate(() => localStorage.removeItem('mcSumSort'));
+  await q.close();
+  ok(p.errors.length === 0, 'F58: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* B107 (#210): one count whichever chat is open. The counts read the summary's `answered`, the outbox and meta/needs of
+   each chat, never the loaded messages, so Trail counts the same on screen, from another chat and on All chats, and the
+   chat column, the cards and the Show row's total agree. */
+async function oneCount() {
+  const G = '1000000000000003';
+  const seed = mcSeed({
+    chats: {
+      gear: {
+        kind: 'group',
+        name: 'Gear Swap',
+        tag: 'Gear',
+        color: 4,
+        order: 3,
+        state: 'active',
+        group: G,
+        url: 'https://www.facebook.com/groups/' + G + '/',
+        start: { days: 7 },
+        read: 'all',
+        rollup: true,
+      },
+    },
+    extra: { 'meta/chat-gear': { kind: 'group', key: 'gear', group: G, groupName: 'Gear Swap', nextP: 1, notifs: [] } },
+  });
+  /* Trail's mention is on #8: your 👍 is in xw, the summary has not marked it answered (the build has not run yet) */
+  seed['chunks/c0000'].msgs[8] = Object.assign({}, seed['chunks/c0000'].msgs[8], { x: '1 👍', xw: [['You', '👍']] });
+  /* Camera Club's is on #6: a 😂 sent from this page */
+  seed['cam_outbox/r1'] = {
+    kind: 'react',
+    i: 6,
+    mid: seed['cam_chunks/c0000'].msgs[6].m,
+    emoji: '😂',
+    state: 'sent',
+    queuedAt: '2026-11-26T10:00:00Z',
+  };
+  const p = await open(seed);
+  await until(p, () => S.chats.every(c => c.home || (LIGHT.get(c.key) || {}).sum) && (LIGHT.get('cam') || {}).outbox);
+  const pick = async key => {
+    if (await p.isVisible('#chats-fold')) await p.click('#chats-fold');
+    await p.click('#chat-list button[data-key="' + key + '"]');
+    await until(p, k => S.view === k && (k === 'all' ? !document.getElementById('v-all').hidden : true), key);
+  };
+  /* what each view says of Trail: the function, the column entry, its All chats card (drawn only while All chats is on
+     screen) and the Show row's total */
+  const seen = () =>
+    p.evaluate(() => {
+      const n = s => {
+        const m = /(\d+) needs? you/.exec((document.querySelector(s) || {}).textContent || '');
+        return m ? +m[1] : 0;
+      };
+      const all = !document.getElementById('v-all').hidden;
+      const tot = /(\d+) needs? you/.exec(
+        [...document.querySelectorAll('#v-all .xshow .note')].map(e => e.textContent).join(' '),
+      );
+      return {
+        fn: needsOf(S.chats.find(c => c.key === 'trail')).length,
+        cam: needsOf(S.chats.find(c => c.key === 'cam')).length,
+        col: n('#chat-list button[data-key="trail"] .cnt'),
+        card: all ? n('#v-all .chatcard[data-chat="trail"] .chatnums') : null,
+        all: n('#chat-list button[data-key="all"] .cnt'),
+        show: all && tot ? +tot[1] : null,
+      };
+    });
+  /* the views are drawn once the column (and, on All chats, the card) agree with the count */
+  const drawn = async (n, all) => {
+    await until(
+      p,
+      ([n, all]) => {
+        const f = s => {
+          const m = /(\d+) needs? you/.exec((document.querySelector(s) || {}).textContent || '');
+          return m ? +m[1] : 0;
+        };
+        const on = !document.getElementById('v-all').hidden;
+        return (
+          f('#chat-list button[data-key="trail"] .cnt') === n &&
+          (!on || f('#v-all .chatcard[data-chat="trail"] .chatnums') === n) &&
+          f('#chat-list button[data-key="all"] .cnt') === all
+        );
+      },
+      [n, all],
+    );
+    return seen();
+  };
+  for (const where of ['trail', 'cam', 'all']) {
+    await pick(where);
+    const s = await drawn(1, 2);
+    ok(
+      s.fn === 1 &&
+        s.col === 1 &&
+        s.cam === 0 &&
+        s.all === 2 &&
+        (where === 'all' ? s.card === 1 && s.show === 2 : s.card === null),
+      'B107: with ' +
+        where +
+        ' on screen, Trail counts 1 in the function and the column (and on its card on All chats), Camera Club 0, All chats 2 and the Show row 2 ' +
+        JSON.stringify(s),
+    );
+  }
+  // the 👍 taken off the stored message with Trail on screen: nothing changes, anywhere
+  await pick('trail');
+  await p.evaluate(() => {
+    const c = __rt.get('chunks/c0000');
+    c.msgs[8] = Object.assign({}, c.msgs[8], { x: '', xw: [] });
+    __rt.write('chunks/c0000', c);
+  });
+  await until(p, () => !(S.byI.get(8) || {}).xw || !S.byI.get(8).xw.length);
+  let s = await drawn(1, 2);
+  ok(
+    s.fn === 1 && s.col === 1 && s.all === 2,
+    'B107: the 👍 taken off Trail’s stored message changes no count (the page does not read who reacted) ' +
+      JSON.stringify(s),
+  );
+  // the build marks Trail's mention answered while another chat is on screen: the column and the card both read 0
+  await pick('cam');
+  await p.evaluate(() => {
+    const sm = __rt.get('summary/current');
+    sm.mentions = sm.mentions.map(m => Object.assign({}, m, { answered: 'You: 👍 (reaction)' }));
+    __rt.write('summary/current', sm);
+  });
+  s = await drawn(0, 1);
+  ok(
+    s.fn === 0 && s.col === 0 && s.all === 1,
+    'B107: Trail’s mention marked answered (a write to its summary) reads 0 in the column at once, from Camera Club ' +
+      JSON.stringify(s),
+  );
+  await pick('all');
+  s = await drawn(0, 1);
+  ok(
+    s.fn === 0 && s.card === 0 && s.all === 1 && s.show === 1,
+    'B107: …and 0 on its card and 1 in the Show row on All chats ' + JSON.stringify(s),
+  );
+  ok(p.errors.length === 0, 'B107: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  // a reaction of yours sent from this page (any emoji) settles the mention at once; a later `remove` brings it back
+  const q = await mcOpen();
+  await until(q, () => (LIGHT.get('cam') || {}).sum && (LIGHT.get('cam') || {}).outbox);
+  const cnt = () => q.evaluate(() => needsOf(S.chats.find(c => c.key === 'trail')).length);
+  ok((await cnt()) === 1, 'B107: Trail counts 1 before any reaction');
+  const row = (id, extra) =>
+    q.evaluate(
+      ([id, extra]) =>
+        __rt.write('outbox/' + id, Object.assign({ kind: 'react', i: 8, mid: 'mid.8', state: 'sent' }, extra)),
+      [id, extra],
+    );
+  /* with Trail on screen: its Summary's Needs you items, the strip's mentions of you, the column's count */
+  await mcPick(q, 'trail');
+  await until(q, () => document.querySelector('#h1').textContent === 'Trail Crew');
+  const trailSeen = () =>
+    q.evaluate(() => {
+      const nb = [...document.querySelectorAll('#v-summary .block')].find(b => /^Needs you/.test(b.textContent));
+      const st = [...document.querySelectorAll('#strip .stat')].find(s => /mentions of you/.test(s.textContent));
+      const m = /(\d+) needs? you/.exec(
+        (document.querySelector('#chat-list button[data-key="trail"] .cnt') || {}).textContent || '',
+      );
+      return {
+        items: nb ? nb.querySelectorAll('.item.mention').length : -1,
+        strip: st ? +st.querySelector('.n').textContent : -1,
+        col: m ? +m[1] : 0,
+      };
+    });
+  const trailIs = async (n, what) => {
+    const hit = await until(
+      q,
+      n =>
+        [...document.querySelectorAll('#v-summary .block')]
+          .find(b => /^Needs you/.test(b.textContent))
+          ?.querySelectorAll('.item.mention').length === n &&
+        +[...document.querySelectorAll('#strip .stat')]
+          .find(s => /mentions of you/.test(s.textContent))
+          ?.querySelector('.n').textContent === n,
+      n,
+      3000,
+    );
+    const t = await trailSeen();
+    ok(
+      !!hit && t.items === n && t.strip === n && t.col === n,
+      'B107: ' + what + ': Summary items, the strip and the column all read ' + n + ' ' + JSON.stringify(t),
+    );
+  };
+  await trailIs(1, 'with Trail on screen and no reaction');
+  await row('r1', { emoji: '😂', queuedAt: '2026-11-26T10:00:00Z' });
+  await until(q, () => S.outbox.length === 1);
+  await trailIs(
+    0,
+    'your 😂 sent from the page, written while Trail is open, leaves Needs you in the Summary and the strip too',
+  );
+  ok(
+    (await cnt()) === 0 && (await q.evaluate(() => ownReacted(8, S.outbox))) === true,
+    'B107 (ownReacted): your 😂 sent from the page settles the mention (any emoji, not only a yes or no)',
+  );
+  await row('r2', { emoji: '😂', remove: true, queuedAt: '2026-11-26T10:05:00Z' });
+  await until(q, () => S.outbox.length === 2);
+  ok(
+    (await cnt()) === 1 && (await q.evaluate(() => ownReacted(8, S.outbox))) === false,
+    'B107 (ownReacted): a newer remove row takes it back: the mention needs you again',
+  );
+  await trailIs(1, 'a newer remove row brings the mention back in the Summary and the strip too');
+  await row('r3', { emoji: '👍', queuedAt: '2026-11-26T10:10:00Z' });
+  await row('r4', { emoji: '👍', state: 'queued', remove: true, queuedAt: '2026-11-26T10:20:00Z' });
+  await until(q, () => S.outbox.length === 4);
+  ok(
+    (await cnt()) === 0,
+    'B107 (ownReacted): a remove that is only queued does not count: your 👍 (sent) still settles it',
+  );
+  ok(q.errors.length === 0, 'B107 ownReacted: no page errors ' + JSON.stringify(q.errors));
+  await q.context().close();
+}
+/* F54 (#213), groups: a comment you answered later in its thread leaves Needs you (the group's Summary and All chats'
+   count), though its reply notification is unread. All chats loads the group's comments for it, with no ✓ Done entries. */
+async function groupAnswered() {
+  const G = '1000000000000003';
+  const PID = '2000000000000301';
+  const LI = new Date(Date.now() - 120 * 60000).toISOString();
+  const cm = (c, o) =>
+    Object.assign(
+      {
+        c,
+        cid: '40000000000003' + String(c).padStart(2, '0'),
+        rid: null,
+        parent: null,
+        uid: '9102',
+        age: '2h',
+        firstSeen: LI,
+      },
+      o,
+    );
+  const comments = [
+    cm(1, { who: 'Sam', text: 'Selling a tripod', byYou: true }),
+    cm(2, { who: 'Ana', text: 'Is the tripod still here?', rid: '5000000000000302', parent: '4000000000000301' }),
+    cm(3, { who: 'Sam', text: 'Yes, still here.', byYou: true, rid: '5000000000000303', parent: '5000000000000302' }),
+    cm(4, { who: 'Cy', text: 'Sam, want my stove too?' }),
+  ];
+  const note = (id, kind, comment, reply, text) => ({
+    id,
+    kind,
+    group: G,
+    post: PID,
+    comment,
+    reply: reply || undefined,
+    unread: true,
+    text,
+    at: LI,
+  });
+  const notifs = [
+    note(
+      '7000000000000301',
+      'group_comment_reply',
+      '4000000000000301',
+      '5000000000000302',
+      'Ana replied to your comment in Gear Swap.',
+    ),
+    note(
+      '7000000000000302',
+      'group_comment_mention',
+      '4000000000000304',
+      null,
+      'Cy mentioned you in a comment in Gear Swap.',
+    ),
+    Object.assign(
+      note(
+        '7000000000000303',
+        'group_comment_mention',
+        '4000000000000399',
+        null,
+        'Dee mentioned you in a comment in Gear Swap.',
+      ),
+      {
+        post: '2000000000000399',
+      },
+    ),
+  ];
+  const seed = {
+    chats: {
+      club: {
+        name: 'Film Club',
+        tag: 'Film',
+        color: 1,
+        order: 5,
+        state: 'active',
+        thread: '8181',
+        url: 'https://www.facebook.com/messages/t/8181/',
+      },
+      chess: {
+        name: 'Chess Club',
+        tag: 'Chess',
+        color: 4,
+        order: 4,
+        state: 'active',
+        thread: '7171',
+        url: 'https://www.facebook.com/messages/t/7171/',
+      },
+      gear: {
+        kind: 'group',
+        name: 'Gear Swap',
+        tag: 'Gear',
+        color: 4,
+        order: 3,
+        state: 'active',
+        group: G,
+        url: 'https://www.facebook.com/groups/' + G + '/',
+        start: { days: 7 },
+        read: 'all',
+        rollup: true,
+      },
+    },
+    extra: {
+      /* the summary across chats cites a chat, which makes All chats read every chat at once (xCtxs) while the page
+         subscribes to the rest: claude.ai's 64 live listeners per view were passed, and the group's comments, the last
+         to subscribe, were refused with resource_exhausted (the stand-in's subCap does the same) */
+      'allchats/summary': {
+        at: LI,
+        run: LI,
+        points: [{ h: 'Needs you', t: 'Dee asked about a tripod [cam#2, trail#4].' }],
+        chats: { trail: 'new', cam: 'new', book: 'new' },
+      },
+      'meta/chat-gear': {
+        kind: 'group',
+        key: 'gear',
+        group: G,
+        groupName: 'Gear Swap',
+        nextP: 2,
+        lastImport: LI,
+        lastRefresh: 'Fri 9:10 AM',
+        lastNew: { posts: 0, comments: 0 },
+        notifs,
+      },
+      ['gear_posts/p' + PID]: {
+        pid: PID,
+        n: 1,
+        who: 'Sam',
+        uid: '9100',
+        age: '3h',
+        text: 'Selling a tripod',
+        photos: [],
+        count: 4,
+        firstSeen: LI,
+        lastAct: LI,
+        at: LI,
+      },
+      ['gear_comments/p' + PID]: { pid: PID, comments },
+    },
+  };
+  const p = await mcOpen(Object.assign(seed, { opts: { snapLag: 40 } }));
+  /* six chats and the summary across them: All chats' first load stays inside the 64 live listeners claude.ai allows
+     (the stand-in refuses the 65th, as claude.ai does, and a first snapshot takes snapLag ms, as a round trip does) */
+  await until(p, () => XD.v > 0);
+  const [peak, refused] = await p.evaluate(() => [__rt.peakListeners(), __rt.refusedListeners().length]);
+  ok(
+    refused === 0,
+    'F54: All chats’ first load never passes the 64 listeners claude.ai allows (peak ' +
+      peak +
+      ', refused ' +
+      refused +
+      ')',
+  );
+  /* All chats first: the group is not on screen, and nothing in meta/needs asks for its comments */
+  const gearCount = () => p.evaluate(() => needsOf(S.chats.find(c => c.key === 'gear')).length);
+  ok(
+    !!(await until(p, () => (LIGHT.get('gear') || {}).cm && (LIGHT.get('gear') || {}).meta)),
+    'F54: All chats loads the group’s comments for its unread notifications, with no meta/needs entries (cm: ' +
+      JSON.stringify(Object.keys((await p.evaluate(() => (LIGHT.get('gear') || {}).cm)) || {})) +
+      ')',
+  );
+  ok(
+    (await p.evaluate(() => Object.keys(NEEDS.get('gear') || {}).length)) === 0,
+    'F54: …and nothing is marked done in the group',
+  );
+  const n = await gearCount();
+  ok(
+    n === 2,
+    'F54: on All chats the group counts 2: Cy’s comment (named you, no later comment of yours) and the notification with no stored comment; Ana’s reply you answered later leaves (' +
+      n +
+      ')',
+  );
+  ok(
+    (await mcNav(p)).find(c => c[0] === 'gear')[1] === 2,
+    'F54: the chat column says the same (' + JSON.stringify(await mcNav(p)) + ')',
+  );
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  const items = await until(p, () => {
+    const l = [...document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item')].map(e =>
+      e.textContent.trim(),
+    );
+    return l.length ? l : null;
+  });
+  const has = t => (items || []).filter(i => i.includes(t)).length;
+  ok(
+    items &&
+      items.length === 2 &&
+      has('want my stove too') === 1 &&
+      has('Dee mentioned you in a comment') === 1 &&
+      !has('still here') &&
+      !has('Is the tripod'),
+    'F54: the group’s Summary leaves out Ana’s reply (answered later) and its notification; Cy’s comment and the notification with no stored comment stay (' +
+      JSON.stringify((items || []).map(i => i.slice(0, 60))) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'F54 groups: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* F54 + F53: a mention marked ✓ Done, then your later message in its conversation: once the build writes `answered`,
+   it is neither in Needs you nor in Dismissed, and every count is 0. */
+async function doneThenAnswered() {
+  const s = SEED();
+  const msgs = range(0, 9);
+  s['chunks/c0000'] = { start: 0, msgs };
+  s['meta/chat'] = Object.assign({}, META, { lastI: 9, anchorMids: msgs.slice(-3).map(m => m.m), caughtUpI: -1 });
+  s['threading/current'] = {
+    convs: [{ id: 'a', title: 'Permit', members: [0, 1, 2, 3, 4, 5] }],
+    links: {},
+    to: 9,
+    note: '',
+  };
+  const sum = answered => ({
+    version: 2,
+    convs: [{ id: 'a', tag: '', synopsis: [], outcome: '', key: [] }],
+    open: [],
+    answered: [],
+    deals: [],
+    mentions: [Object.assign({ note: 'Ana asked about the permit', refs: [[3]] }, answered ? { answered } : {})],
+    toI: 9,
+    generatedAt: 'now',
+  });
+  s['summary/current'] = sum(null);
+  const p = await open(s);
+  await until(p, () => document.querySelector('#v-summary [data-blk="Needs you"] button.nd-btn'));
+  await p.click('#v-summary [data-blk="Needs you"] button.nd-btn');
+  await until(p, () => Object.keys(__rt.get('meta/needs') || {}).length === 1);
+  await until(p, () => document.querySelector('#v-summary details.ndgrp'));
+  ok(
+    (await p.evaluate(() => needsOf(CUR).length)) === 0 &&
+      (await p.$$eval('#v-summary details.ndgrp', g => g.length)) === 1,
+    'F54/F53: marked ✓ Done, the mention sits in Dismissed (1)',
+  );
+  /* your later message in its conversation: threading and chunk writes, then the build's summary with `answered` */
+  await p.evaluate(() => {
+    const c = __rt.get('chunks/c0000');
+    c.msgs.push({ i: 10, t: 'Fri 9:10 AM', f: 'You', b: 'Got the permit', m: 'mid.10', d: c.msgs[0].d });
+    __rt.write('chunks/c0000', c);
+    const t = __rt.get('threading/current');
+    t.convs[0].members = [0, 1, 2, 3, 4, 5, 10];
+    t.to = 10;
+    __rt.write('threading/current', t);
+    const m = __rt.get('meta/chat');
+    m.lastI = 10;
+    __rt.write('meta/chat', m);
+  });
+  await until(p, () => S.byI.has(10));
+  await p.evaluate(() => {
+    const sm = __rt.get('summary/current');
+    sm.mentions[0].answered = 'You: #10 (later message)';
+    sm.toI = 10;
+    __rt.write('summary/current', sm);
+  });
+  await until(p, () => ((S.summary || {}).mentions || [])[0] && S.summary.mentions[0].answered);
+  const st = await p.evaluate(() => ({
+    cur: needsOf(CUR).length,
+    items: document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length,
+    dismissed: document.querySelectorAll('#v-summary details.ndgrp').length,
+    split: needsSplitOf(CUR).done.length,
+    strip: (document.querySelector('#strip') || {}).textContent,
+  }));
+  ok(
+    st.cur === 0 &&
+      st.items === 0 &&
+      st.dismissed === 0 &&
+      st.split === 0 &&
+      !/mentions of you/.test(st.strip.replace(/0mentions of you/, '')),
+    'F54/F53: once the build marks it answered the mention is in neither Needs you nor Dismissed, and every count is 0 ' +
+      JSON.stringify(st),
+  );
+  ok(p.errors.length === 0, 'F54/F53: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 const SECTIONS = {
   chatColumn,
   caughtUp,
   markRead,
+  markReadKeep,
+  photoSwipe,
+  sumSort,
+  oneCount,
+  groupAnswered,
+  doneThenAnswered,
   needsDone,
   importSwitch,
   groupsLinked,

@@ -1104,7 +1104,9 @@ class TestLateReactions(unittest.TestCase):
         self.t = tempfile.TemporaryDirectory()
         self.e = Env(self.t.name)
         self.e.seed()
-        self.e.build(self.e.run(SCENARIO), SPEC)  # #8 (Ana, "new topic") is an open question
+        # #8 (Ana, "new topic") is an open question; the mention is on #7 (Ben, in the photo thread, where you wrote
+        # nothing), so the build leaves it open (SPEC's own mention on #1 is settled by your reply #3, B107)
+        self.e.build(self.e.run(SCENARIO), dict(SPEC, mentions=[{"note": "Ben asked about the photo", "refs": [[7]]}]))
 
     def tearDown(self):
         self.t.cleanup()
@@ -1164,24 +1166,31 @@ class TestLateReactions(unittest.TestCase):
             self.assertEqual(r(os.path.join(self.e.work, "base", "summary.json")), before, "WORK untouched")
 
     def test_a_mention_answered_by_your_reaction_is_settled(self):
-        self.e.msgs[1] = dict(self.e.msgs[1], x="1 👍", xw=[["You", "👍"]])  # #1 is SPEC's mention
+        # B107: the build settles a reaction of yours in xw itself (no `settle` by hand), so the page needn't read xw
+        self.e.msgs[7] = dict(self.e.msgs[7], x="1 👍", xw=[["You", "👍"]])  # #7 is the mention
         run = self.e.run([msg(11, "Dee", "later", h=13, mi=40)])
         out = self.e.build(run, {"join": {"gear1106": [11]}})
-        self.assertIn("RX 1 (Ben: I have one, $120) reactions changed: 👍 You -> a Needs you mention", out)
-        quiet(catchup.restore, self.e.work)
-        out = self.e.build(run, {"join": {"gear1106": [11]}, "settle": [{"ref": 1, "answer": "You: 👍 (reaction)"}]})
-        self.assertNotIn("RX 1", out)
+        self.assertIn("SETTLED 7 by your reaction 👍", out)
+        self.assertIn(", 1 mention(s) settled", out)
+        self.assertNotIn("RX 7", out)
         ms = r(os.path.join(run, "out", "merged", "summary.json"))["mentions"]
-        self.assertEqual(ms, [{"note": "Ben offered one", "refs": [[1]], "answered": "You: 👍 (reaction)"}])
+        self.assertEqual(ms, [{"note": "Ben asked about the photo", "refs": [[7]], "answered": "You: 👍 (reaction)"}])
         self.assertEqual(self.recheck(11, None, None, None)["rxIds"], ["mid.8"], "a settled mention isn't rechecked")
 
+    def test_someone_elses_reaction_on_a_mention_is_named_not_settled(self):
+        self.e.msgs[7] = dict(self.e.msgs[7], x="1 👍", xw=[["Cy", "👍"]])
+        run = self.e.run([msg(11, "Dee", "later", h=13, mi=40)])
+        out = self.e.build(run, {"join": {"gear1106": [11]}})
+        self.assertIn("RX 7 (Ben: that one?) reactions changed: 👍 Cy -> a Needs you mention, still open", out)
+        self.assertNotIn("SETTLED", out)
+
     def test_relink_settles_a_mention_with_nothing_new(self):
-        out, d = self.relink({"settle": [{"ref": 1, "answer": "You: 👍 (reaction)"}]})
+        out, d = self.relink({"settle": [{"ref": 7, "answer": "You: 👍 (reaction)"}]})
         self.assertIn("1 mention(s) settled", out)
         self.assertEqual(r(os.path.join(d, "merged", "summary.json"))["mentions"][0]["answered"], "You: 👍 (reaction)")
         for spec, msg_re in (
             ({"settle": [{"ref": 5, "answer": "x"}]}, "no mention cites #5"),
-            ({"settle": [{"ref": 1, "answer": ""}]}, "one short line"),
+            ({"settle": [{"ref": 7, "answer": ""}]}, "one short line"),
         ):
             with self.assertRaisesRegex(AssertionError, msg_re):
                 self.relink(spec)
@@ -1190,19 +1199,19 @@ class TestLateReactions(unittest.TestCase):
         return catchup.recheck(self.e.work, *flags)
 
     def test_recheck_arguments(self):
-        # open question #8 (Ana) and the mention #1 (Ben), newest first; back to the marker, else the last refresh
+        # open question #8 (Ana) and the mention #7 (Ben), newest first; back to the marker, else the last refresh
         self.assertEqual(
             self.recheck(10, 4, None, "0123456789abcdef"),
             {
                 "rxBack": 6,
-                "rxIds": ["mid.8", "mid.1"],
+                "rxIds": ["mid.8", "mid.7"],
                 "rxSum": "0123456789abcdef",
-                "rxHave": {"mid.8": {}, "mid.1": {}},
+                "rxHave": {"mid.8": {}, "mid.7": {}},
             },
         )
         self.assertEqual(
             self.recheck(10, None, 7, None),
-            {"rxBack": 4, "rxIds": ["mid.8", "mid.1"], "rxHave": {"mid.8": {}, "mid.1": {}}, "rxFrom": "last"},
+            {"rxBack": 4, "rxIds": ["mid.8", "mid.7"], "rxHave": {"mid.8": {}, "mid.7": {}}, "rxFrom": "last"},
         )
         self.assertEqual(self.recheck(10, -1, None, None)["rxBack"], 0, "no marker, no last refresh: none")
         self.assertEqual(self.recheck(10, 10, 3, None)["rxBack"], 0, "caught up through the newest")
@@ -1212,27 +1221,27 @@ class TestLateReactions(unittest.TestCase):
         s["open"].append({"conv": "gear1106", "ask": 3, "to": "Ben", "note": ""})  # #3 is your own message
         w(os.path.join(self.e.work, "base", "summary.json"), s)
         al = r(os.path.join(self.e.work, "all.json"))
-        al[1]["d"] = "2026-11-02"  # four days before the newest
+        al[7]["d"] = "2026-11-02"  # four days before the newest
         w(os.path.join(self.e.work, "all.json"), al)
         self.assertEqual(self.recheck(10, None, None, None)["rxIds"], ["mid.8"])
 
     def test_168_reactions_not_confirmed_go_first(self):
         # meta/chat.rxWant: the messages of reactions the page still holds unconfirmed, read again before the questions
         out = self.recheck(10, None, None, None, ["mid.2", "mid.8", "", 5])
-        self.assertEqual(out["rxIds"], ["mid.2", "mid.8", "mid.1"], "first, once each; junk ignored")
+        self.assertEqual(out["rxIds"], ["mid.2", "mid.8", "mid.7"], "first, once each; junk ignored")
         many = ["mid.w%d" % k for k in range(25)]
         self.assertEqual(self.recheck(10, None, None, None, many)["rxIds"], many[: catchup.RX_IDS])
-        self.assertEqual(self.recheck(10, None, None, None, None)["rxIds"], ["mid.8", "mid.1"])
+        self.assertEqual(self.recheck(10, None, None, None, None)["rxIds"], ["mid.8", "mid.7"])
 
     def test_b95_the_stored_reactions_of_each_message_read_by_id(self):
         """B95 (#183): the helper compares each message it reads by id with what's stored (rxHave), instead of a digest
         that changed with which of them a run got to; an rxWant message gets none, so reading it always captures"""
         al = r(os.path.join(self.e.work, "all.json"))
         al[8] = dict(al[8], x="2 👍", xw=[["Cy", "👍"], ["You", "👍"]])
-        al[1] = dict(al[1], x="1 😂")
+        al[7] = dict(al[7], x="1 😂")
         w(os.path.join(self.e.work, "all.json"), al)
-        out = self.recheck(10, 4, None, "6:0123456789abcdef", ["mid.1"])
-        self.assertEqual(out["rxIds"], ["mid.1", "mid.8"])
+        out = self.recheck(10, 4, None, "6:0123456789abcdef", ["mid.7"])
+        self.assertEqual(out["rxIds"], ["mid.7", "mid.8"])
         self.assertEqual(out["rxHave"], {"mid.8": {"x": "2 👍", "xw": [["Cy", "👍"], ["You", "👍"]]}})
         self.assertNotIn("rxFrom", out, "a catch-up marker: the next run reads this run's range again too")
         self.assertEqual(self.recheck(10, None, 7, None)["rxFrom"], "last", "no marker: back to the last refresh only")
@@ -1257,6 +1266,181 @@ class TestLateReactions(unittest.TestCase):
             catchup.rx_sync(self.e.work, run)
 
 
+class TestAutoSettle(unittest.TestCase):
+    """B107, F54 D: `build` (and a relink that writes the summary) marks a mention answered when you reacted to it,
+    replied to it or wrote later in its conversation, so every count on the page reads that one mark."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.e = Env(self.t.name)
+        self.e.seed()
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def build(self, mentions, scenario=None, **kw):
+        spec = dict(SPEC, mentions=mentions, **kw)
+        run = self.e.run(scenario or SCENARIO)
+        out = self.e.build(run, spec)
+        return out, r(os.path.join(run, "out", "merged", "summary.json"))["mentions"], run
+
+    def test_your_reply_settles_it(self):
+        out, ms, _ = self.build(SPEC["mentions"])  # SCENARIO's #3 (yours) replies to #1
+        self.assertEqual(ms, [{"note": "Ben offered one", "refs": [[1]], "answered": "You: #3 (reply)"}])
+        self.assertIn("SETTLED 1 by #3 (your reply)", out)
+
+    def test_your_later_message_in_its_conversation_settles_it(self):
+        late = msg(11, "You", "sure, count me in", h=13, mi=40)
+        spec = dict(
+            join={"gear1106": [0, 1, 2, 3, 4, 5, 8, 9, 10, 11], "pics1106": [6, 7]},
+            links={"9": None, "10": [5, "i"], "11": None},
+            mentions=[{"note": "Cy said x", "refs": [[10]]}],
+        )
+        run = self.e.run(SCENARIO + [late])
+        out = self.e.build(run, dict(SPEC, **spec))
+        ms = r(os.path.join(run, "out", "merged", "summary.json"))["mentions"]
+        self.assertEqual(ms, [{"note": "Cy said x", "refs": [[10]], "answered": "You: #11 (later message)"}])
+        self.assertIn("SETTLED 10 by #11 (your later message in its conversation)", out)
+
+    def test_what_does_not_settle_it(self):
+        # #4 (Ana): your #3 came before it. #10 (Cy): your later message is in another conversation. #5 (Cy): after it
+        # come only other people's messages (#8-#10).
+        other = msg(11, "You", "unrelated", h=13, mi=40)
+        spec = dict(
+            newconvs=SPEC["newconvs"] + [{"id": "other1106", "title": "Other"}],
+            join={"gear1106": [0, 1, 2, 3, 4, 5, 8, 9, 10], "pics1106": [6, 7], "other1106": [11]},
+            links={"9": None, "10": [5, "i"], "11": None},
+            mentions=[
+                {"note": "Ana nice", "refs": [[4]]},
+                {"note": "Cy x", "refs": [[10]]},
+                {"note": "Cy me too", "refs": [[5]]},
+            ],
+        )
+        run = self.e.run(SCENARIO + [other])
+        out = self.e.build(run, dict(SPEC, **spec))
+        ms = r(os.path.join(run, "out", "merged", "summary.json"))["mentions"]
+        self.assertEqual(len(ms), 3)
+        self.assertFalse([x for x in ms if "answered" in x], ms)
+        self.assertNotIn("SETTLED", out)
+        self.assertNotIn("mention(s) settled", out)
+
+    def test_any_reaction_of_yours_settles_it_but_not_someone_elses_or_a_count(self):
+        sc = [dict(m) for m in SCENARIO]
+        sc[4]["xw"] = [["You", "😂"]]
+        sc[5]["xw"] = [["Ben", "👍"], ["Dee", "😂"]]
+        sc[10]["x"] = "2 👍"  # a count with no names settles nothing
+        mentions = [
+            {"note": "Ana nice", "refs": [[4]]},
+            {"note": "Cy me too", "refs": [[5]]},
+            {"note": "Cy x", "refs": [[10]]},
+        ]
+        out, ms, _ = self.build(mentions, sc)
+        by = {x["refs"][0][0]: x.get("answered") for x in ms}
+        self.assertEqual(by, {4: "You: 😂 (reaction)", 5: None, 10: None})
+        self.assertIn("SETTLED 4 by your reaction 😂", out)
+
+    def test_a_reaction_comes_before_a_reply(self):
+        sc = [dict(m) for m in SCENARIO]
+        sc[1]["xw"] = [["You", "👍"]]
+        _, ms, _ = self.build(SPEC["mentions"], sc)
+        self.assertEqual(ms[0]["answered"], "You: 👍 (reaction)")
+
+    def test_banter_is_kept_as_written_and_reported(self):
+        out, ms, _ = self.build([{"note": "Cy me too", "refs": [[5]], "answered": "nothing asked"}])
+        self.assertEqual(ms, [{"note": "Cy me too", "refs": [[5]], "answered": "nothing asked"}])
+        self.assertIn("SETTLED 5 nothing asked (your call: list it in the report)", out)
+        self.assertNotIn("mention(s) settled", out, "banter is your call, not the build's count")
+
+    def test_a_spec_mention_may_not_settle_itself_any_other_way(self):
+        run = self.e.run(SCENARIO)
+        before = self.e.state()
+        with self.assertRaisesRegex(AssertionError, 'may only be "nothing asked"'):
+            self.e.build(run, dict(SPEC, mentions=[{"note": "x", "refs": [[5]], "answered": "You: #3"}]))
+        self.assertEqual(self.e.state(), before, "WORK untouched")
+        self.assertFalse(os.path.exists(os.path.join(run, "out")))
+
+    def test_an_old_blocks_mention_is_settled_and_its_block_written(self):
+        msgs, th, sm = synth.chat(2500, seed=29)
+        conv = next(
+            c
+            for c in th["convs"]
+            if len(c["members"]) > 3
+            and msgs[c["members"][0]]["f"] != "You"
+            and any(msgs[i]["f"] == "You" for i in c["members"][2:])
+            and c["members"][0] < 900
+        )
+        ask = conv["members"][0]
+        # no link from a message of yours to it, and nothing of yours before the last one of the conversation
+        for k in [k for k, L in th["links"].items() if L[0] == ask]:
+            th["links"][k] = [ask, "c"] if msgs[int(k)]["f"] != "You" else [conv["members"][1], "c"]
+        sm["mentions"].append({"note": "old ask", "refs": [[ask]]})
+        live = Live(self.t.name, msgs, th, sm, "new")
+        live.bootstrap()
+        block = next(
+            b for b in live.db.docs["summary/current"]["blocks"] if "old ask" in str(live.db.docs["summary/" + b])
+        )
+        new = synth.more(2500, 20)
+        run = live.run(new)
+        out = live.build(run, tail_spec(th, new))
+        self.assertIn("SETTLED %d by" % ask, out)
+        self.assertIn(" mention(s) settled", out)
+        man = live.write(run)
+        made = [e["doc_id"] for bt in man["batches"] for e in bt]
+        self.assertTrue(any(m.startswith(block.split("-")[0] + "-") for m in made), (block, made))
+        self.assertTrue(all(x.get("answered") for x in live.db.merged()[1]["mentions"] if x["note"] == "old ask"))
+
+    def test_an_answered_mention_keeps_its_text(self):
+        run = self.e.run(SCENARIO)
+        spec = dict(
+            SPEC, mentions=[{"note": "Ben asked", "refs": [[7]]}], settle=[{"ref": 7, "answer": "You: by hand"}]
+        )
+        self.e.build(run, spec)
+        run = self.e.run([msg(11, "You", "ok", h=13, mi=40)])
+        out = self.e.build(run, {"join": {"pics1106": [11]}, "links": {"11": None}})
+        ms = r(os.path.join(run, "out", "merged", "summary.json"))["mentions"]
+        self.assertEqual(ms[0]["answered"], "You: by hand")
+        self.assertNotIn("SETTLED", out)
+
+    def relink(self, spec):
+        p = os.path.join(self.t.name, "relink.json")
+        w(p, spec)
+        run = os.path.join(self.t.name, "rrun")
+        shutil.rmtree(run, ignore_errors=True)
+        self.e.listing(run)
+        return quiet(catchup.relink, self.e.work, run, p), os.path.join(run, "out")
+
+    def test_a_relink_that_writes_the_summary_settles_too(self):
+        self.build([{"note": "Ben asked", "refs": [[7]]}, {"note": "Cy me too", "refs": [[5]]}])
+        al = r(os.path.join(self.e.work, "all.json"))
+        al[7] = dict(al[7], x="1 👍", xw=[["You", "👍"]])  # the page took your reaction after the build
+        w(os.path.join(self.e.work, "all.json"), al)
+        out, d = self.relink({"settle": [{"ref": 5, "answer": "You: by hand"}]})
+        self.assertIn("SETTLED 7 by your reaction 👍", out)
+        self.assertIn("2 mention(s) settled", out)
+        ms = {x["refs"][0][0]: x["answered"] for x in r(os.path.join(d, "merged", "summary.json"))["mentions"]}
+        self.assertEqual(ms, {7: "You: 👍 (reaction)", 5: "You: by hand"})
+
+    def test_a_relink_that_writes_only_threading_leaves_the_summary(self):
+        self.build([{"note": "Ben asked", "refs": [[7]]}])
+        al = r(os.path.join(self.e.work, "all.json"))
+        al[7] = dict(al[7], x="1 👍", xw=[["You", "👍"]])
+        w(os.path.join(self.e.work, "all.json"), al)
+        before = r(os.path.join(self.e.work, "base", "summary.json"))
+        out, d = self.relink({"relink": {"9": [8, "i"]}})
+        self.assertIn("relink ok: 1 change(s)", out)
+        self.assertNotIn("SETTLED", out)
+        self.assertFalse(os.path.exists(os.path.join(d, "merged", "summary.json")))
+        self.assertEqual(r(os.path.join(self.e.work, "base", "summary.json")), before)
+
+    def test_recheck_leaves_out_a_mention_the_build_settled(self):
+        self.build(SPEC["mentions"])
+        self.assertEqual(catchup.recheck(self.e.work, 10, None, None, None)["rxIds"], ["mid.8"])
+
+    def test_the_build_line_counts_them(self):
+        out, _, _ = self.build(SPEC["mentions"])
+        self.assertRegex(out, r"build ok: .*, 1 mention\(s\) settled\n")
+
+
 class TestScanArgs(unittest.TestCase):
     """#144: scan-args prints every argument step 3's `full` takes, the photo backfill's included, so a run can't skip
     it by working them out by hand."""
@@ -1265,7 +1449,8 @@ class TestScanArgs(unittest.TestCase):
         self.t = tempfile.TemporaryDirectory()
         self.e = Env(self.t.name)
         self.e.seed()
-        self.e.build(self.e.run(SCENARIO), SPEC)  # #0-#10 stored, #8 an open question, #1 a mention
+        # #0-#10 stored, #8 an open question, #7 a mention (SPEC's own, on #1, is settled by your reply #3: B107)
+        self.e.build(self.e.run(SCENARIO), dict(SPEC, mentions=[{"note": "Ben asked about the photo", "refs": [[7]]}]))
         self.run_dir = os.path.join(self.t.name, "scan")
         self.meta = {"lastI": 10, "anchorMids": ["mid.8", "mid.9", "mid.10"], "lastFromI": 7, "rxSum": "3:abc"}
 
@@ -1292,9 +1477,9 @@ class TestScanArgs(unittest.TestCase):
                 "stops": ["mid.10", "mid.9", "mid.8"],
                 "base": 10,
                 "rxBack": 4,
-                "rxIds": ["mid.8", "mid.1"],
+                "rxIds": ["mid.8", "mid.7"],
                 "rxSum": "3:abc",
-                "rxHave": {"mid.8": {}, "mid.1": {}},
+                "rxHave": {"mid.8": {}, "mid.7": {}},
                 "rxFrom": "last",
                 "names": [],
             },
@@ -1333,7 +1518,7 @@ class TestScanArgs(unittest.TestCase):
 
     def test_168_reactions_not_confirmed_are_read_again(self):
         self.meta["rxWant"] = ["mid.3"]
-        self.assertEqual(self.scan()[0]["rxIds"], ["mid.3", "mid.8", "mid.1"])
+        self.assertEqual(self.scan()[0]["rxIds"], ["mid.3", "mid.8", "mid.7"])
 
     def test_owed_photos_start_the_backfill_with_a_skip_list(self):
         self.meta["photosOwed"] = {"n": 2, "fromI": 6, "toI": 9, "at": "x"}
