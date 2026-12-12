@@ -25324,8 +25324,48 @@ async function oneCount() {
         __rt.write('outbox/' + id, Object.assign({ kind: 'react', i: 8, mid: 'mid.8', state: 'sent' }, extra)),
       [id, extra],
     );
+  /* with Trail on screen: its Summary's Needs you items, the strip's mentions of you, the column's count */
+  await mcPick(q, 'trail');
+  await until(q, () => document.querySelector('#h1').textContent === 'Trail Crew');
+  const trailSeen = () =>
+    q.evaluate(() => {
+      const nb = [...document.querySelectorAll('#v-summary .block')].find(b => /^Needs you/.test(b.textContent));
+      const st = [...document.querySelectorAll('#strip .stat')].find(s => /mentions of you/.test(s.textContent));
+      const m = /(\d+) needs? you/.exec(
+        (document.querySelector('#chat-list button[data-key="trail"] .cnt') || {}).textContent || '',
+      );
+      return {
+        items: nb ? nb.querySelectorAll('.item.mention').length : -1,
+        strip: st ? +st.querySelector('.n').textContent : -1,
+        col: m ? +m[1] : 0,
+      };
+    });
+  const trailIs = async (n, what) => {
+    const hit = await until(
+      q,
+      n =>
+        [...document.querySelectorAll('#v-summary .block')]
+          .find(b => /^Needs you/.test(b.textContent))
+          ?.querySelectorAll('.item.mention').length === n &&
+        +[...document.querySelectorAll('#strip .stat')]
+          .find(s => /mentions of you/.test(s.textContent))
+          ?.querySelector('.n').textContent === n,
+      n,
+      3000,
+    );
+    const t = await trailSeen();
+    ok(
+      !!hit && t.items === n && t.strip === n && t.col === n,
+      'B107: ' + what + ': Summary items, the strip and the column all read ' + n + ' ' + JSON.stringify(t),
+    );
+  };
+  await trailIs(1, 'with Trail on screen and no reaction');
   await row('r1', { emoji: '😂', queuedAt: '2026-11-26T10:00:00Z' });
   await until(q, () => S.outbox.length === 1);
+  await trailIs(
+    0,
+    'your 😂 sent from the page, written while Trail is open, leaves Needs you in the Summary and the strip too',
+  );
   ok(
     (await cnt()) === 0 && (await q.evaluate(() => ownReacted(8, S.outbox))) === true,
     'B107 (ownReacted): your 😂 sent from the page settles the mention (any emoji, not only a yes or no)',
@@ -25336,6 +25376,7 @@ async function oneCount() {
     (await cnt()) === 1 && (await q.evaluate(() => ownReacted(8, S.outbox))) === false,
     'B107 (ownReacted): a newer remove row takes it back: the mention needs you again',
   );
+  await trailIs(1, 'a newer remove row brings the mention back in the Summary and the strip too');
   await row('r3', { emoji: '👍', queuedAt: '2026-11-26T10:10:00Z' });
   await row('r4', { emoji: '👍', state: 'queued', remove: true, queuedAt: '2026-11-26T10:20:00Z' });
   await until(q, () => S.outbox.length === 4);

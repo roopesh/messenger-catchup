@@ -21391,9 +21391,20 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       },
       chunksIn,
     );
+    /* B107: the outbox decides whether a mention still needs you (ownReacted), so the strip, the Summary and the column
+       redraw when the set of messages you reacted to changes (the first snapshot counts), not for every queued reply */
+    let settledSig = null;
     on(db.collection("outbox"), q => {
       S.outbox = q.docs.map(d => Object.assign({ id: d.id }, d.data()));
       outboxChanged();
+      const sig = [...new Set(S.outbox.filter(o => o.kind === "react").map(o => o.i))]
+        .filter(i => ownReacted(i, S.outbox))
+        .sort((a, b) => a - b)
+        .join(",");
+      if (sig !== settledSig) {
+        settledSig = sig;
+        needsRedraw();
+      }
     });
     on(db.collection("rangeSummaries"), q => {
       S.rangeSums = {};
