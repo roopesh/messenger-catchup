@@ -2511,7 +2511,13 @@ class TestReactions(unittest.TestCase):
     def test_skill_says_when_to_read_it(self):
         skill = in_skill("SKILL.md")
         open_rule = re.search(r"^- `open`:.*$", skill, re.M).group(0)
-        self.assertIn("A reaction can answer, or settle a mention: `references/reactions.md`.", open_rule)
+        self.assertIn("when answered, a reaction too (`references/reactions.md`).", open_rule)
+        # B107, F54 D: build settles a mention you answered; banter that asks nothing is the run's call
+        mention_rule = re.search(r"^- `mentions`:.*$", skill, re.M).group(0)
+        self.assertIn("build settles the ones the user answered", mention_rule)
+        self.assertIn('`"answered":"nothing asked"`', mention_rule)
+        src = in_skill("scripts", "catchup.py")
+        self.assertIn("SETTLED %d nothing asked (your call: list it in the report)", src)
         self.assertIn('"see who reacted" (closed with Escape; never a click inside it)', skill)
         self.assertIn("`full` with them, a fresh `run` id and `me` (`ownerName`, `ownerAliases`)", skill)
         self.assertIn(

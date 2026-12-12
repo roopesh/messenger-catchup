@@ -2,6 +2,31 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.92.0] - 2026-12-11
+**Needs you settles itself, and every count agrees** (B107 #210, F54 #213), with the three fixes applied by hand to the owner's page on Dec 7 now in the page (B119 #233, F57 #234, F58 #235) and the second Mark read at the end of an opened thread kept (B123 #246). MINOR. Page 11.6; helper unchanged (5.6).
+
+### Added
+- **The build settles mentions** (F54 D, B107 A; `catchup.py`): `build`, and a `relink` that writes the summary, mark a mention `answered` when you reacted to a message it cites (any reaction of yours in `xw`: `"You: 👍 (reaction)"`), replied to it (`"You: #k (reply)"`) or wrote later in its conversation (`"You: #k (later message)"`), over the whole summary (so the first build after this release settles old ones too, rewriting the older blocks that held them). Each prints `SETTLED i by …`, and the `build ok:` line ends `, N mention(s) settled`. A count alone (`x`, no `xw`) settles nothing; one already `answered` is left as it is.
+- **Banter that asks nothing** (F54 D): a spec mention may carry `"answered":"nothing asked"`, and nothing else in that field (refused otherwise); the build prints `SETTLED i nothing asked (your call: list it in the report)`. Refresh `SKILL.md` says when (a laugh, joke, thanks, agreeing), in its `mentions` line.
+- **Groups** (F54): a comment you answered later in its thread (a later comment of yours, `gAnswered`) leaves the group's Needs you, and its unread reply notification with it; All chats loads a group's comments while the group has an unread mention or reply since its marker, so its count agrees.
+- **Conversations: Sort** (F58 #235): a Sort row under the filter, Newest first (default), Oldest first or Most messages (the messages since you caught up, ties newest first), remembered per device in `localStorage` (`mcSumSort`); the note under it names the order. Read (N) keeps the order.
+- **Photo viewer: swipe** (F57 #234): with two or more photos, a swipe or drag goes to the next or previous one, so does a sideways scroll (one step per gesture); a swipe never closes the viewer, a tap on the backdrop still does.
+- **Tests:** `TestAutoSettle` (13 cases) and the page sections `oneCount`, `groupAnswered`, `doneThenAnswered`, `markReadKeep`, `photoSwipe` and `sumSort`, none of which waits on a clock.
+
+### Changed
+- **One count from one source** (B107 A, `page.html`): the counts (a chat's Summary, its strip, its All chats card, the chat column, the Show row's total) read only the summary's `answered`, the outbox (a reaction of yours sent from the page, any emoji, settles at once: `ownReacted`) and `meta/needs`, never the loaded messages. A chat counts the same whichever chat is open (it used to differ between the chat on screen and the others), and the group's comments listener always redraws the column and the cards together. Open questions keep B69's yes-or-no rule from the loaded messages.
+- **Refresh `SKILL.md`** (19,986 of 20,000 bytes): the `open` and `mentions` lines are shorter and name the new rules; the references (`reactions.md`, `writing-the-build.md`, `database.md`, `chats.md`) follow.
+
+### Fixed
+- **Mark read scrolls the reader to the bottom** (B119 #233): a redraw anchored on the card just marked, which then moved into Read (N). The page now follows the first row or card on screen that stayed where it was (also for a Mark read from another device, and ✓ Done).
+
+### The hand fixes of Dec 7 on the owner's page
+- **Carried verbatim (code of the live page, retagged B119 and B123): B119 (the anchor that follows a card that stayed put) and B123** (a second Mark read beside "Close the thread" at the end of an opened thread in Summary and in a Needs you item).
+- **Built to spec, not carried: F57** (the live swipe waited on `Date.now()`, so a second sideways scroll within 450 ms was ignored and the 400 ms click guard was a timer; the viewer now ends a scroll gesture by the events' own times) **and F58** (the live sort ordered by the messages in the window and said "Most messages first."; it now orders by the conversation's newest message, and the note says "Most messages since you caught up first."). A reader whose browser stored the hand version's "Most messages" choice (`busy`) sees Newest first once.
+
+### Docs
+- README, STATUS (release line, Needs you, Catching up), DECISIONS (Needs you settles at the build), ARCHITECTURE, BACKLOG (rows B107, B119, F54, F57, F58 removed; a live check on L1), the skill references; the plan is `docs/plans/B107-F54.md`.
+
 ## [1.91.4] - 2026-12-11
 **A text-only tier for changes that touch no code** (B122 #244). PATCH (tooling: CLAUDE.md, skill text under `.claude/`, docs). Page 11.5 and helper 5.6 are unchanged; nothing under `plugin/skills/` changes.
 
