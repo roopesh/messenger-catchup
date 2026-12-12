@@ -62,6 +62,7 @@ Each entry has what was decided, why, and what was rejected.
 | Bullets ≤ 15 words, outcome ≤ 12, enforced by `catchup.py` | The user hates walls of text |
 | Open-question notes add context, never paraphrase the question | Avoids repetition |
 | Every message in exactly one conversation; links point backward (asserted) | Nothing is lost or double-counted |
+| Needs you settles at the build (owner, Dec 3 and 5, F54 D with the reaction note, B107 A, #213 #210): `catchup.py build` is the one place a mention is settled (it marks `answered` for any reaction of yours in `xw`, a reply of yours, or a later message of yours in its conversation; banter that asks nothing is Claude's call, `"answered":"nothing asked"`), so the page's counts read only `answered`, the outbox and `meta/needs`, never the loaded messages | One count per chat whichever chat is open: the page used to work answers out from the messages it had loaded, so the on-screen chat and All chats disagreed and the column and cards redrew at different times. Not chosen: F54 B and C (the settle left to Claude's judgment, a reach limit for "a later message"), B107 B and C |
 
 ## Helper userscript
 | Decision | Why | Rejected |

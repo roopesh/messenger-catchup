@@ -79,14 +79,14 @@ Before each run: `ArtifactData get` `meta/chat`, `threading/current` and `refres
 - `join`: every new message joins exactly one conversation. One per item or topic, sub-topics as `sections` (`references/writing-the-build.md` › Sections). Never make a catch-all bucket.
 - `newconvs`: `{id,title,tag,outcome,key}`. Ids must be new (a date suffix, such as `gear1106`).
 - `bullets`: ≤15 words each, the people's own words where useful, `refs` = the messages covered. `outcome` ≤12 words.
-- `open`: real unanswered asks only. Close them (`closeOpen` + `answered`) when someone answers. A reaction can answer, or settle a mention: `references/reactions.md`.
+- `open`: real unanswered asks only. Close them (`closeOpen` + `answered`) when answered, a reaction too (`references/reactions.md`).
 - `deals`: things actually offered or announced (sales, group buys, drops).
-- `mentions`: other people naming the user (`ownerAliases`) or replying to "You". The user's own messages are never mentions.
+- `mentions`: others naming the user (`ownerAliases`) or replying to "You"; build settles the ones the user answered. Banter that asks nothing (a laugh, joke, thanks, agreeing): `"answered":"nothing asked"`.
 - Names as the page shows them: "Full Name (nickname)" when known (`fn`, `people/index`). Tell people apart by `fn`, not `f` alone. `f`, `r` and the outbox's `to` stay as Messenger shows them (replies match on them).
 - Neutral wording; no gendered pronouns unless the person used them.
 
 ## catchup.py
-Run it as `python3 ${CLAUDE_SKILL_DIR}/scripts/catchup.py` (written `catchup.py` below). `catchup.py restore WORK` undoes the last build or relink (WORK keeps one step in `WORK/prev`). SPEC keys: `join`, `links` (types `r`, `rq`, `rg`, `i`, `c`, or `null`), `relink` (same, for messages already built), `move`, `newconvs`, `bullets`, `outcome`, `key`, `deals`, `dealEdit` (add `index` or `ref` when a conversation has more than one deal), `open`, `closeOpen`, `answered`, `mentions`, `settle`, `daySummaries`. It stops on a spec that breaks a rule, naming it (all its checks: `references/writing-the-build.md` › What catchup.py checks).
+Run it as `python3 ${CLAUDE_SKILL_DIR}/scripts/catchup.py` (written `catchup.py` below). `catchup.py restore WORK` undoes the last build or relink (WORK keeps one step in `WORK/prev`). SPEC keys: `join`, `links` (a type above, or `null`), `relink` (same, for messages already built), `move`, `newconvs`, `bullets`, `outcome`, `key`, `deals`, `dealEdit` (add `index` or `ref` when a conversation has more than one deal), `open`, `closeOpen`, `answered`, `mentions`, `settle`, `daySummaries`. It stops on a spec that breaks a rule, naming it (all its checks: `references/writing-the-build.md` › What catchup.py checks).
 - **Fixing a link with nothing new to build:** write `{"relink":{"i":[parent,type]}}` (or `null` to unlink), `list threading` (limit 1000) into a fresh RUN, run `python3 catchup.py relink WORK RUN spec.json`, then write what `RUN/out/manifest.json` lists, as in step 7 (a refused write included). Tell the user what changed.
 
 ## Method ideas

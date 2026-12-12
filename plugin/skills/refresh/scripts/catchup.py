@@ -150,8 +150,11 @@ SPEC (JSON): {"join":{"convid":[i,...]}, "links":{"i":[parent,"r|rq|rg|i|c"] or 
   "dealEdit":{"convid":{"text":"...","addRefs":[...],"addClaims":[{i,who,n}],"removeClaims":[i],
   "status":"sold"|"pending"|null,"statusAt":i,"index":n,"ref":i}} (index or ref only when the conv has several deals;
   ref: a message of the deal; index is refused where the same spec moves or adds deals), "open":[{conv,ask,to,note}], "closeOpen":[ask,...],
-  "answered":[{conv,ask,answer,refs}], "mentions":[{"note","refs":[[i],...]}], "settle":[{ref,answer}] (B69: the
-  mentions citing ref get `answered`, the user's own yes or no reaction, and leave the page's Needs you),
+  "answered":[{conv,ask,answer,refs}], "mentions":[{"note","refs":[[i],...],"answered"?:"nothing asked"}] (the
+  "answered" only for banter that asks nothing: a laugh, joke, thanks, agreeing; build, and a relink that writes the
+  summary, settle every unsettled mention the user reacted to, replied to or wrote after in its conversation:
+  SETTLED lines), "settle":[{ref,answer}] (B69: the mentions citing ref get `answered` by hand, and leave the page's
+  Needs you),
   "daySummaries":{"YYYY-MM-DD":{"sections":[{"h":"heading","bullets":[["text",[refs]],...]}],"open":[["text",[refs]],
   ...]}} (a day's fuller summary, F29: at least one section, each a one-line heading and at least one bullet; "open"
   (optional, [] when nothing is) what's still open; every bullet one line of plain text, no length cap, citing at least
@@ -2008,7 +2011,7 @@ def relink(work, run, specp):
     stored = {m["i"]: m for m in _load(work + "/all.json")}
     before = copy.deepcopy(t["links"])
     relinked = _relink(t, sp, stored, st["base"])
-    moves, dropped, touched = 0, {}, set()
+    moves, dropped, touched, settled = 0, {}, set(), 0
     if sp.get("move") or edits:
         homes = [d["conv"] for d in s["deals"]]
         if sp.get("move"):
@@ -2020,6 +2023,7 @@ def relink(work, run, specp):
         _deal_edits(sp, s, C, stored, _gained(s, homes, sp, st))
         _close_open(sp, s)
         _settle(sp, s)
+        settled = _auto_settle(t, s, stored)
         seen = collections.Counter(x for cv in t["convs"] for x in cv["members"])
         assert all(v == 1 for v in seen.values()), ("internal error: a message in two conversations", seen)
         _check_summary(t, s, stored)
@@ -2056,7 +2060,7 @@ def relink(work, run, specp):
                     (sum(len(b) for b in (sp.get("bullets") or {}).values()), "bullet(s)"),
                     (len(sp.get("dealEdit") or {}), "dealEdit(s)"),
                     (len(sp.get("closeOpen") or []), "question(s) closed"),
-                    (len(sp.get("settle") or []), "mention(s) settled"),
+                    (len(sp.get("settle") or []) + settled, "mention(s) settled"),
                 )
                 if n
             ),
@@ -2096,7 +2100,8 @@ def _chunk_msgs(path):
 
 def _rx_hints(rxnew, s, pool):
     """B69: an open question whose asking message's reactions changed since it was stored, still open after this spec:
-    the reaction may answer it (references/reactions.md)."""
+    the reaction may answer it (references/reactions.md). A mention still unanswered after _auto_settle is not settled by a
+    reaction of yours, so it is named only for someone else's."""
     still = {o["ask"]: o for o in s["open"]}
     named = {i for x in s["mentions"] if not x.get("answered") for i in _nums(x.get("refs") or [])}
     for i in sorted(rxnew):
@@ -2109,8 +2114,8 @@ def _rx_hints(rxnew, s, pool):
             )
         if i in named:
             print(
-                "RX %d (%s: %s) reactions changed: %s -> a Needs you mention: if it's your own yes or no, settle it "
-                "(references/reactions.md; restore, then build again)" % (i, m.get("f", "?"), _short(m), who)
+                "RX %d (%s: %s) reactions changed: %s -> a Needs you mention, still open: build settles it only for a "
+                "reaction of yours (references/reactions.md)" % (i, m.get("f", "?"), _short(m), who)
             )
 
 
@@ -2134,6 +2139,47 @@ def _settle(sp, s):
         assert hit, "settle: no mention cites #%s" % i
         for x in hit:
             x["answered"] = ans.strip()
+
+
+def _auto_settle(t, s, pool):
+    """B107, F54: every mention not yet answered that the user reacted to, replied to or wrote after in its
+    conversation is marked answered, so every count reads that mark (the page never works it out from loaded
+    messages). In order, the first that holds: (1) a message it cites carries a reaction of yours in `xw` (any emoji; a
+    count alone, `x`, settles nothing), (2) a message of yours is threaded to a cited one as a reply (`r`, `rq`, `rg`,
+    `i`), the earliest, (3) a message of yours after the newest cited one in the same conversation, the earliest. A
+    mention already `answered` is left as it is. Returns how many it settled."""
+    where = {i: c["id"] for c in t["convs"] for i in c["members"]}
+    members = {c["id"]: sorted(c["members"]) for c in t["convs"]}
+    links = t["links"]
+    done = 0
+    for n, x in enumerate(s["mentions"]):
+        refs = sorted(set(_nums(x.get("refs") or [])))
+        if x.get("answered") or not refs:
+            continue
+        ans, how, at = None, None, refs[-1]
+        for r in refs:  # 1. your reaction
+            mine = [w[1] for w in (pool.get(r) or {}).get("xw") or [] if w and w[0] == "You"]
+            if mine:
+                ans, how, at = "You: %s (reaction)" % mine[0], "by your reaction %s" % mine[0], r
+                break
+        if ans is None:  # 2. your reply
+            ks = sorted(
+                int(k)
+                for k, L in links.items()
+                if L and L[0] in refs and L[1] in ("r", "rq", "rg", "i") and (pool.get(int(k)) or {}).get("f") == "You"
+            )
+            if ks:
+                ans, how, at = "You: #%d (reply)" % ks[0], "by #%d (your reply)" % ks[0], links[str(ks[0])][0]
+        if ans is None:  # 3. your later message in its conversation
+            cid = where.get(refs[-1])
+            ks = [k for k in members.get(cid, []) if k > refs[-1] and (pool.get(k) or {}).get("f") == "You"]
+            if ks:
+                ans, how = "You: #%d (later message)" % ks[0], "by #%d (your later message in its conversation)" % ks[0]
+        if ans is not None:
+            x["answered"] = ans
+            done += 1
+            print("SETTLED %d %s" % (at, how))
+    return done
 
 
 RX_DAYS = 3  # B69: rxIds reach back this many days before the newest stored message ...
@@ -2721,6 +2767,14 @@ def build(work, run, specp):
                 k,
                 x.get("note"),
             )
+        if "answered" in x:
+            assert x["answered"] == "nothing asked", (
+                'a spec mention\'s "answered" may only be "nothing asked" '
+                "(build settles replies, later messages and reactions itself)"
+            )
+            print(
+                "SETTLED %d nothing asked (your call: list it in the report)" % max(_nums(x.get("refs") or []) or [0])
+            )
     open_asks = {o["ask"] for o in s["open"]}
     for k in sp.get("closeOpen", []):
         assert k in open_asks, "closeOpen: no open question asks at #%s" % k
@@ -2732,6 +2786,7 @@ def build(work, run, specp):
     s["answered"] = sp.get("answered", []) + s["answered"]
     s["mentions"] = sp.get("mentions", []) + s["mentions"]
     _settle(sp, s)
+    settled = _auto_settle(t, s, pool)
     s["toI"] = ids[-1]
     _rx_hints(rxnew, s, pool)
     cm = _check_summary(t, s, pool)
@@ -2769,7 +2824,7 @@ def build(work, run, specp):
         st["chunks"] = sorted(set(chunks) | starts)
     _dump(st, work + "/state.json")
     print(
-        "build ok: #%d-#%d | %s | %s | %s | %s | next STOPS=%s"
+        "build ok: #%d-#%d | %s | %s | %s | %s | next STOPS=%s%s"
         % (
             ids[0],
             ids[-1],
@@ -2778,6 +2833,7 @@ def build(work, run, specp):
             reported,
             captioned,
             json.dumps(st["stops"]),
+            ", %d mention(s) settled" % settled if settled else "",
         )
     )
     print("write: " + told)
