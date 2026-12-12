@@ -11,7 +11,7 @@ One entry per release. Every merged PR is a release: it bumps `VERSION` and adds
 - **Groups** (F54): a comment you answered later in its thread (a later comment of yours, `gAnswered`) leaves the group's Needs you, and its unread reply notification with it; All chats loads a group's comments while the group has an unread mention or reply since its marker, so its count agrees.
 - **Conversations: Sort** (F58 #235): a Sort row under the filter, Newest first (default), Oldest first or Most messages (the messages since you caught up, ties newest first), remembered per device in `localStorage` (`mcSumSort`); the note under it names the order. Read (N) keeps the order.
 - **Photo viewer: swipe** (F57 #234): with two or more photos, a swipe or drag goes to the next or previous one, so does a sideways scroll (one step per gesture); a swipe never closes the viewer, a tap on the backdrop still does.
-- **Tests:** `TestAutoSettle` (13 cases) and the page sections `oneCount`, `groupAnswered`, `doneThenAnswered`, `markReadKeep`, `photoSwipe` and `sumSort`, none of which waits on a clock.
+- **Tests:** the stand-in refuses the 65th live listener with `resource_exhausted`, as claude.ai does (`opts.subCap`, `opts.snapLag` for a first snapshot's round trip), and `groupAnswered` opens six chats with a summary across them and fails if any listener is refused (it failed on the page before the fix: refused 10, Gear Swap 3, All chats 6). `TestAutoSettle` (13 cases) and the page sections `oneCount`, `groupAnswered`, `doneThenAnswered`, `markReadKeep`, `photoSwipe` and `sumSort`, none of which waits on a clock.
 
 ### Changed
 - **One count from one source** (B107 A, `page.html`): the counts (a chat's Summary, its strip, its All chats card, the chat column, the Show row's total) read only the summary's `answered`, the outbox (a reaction of yours sent from the page, any emoji, settles at once: `ownReacted`) and `meta/needs`, never the loaded messages. A chat counts the same whichever chat is open (it used to differ between the chat on screen and the others), and the group's comments listener always redraws the column and the cards together. Open questions keep B69's yes-or-no rule from the loaded messages.
@@ -19,6 +19,8 @@ One entry per release. Every merged PR is a release: it bumps `VERSION` and adds
 
 ### Fixed
 - **Mark read scrolls the reader to the bottom** (B119 #233): a redraw anchored on the card just marked, which then moved into Read (N). The page now follows the first row or card on screen that stayed where it was (also for a Mark read from another device, and ✓ Done).
+
+- **All chats loads a group's comments on first load** (F54, found on the claude.ai bench; `page.html`): claude.ai allows 64 live listeners per view and refuses the 65th with `resource_exhausted`, which the page's listeners swallow. With five chats and a summary across chats, the first load read every chat at once through one-shot listeners (`snapOnce`, about 23 at a time on top of 42 held) and the group's comments, the last to subscribe, were refused: Gear Swap and All chats counted an answered reply until the group was opened. `snapOnce` now runs at most four at a time (the others wait), so the first load peaks near 47.
 
 ### The hand fixes of Dec 7 on the owner's page
 - **Carried verbatim (code of the live page, retagged B119 and B123): B119 (the anchor that follows a card that stayed put) and B123** (a second Mark read beside "Close the thread" at the end of an opened thread in Summary and in a Needs you item).

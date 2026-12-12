@@ -111,6 +111,7 @@ function runtime(seed) {
   const sub = (k, cb) => {
     if (!subs.has(k)) subs.set(k, []);
     subs.get(k).push(cb);
+    peakSubs = Math.max(peakSubs, liveSubs());
     return () => {
       const l = subs.get(k) || [];
       if (l.indexOf(cb) >= 0) l.splice(l.indexOf(cb), 1);
@@ -151,6 +152,19 @@ function runtime(seed) {
   const snapFail = (k, err) => {
     if (!(opts.snapFail || []).includes(k)) return false;
     setTimeout(() => err && err(Object.assign(new Error('injected listener failure'), { code: 'unavailable' })), 0);
+    return true;
+  };
+  /* The real runtime allows 64 live listeners per view (db.d.ts: the 65th calls its error callback with
+     resource_exhausted, and the page was never told otherwise); opts.subCap changes it. A page that holds more than
+     that loses the late ones silently (B107: All chats never loaded a group's comments on a page with five chats). */
+  const liveSubs = () => [...subs.values()].reduce((n, l) => n + l.length, 0);
+  let peakSubs = 0;
+  /* opts.snapLag ms: a listener's first snapshot takes that long, as a round trip to claude.ai does (0: the next tick) */
+  const refusedSubs = [];
+  const subFull = err => {
+    if (liveSubs() < (opts.subCap ?? 64)) return false;
+    refusedSubs.push(liveSubs());
+    setTimeout(() => err && err(Object.assign(new Error('subscription cap'), { code: 'resource_exhausted' })), 0);
     return true;
   };
   /* opts.snapHold: ['c:<collection>']: a new listener's first snapshot waits until __rt.releaseSnap(key) (a slow load,
@@ -225,9 +239,9 @@ function runtime(seed) {
         return { acquired: true, version: 1, expiresAt: new Date(exp).toISOString(), holder: o.holder };
       },
       onSnapshot: (cb, err) => {
-        if (snapFail('d:' + p, err)) return () => {};
+        if (snapFail('d:' + p, err) || subFull(err)) return () => {};
         const un = sub('d:' + p, cb);
-        setTimeout(() => cb(docSnap(p)), 0);
+        setTimeout(() => cb(docSnap(p)), opts.snapLag || 0);
         return un;
       },
     };
@@ -251,10 +265,10 @@ function runtime(seed) {
       return { docs, size: docs.length, empty: !docs.length };
     },
     onSnapshot: (cb, err) => {
-      if (snapFail('c:' + c, err)) return () => {};
+      if (snapFail('c:' + c, err) || subFull(err)) return () => {};
       const un = sub('c:' + c, cb);
       if (snapHeld('c:' + c, cb)) return un;
-      setTimeout(() => cb(collSnap(c, opts.snapPage)), 0);
+      setTimeout(() => cb(collSnap(c, opts.snapPage)), opts.snapLag || 0);
       return un;
     },
   });
@@ -553,6 +567,9 @@ function runtime(seed) {
     },
     blobText: async id => (blobs.has(id) ? blobs.get(id).text() : null),
     /* the live listeners, by 'c:<collection>' or 'd:<path>' (F1) */
+    liveListeners: liveSubs,
+    peakListeners: () => peakSubs,
+    refusedListeners: () => refusedSubs.slice(),
     listeners: () => Object.fromEntries([...subs].filter(([, l]) => l.length).map(([k, l]) => [k, l.length])),
     /* opts.snapHold: lets that listener's first snapshot through (B94) */
     releaseSnap,
@@ -23234,6 +23251,23 @@ async function caughtUp() {
     },
     extra: {
       'allchats/summary': sumDoc(ago(60)),
+      ...Object.fromEntries(
+        ['chess', 'club'].map(k => [
+          'meta/chat-' + k,
+          {
+            key: k,
+            lastI: 3,
+            caughtUpI: 1,
+            markerMode: 'caught',
+            lastRefresh: 'Fri 9:10 AM',
+            thread: k === 'chess' ? '7171' : '8181',
+            chatUrl: 'https://www.facebook.com/messages/t/' + (k === 'chess' ? '7171' : '8181') + '/',
+            threadName: k === 'chess' ? 'Chess Club' : 'Film Club',
+            shortName: k === 'chess' ? 'Chess' : 'Film',
+            chunkSize: 82,
+          },
+        ]),
+      ),
       'meta/chat-gear': {
         kind: 'group',
         key: 'gear',
@@ -25378,6 +25412,24 @@ async function groupAnswered() {
   ];
   const seed = {
     chats: {
+      club: {
+        name: 'Film Club',
+        tag: 'Film',
+        color: 1,
+        order: 5,
+        state: 'active',
+        thread: '8181',
+        url: 'https://www.facebook.com/messages/t/8181/',
+      },
+      chess: {
+        name: 'Chess Club',
+        tag: 'Chess',
+        color: 4,
+        order: 4,
+        state: 'active',
+        thread: '7171',
+        url: 'https://www.facebook.com/messages/t/7171/',
+      },
       gear: {
         kind: 'group',
         name: 'Gear Swap',
@@ -25393,6 +25445,15 @@ async function groupAnswered() {
       },
     },
     extra: {
+      /* the summary across chats cites a chat, which makes All chats read every chat at once (xCtxs) while the page
+         subscribes to the rest: claude.ai's 64 live listeners per view were passed, and the group's comments, the last
+         to subscribe, were refused with resource_exhausted (the stand-in's subCap does the same) */
+      'allchats/summary': {
+        at: LI,
+        run: LI,
+        points: [{ h: 'Needs you', t: 'Dee asked about a tripod [cam#2, trail#4].' }],
+        chats: { trail: 'new', cam: 'new', book: 'new' },
+      },
       'meta/chat-gear': {
         kind: 'group',
         key: 'gear',
@@ -25420,7 +25481,19 @@ async function groupAnswered() {
       ['gear_comments/p' + PID]: { pid: PID, comments },
     },
   };
-  const p = await mcOpen(seed);
+  const p = await mcOpen(Object.assign(seed, { opts: { snapLag: 40 } }));
+  /* six chats and the summary across them: All chats' first load stays inside the 64 live listeners claude.ai allows
+     (the stand-in refuses the 65th, as claude.ai does, and a first snapshot takes snapLag ms, as a round trip does) */
+  await until(p, () => XD.v > 0);
+  const [peak, refused] = await p.evaluate(() => [__rt.peakListeners(), __rt.refusedListeners().length]);
+  ok(
+    refused === 0,
+    'F54: All chats’ first load never passes the 64 listeners claude.ai allows (peak ' +
+      peak +
+      ', refused ' +
+      refused +
+      ')',
+  );
   /* All chats first: the group is not on screen, and nothing in meta/needs asks for its comments */
   const gearCount = () => p.evaluate(() => needsOf(S.chats.find(c => c.key === 'gear')).length);
   ok(

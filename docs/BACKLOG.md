@@ -13,6 +13,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
 | B120 | P2 | bug | The run Chrome's helper reported 5.6 on Dec 7 and 5.2 on Dec 10, so helper 5.5 and 5.6 changes can't run live (#241) |
+| B124 | P3 | bug | The page passes claude.ai's 64-listener cap at about ten chats, and a refused listener is silent (#248) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -41,6 +42,10 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Seen:** the Chrome picked for runs reported helper 5.6 on Dec 7 and 5.2 on Dec 10 (`meta/chat.versions.browsers.<id>.helper`); the other Chrome last reported 5.1 on Dec 1. The version went down, so it isn't a missed update.
 - **Why it matters:** helper 5.5 and 5.6 changes can't run live on a 5.2 helper, so their live checks and the one-time page fixes held on the board stay on hold.
 - **Cause:** not known. Candidates: Tampermonkey reinstalled or reset the script from an older copy; auto-update off. Needs the version Tampermonkey shows on that Chrome, which only the owner can see. Diagnosis first; a fix only if the helper is at fault.
+
+### B124 · P3 · The page passes claude.ai's 64-listener cap at about ten chats (#248)
+- **Seen:** found with F54 on the bench: five chats held 42 listeners, and All chats reading every chat at once opened 23 more, so the group's comments listener was refused with `resource_exhausted`, which the page ignores. v1.92.0 runs those reads four at a time (the first load peaks near 47).
+- **Left:** each chat other than the first adds 4 listeners (meta, summary, outbox, needs) on top of 23 at boot, so the steady count passes 64 at about ten chats. Not needed at five. A fix: fewer listeners per chat, or listeners only for the chats shown, and an error callback that says so on the page. See LEARNINGS › Testing.
 
 ## Risks
 

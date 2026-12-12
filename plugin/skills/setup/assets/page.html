@@ -10450,24 +10450,41 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   const xChats = () => S.chats.filter(c => isLive(c) && !isGroup(c) && inAllSummary(c));
   let xturns = [];
   const X_WAIT = 20000; /* a chat whose data doesn't come within this is left out of the question */
-  /* the first snapshot of a listener, then it stops: what the page's own listeners would read */
+  /* the first snapshot of a listener, then it stops: what the page's own listeners would read. claude.ai allows 64 live
+     listeners per view and answers the 65th with resource_exhausted, which the page's own listeners swallow: reading
+     every chat at once (5 chats at about 8 each, on top of the 40 or so held) used to push a late one over (B107:
+     All chats never loaded a group's comments). So at most SNAP_MAX of these run at once, the rest wait their turn. */
+  const SNAP_MAX = 4;
+  let snapLive = 0;
+  const snapQ = [];
   function snapOnce(ref) {
     return new Promise((res, rej) => {
-      let done = false,
-        un = null;
-      const end = (s, e) => {
-        if (done) return;
-        done = true;
-        clearTimeout(t);
-        setTimeout(() => typeof un === "function" && un(), 0);
-        if (e) rej(e);
-        else res(s);
+      const run = () => {
+        snapLive++;
+        let done = false,
+          un = null;
+        const end = (s, e) => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          setTimeout(() => typeof un === "function" && un(), 0);
+          snapLive--;
+          if (snapQ.length) snapQ.shift()();
+          if (e) rej(e);
+          else res(s);
+        };
+        const t = setTimeout(() => end(null, new Error("timed out")), X_WAIT);
+        try {
+          un = ref.onSnapshot(
+            s => end(s),
+            e => end(null, e || new Error("read failed")),
+          );
+        } catch (e) {
+          end(null, e);
+        }
       };
-      const t = setTimeout(() => end(null, new Error("timed out")), X_WAIT);
-      un = ref.onSnapshot(
-        s => end(s),
-        e => end(null, e || new Error("read failed")),
-      );
+      if (snapLive < SNAP_MAX) run();
+      else snapQ.push(run);
     });
   }
   /* what one chat gives a question across chats: {c, key, msgs, byI, caps, P, daySums, digests, threading, err?} */
