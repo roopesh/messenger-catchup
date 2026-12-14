@@ -13,7 +13,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
 | B124 | P3 | bug | The page passes claude.ai's 64-listener cap at about ten chats, and a refused listener is silent (#248) |
-| B125 | P2 | bug | The big-path workflow counts a deferred bench check as a result and waits for the bench window inside an agent turn (#249) |
 | B126 | P2 | bug | Group post comments: replies are drawn above the comment they answer (#252) |
 | B129 | P3 | bug | A photo group stored as "<Name> sent N photos": the label isn't cleared like "N images attached" (#254) |
 | B130 | P1 | bug | A large capture paste is silently ignored: no toast, `lastImport` unchanged (#255); awaiting decision |
@@ -32,6 +31,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F56 | P3 | feature | Scheduled runs don't record their token cost, so what they cost is a guess (#232) |
 | F59 | P2 | feature | Group post photos are only a count (`📷 4 photos`): their photos are never stored or shown (#236) |
 | F60 | P2 | feature | The `mc` board and triage verbs were report-only: "check the board" is now intake, triage and board updates, and triage does its own testing and ends in clear board cards (#240) |
+| F61 | P3 | feature | The bench check's :20 to :52 window rule was made for the hourly scheduled runs, which are paused: keep, widen or drop it (#257) |
 | B127 | P3 | feature | By day: the message links (the `#123` ids) get in the way when reading: ids appear on hover, a tap on a phone (#253) |
 
 ## Bugs
@@ -45,12 +45,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 ### B124 · P3 · The page passes claude.ai's 64-listener cap at about ten chats (#248)
 - **Seen:** found with F54 on the bench: five chats held 42 listeners, and All chats reading every chat at once opened 23 more, so the group's comments listener was refused with `resource_exhausted`, which the page ignores. v1.92.0 runs those reads four at a time (the first load peaks near 47).
 - **Left:** each chat other than the first adds 4 listeners (meta, summary, outbox, needs) on top of 23 at boot, so the steady count passes 64 at about ten chats. Not needed at five. A fix: fewer listeners per chat, or listeners only for the chats shown, and an error callback that says so on the page. See LEARNINGS › Testing.
-
-### B125 · P2 · The big-path workflow counts a deferred bench check as a result (#249)
-- **Tier:** small (workflow script and agent text; no page, helper or database change). Built in v1.92.1 (#249 closes with it).
-- **Seen (B107 + F54 build, PR #247):** the bench check was deferred in fix round 1 because it was outside the :20 to :52 window and the builder's turn ended during the wait. In fix round 2 the push touched no page file, so the "bench not re-run" rule carried the deferral forward as the last bench result, and the evaluator returned RE-PLAN; the build then waited about 8 hours for the next window. The check, run on a real window, found a real bug.
-- **Fix:** a bench result counts only if it reports S1 to S9 style outcomes (`mc-build-item.js`, `mc-eval.md`, `mc-test.md`); a deferral stays open and the bench runs again next round even when the push touched no page file; the workflow's own loop waits for :20 and never starts the bench agent outside :20 to :51, or returns `bench-deferred`. `mc-small-change.js` has no bench step, so it needed nothing.
-- **Left:** revisiting the window rule itself now that the hourly task is paused (issue #249, point 3), and the live check: the next big-path build's bench (a deferral returns `bench-deferred` and a resume runs it, instead of stalling the build). Verified: the wait command's shell loop probed on macOS Dec 14; the rest unproven: test planned.
 
 ### B126 · P2 · Group post comments: replies are drawn above the comment they answer (#252)
 - **Tier:** Big (page.html, and stored comment numbers). **Decided (owner, Dec 13): B**, draw each reply under its parent and renumber the stored comments parent-first.
@@ -126,6 +120,11 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 - **Fix:** `board` runs `mc-board`, which applies its own board writes (pinned, read back from `items` and `decisions`), then triages every new or untiered open issue and unanswered note, then reports; `triage` runs the testing, experiments and prototypes itself and ends with each decision as a board card; `mc-board` writes only the board's collections, never the owner's page; CLAUDE.md states both rules.
 - **Left:** that a real "check the board" in the owner's session does all three. Verified: unproven: test planned.
 
+### F61 · P3 · Revisit the bench's :20 to :52 window rule (#257)
+- **Tier:** Text-only or Small (agent text and the wait in `.claude/workflows/mc-build-item.js`); not sized or decided yet.
+- **Why:** `mc-test.md` runs the bench only between :20 and :52 of the owner's local hour, a rule made for the hourly scheduled runs; with that task paused the window may be wider or unnecessary. Split from #249 (point 3), whose other points shipped in v1.92.1.
+- **Ask:** keep, widen or drop the window; then change `mc-test.md` and the workflow's wait to match.
+
 ### B127 · P3 · By day: let the reader hide the message links (#253)
 - **Tier:** Big (page.html). **Decided (owner, Dec 13): B**, the ids appear on hover, and on a tap on a phone (no hover there).
 - **Request (Dec 13):** the `#123` ids on By day get in the way when reading but are useful when replying; a group's By day shows `#pN/cM` the same way. Options were A (a toggle, remembered per device), B (hover, tap on a phone), C (tap to reveal). Fits the next page release.
@@ -191,6 +190,7 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 
 ### L1 · P3 · Live checks still to do
 Gathered from finished items when they were removed (Nov 14). The item each came from is in brackets; CHANGELOG.md has its history.
+- **The bench is not skipped on a deferral (B125 #249, v1.92.1), on the next big-path build:** a deferral or an out-of-window start returns `bench-deferred` and a resume runs the bench, instead of stalling the build or an evaluator RE-PLAN. Verified: the wait command's shell loop probed on macOS Dec 14; the rest unproven: test planned.
 - **Needs you settles itself, and the Dec 7 hand fixes folded in (B107 #210, F54 #213, B119 #233, F57 #234, F58 #235, B123 #246, v1.92.0, page 11.6), on the owner's page once `meta/chat.pageVersion` is 11.6 and a run has built:** the build output's `SETTLED` lines and `, N mention(s) settled` for the mentions the owner answered (reaction, reply or a later message; the first build after the release also settles old ones, in older summary blocks); the chat column, All chats' card and the Show row's total agree for each chat whichever chat is open; a group comment answered later in its thread is not in the group's Needs you or All chats' count; Mark read keeps the reader's place, the thread-end Mark read works, Conversations' Sort row and the photo swipe behave as they did by hand.
 - **Photos looked at again, and why (B112 #221, B110 #217, v1.91.1, helper 5.6, page 11.5), on the owner's page once a Chrome reports helper 5.6:** the next run whose capture looks again shows `looked again N (got M)` in its capture summary, and a photo it got is stored; the next photo the capture still can't get names its reason in the run's warning and report (`photo(s) not captured: #i (why)`); a `blob`, `other-host` or `no-match` reason gets filed as a new item (Messenger changed how it shows photos). The manual posting path (B110) has no live check: the owner's runs post with the helper (`helperPost`).
 - **How a run ends (B114 #223, B113 #222, B109 #214, v1.91.0, page 11.4), on the owner's page once `meta/chat.pageVersion` is 11.4:** B114: a day of scheduled runs, a reply-check post included, leaves no new Chrome tab group in the owner's Chrome (each run's log shows `tabs_close_mcp` after its last write, `run-plan` printing `tabs` and `photosUntil`, and no start-of-run tidy); a run with photos ends `done` or reports the photos left owed, and their `tries` don't rise. The groups left before the release are the owner's to close once. B113: the next run that ends `why:"error"` records `stop` `{why, chat, msg}` with no ids, the run line says "stopped at <time>: <reason>", and a `selfcheck` stop files a redacted issue or 👍s an open one (no stop may happen for days). B109: no false waiting warning over a day of the owner's runs (`lastRunAt` never newer than the newest run's start 10 minutes on); if a real waiting run happens, the warning shows about 10 minutes after `lastRunAt` and its link opens claude.ai/code/routines.

@@ -14,7 +14,7 @@ One entry per release. Every merged PR is a release: it bumps `VERSION` and adds
 - Five new tests in `TestAutoSettle` (`i` mentions: banter line, reply, reaction, later message, `settle` by hand) and one in `TestAgentTooling` (what counts as a bench result, the wait before the bench agent, the wait command); each fails on 1.92.0.
 
 ### Docs
-- BACKLOG (rows B125, B126, B127, B129, B130 added; B120 removed), STATUS (release line).
+- BACKLOG (rows B126, B127, B129, B130 and F61 (#257, the bench window rule, split from #249) added; B120 removed; B125's live check added to L1), STATUS (release line), CLAUDE.md (Fix loop: the bench also re-runs when no bench result with S1 to S9 outcomes exists).
 
 ## [1.92.0] - 2026-12-11
 **Needs you settles itself, and every count agrees** (B107 #210, F54 #213), with the three fixes applied by hand to the owner's page on Dec 7 now in the page (B119 #233, F57 #234, F58 #235) and the second Mark read at the end of an opened thread kept (B123 #246). MINOR. Page 11.6; helper unchanged (5.6).
