@@ -1351,6 +1351,50 @@ class TestAutoSettle(unittest.TestCase):
         self.assertIn("SETTLED 5 nothing asked (your call: list it in the report)", out)
         self.assertNotIn("mention(s) settled", out, "banter is your call, not the build's count")
 
+    def test_a_mention_given_by_i_is_banter_with_its_message_number(self):
+        # #250: the {i, conv, note} form has no refs; the SETTLED line still names the message
+        out, ms, _ = self.build([{"i": 5, "conv": "gear1106", "note": "Cy me too", "answered": "nothing asked"}])
+        self.assertEqual(ms[0]["answered"], "nothing asked")
+        self.assertIn("SETTLED 5 nothing asked (your call: list it in the report)", out)
+
+    def test_a_mention_given_by_i_settles_on_your_reply(self):
+        # #251: SCENARIO's #3 (yours) replies to #1
+        out, ms, _ = self.build([{"i": 1, "conv": "gear1106", "note": "Ben offered one"}])
+        self.assertEqual(ms[0]["answered"], "You: #3 (reply)")
+        self.assertIn("SETTLED 1 by #3 (your reply)", out)
+        self.assertIn("1 mention(s) settled", out)
+
+    def test_a_mention_given_by_i_settles_on_your_reaction(self):
+        sc = [dict(m) for m in SCENARIO]
+        sc[4]["xw"] = [["You", "😂"]]
+        out, ms, _ = self.build([{"i": 4, "conv": "gear1106", "note": "Ana nice"}], sc)
+        self.assertEqual(ms[0]["answered"], "You: 😂 (reaction)")
+        self.assertIn("SETTLED 4 by your reaction 😂", out)
+
+    def test_a_mention_given_by_i_settles_on_your_later_message(self):
+        late = msg(11, "You", "sure, count me in", h=13, mi=40)
+        spec = dict(
+            join={"gear1106": [0, 1, 2, 3, 4, 5, 8, 9, 10, 11], "pics1106": [6, 7]},
+            links={"9": None, "10": [5, "i"], "11": None},
+            mentions=[{"i": 10, "conv": "gear1106", "note": "Cy said x"}],
+        )
+        run = self.e.run(SCENARIO + [late])
+        out = self.e.build(run, dict(SPEC, **spec))
+        ms = r(os.path.join(run, "out", "merged", "summary.json"))["mentions"]
+        self.assertEqual(ms[0]["answered"], "You: #11 (later message)")
+        self.assertIn("SETTLED 10 by #11 (your later message in its conversation)", out)
+
+    def test_settle_by_hand_finds_a_mention_given_by_i(self):
+        run = self.e.run(SCENARIO)
+        spec = dict(
+            SPEC,
+            mentions=[{"i": 7, "conv": "pics1106", "note": "Ben asked"}],
+            settle=[{"ref": 7, "answer": "You: by hand"}],
+        )
+        self.e.build(run, spec)
+        ms = r(os.path.join(run, "out", "merged", "summary.json"))["mentions"]
+        self.assertEqual(ms[0]["answered"], "You: by hand")
+
     def test_a_spec_mention_may_not_settle_itself_any_other_way(self):
         run = self.e.run(SCENARIO)
         before = self.e.state()
