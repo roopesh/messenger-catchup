@@ -3563,6 +3563,42 @@ class TestAgentTooling(unittest.TestCase):
         self.assertIn("goRef", read("CLAUDE.md"))
         self.assertIn(".claude/skills/mc/SKILL.md", read("CLAUDE.md"))
 
+    def test_the_bench_counts_only_with_outcomes_and_the_workflow_waits_for_the_window(self):
+        """B125 (#249): a bench result counts only if it reports S1 to S9 outcomes (a deferral stays open and the bench
+        runs again even when the push touched no page file), and the workflow itself, not an agent turn, waits for the
+        :20 to :51 window before it starts the bench agent."""
+        js = read(".claude", "workflows", "mc-build-item.js")
+        fn = re.search(r"^const benchCounts = .*$", js, re.M)
+        self.assertTrue(fn, "benchCounts")
+        cases = {
+            "S1 yes; S2 yes; S3 no": True,
+            "deferred: outside the window": False,
+            "deferred: S1 not reached": False,
+            "bench not seeded: meta/chat.lastI expected 10, saw 9": False,
+            "not re-run: the push changed no page or helper file": False,
+            "all checks passed": False,
+        }
+        script = fn.group(0).replace(
+            "const ", "var ", 1
+        ) + "\nconsole.log(JSON.stringify(%s.map(benchCounts)))" % json.dumps(list(cases))
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), list(cases.values()))
+        self.assertRegex(js, r"benchAgain = .*\|\| !benchCounted\)")
+        self.assertIn("benchCounted = true", js)
+        wait = js.index("await waitForWindow(round)")
+        self.assertLess(wait, js.index('label: "bench-" + round'))
+        self.assertIn('status: "bench-deferred"', js)
+        self.assertNotIn("Monitor tool", js)
+        # the wait command runs in a shell: out of the window it ends after its bounded number of sleeps
+        cmd = re.search(r'^const WAIT_CMD = (".*")$', js, re.M)
+        self.assertTrue(cmd, "WAIT_CMD")
+        shell_cmd = json.loads(cmd.group(1))
+        self.assertIn("date +%M", shell_cmd)
+        self.assertIn("-ge 20 -a $m -le 51", shell_cmd)
+        self.assertNotIn("timeout", shell_cmd, "macOS has no timeout")
+        self.assertIn("S1 to S9", read(".claude", "agents", "mc-eval.md"))
+        self.assertIn("S1, S2", read(".claude", "agents", "mc-test.md"))
+
     def test_hook_is_wired_for_the_project(self):
         hooks = json.loads(read(".claude", "settings.json"))["hooks"]["PreToolUse"]
         self.assertEqual(len(hooks), 1)

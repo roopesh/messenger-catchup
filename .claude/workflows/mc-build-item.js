@@ -18,7 +18,11 @@ export const meta = {
 //   decision: the owner's pick, quoted from the board.
 //   planPath: defaults to .claude/plans/<slug>.md in the main checkout (public); the private plan sits beside it as -private.md.
 //   skipPlan: true when the plan is already written. If the plan file exists, no planning agent runs: a small reader confirms the file and takes benchCheck from its section 5 (false only when it says "page unchanged: no bench check"). If the file is missing, the planner runs as usual.
-//   benchDone (resume only): true when a bench check already ran on this PR's page; the bench then runs again only if the rebase changed the page or helper.
+//   benchDone (resume only): true when a bench check already ran on this PR's page and reported its S1 to S9 outcomes; the bench then runs again only if the rebase changed the page or helper.
+// A bench result counts only if it reports S1 to S9 style outcomes (B125, #249): a deferral, "bench not seeded" or a bare "not re-run" is no result, so the bench stays open
+// and runs again the next round even when the push touched no page file. The workflow itself waits for the bench window (:20 to :51 of the hour) before it starts
+// the bench agent, in a loop of short wait agents that each run one bounded shell until-loop (28 sleeps of 20 s at most; macOS has no `timeout`) (probed Dec 14, 2026: a foreground until-loop with sleep runs in Bash), and never
+// starts the bench agent outside it; if the window isn't reached or the bench agent defers, it returns status "bench-deferred" for the main session to resume later (benchDone left false).
 // After a fix or a resume push, only what it touched runs again (B117): the builder runs npm test and watches CI itself (no second test agent);
 // the bench check runs again only if the push changed page.html or the helper (`git diff <pre-push head>..<new head> --name-only`, which the builder reports);
 // when the evaluator marked its findings paperwork only (paperworkOnly: docs, the PR body, comments, the plan file), npm test and CI are green, the diff touches no
@@ -55,6 +59,18 @@ const BUILT = { type: "object", properties: { pr: { type: "number" }, branch: { 
 const TESTED = { type: "object", properties: { npmExit: { type: "number" }, counts: { type: "string" }, fails: { type: "array", items: { type: "string" } }, ciAllGreen: { type: "boolean" }, ciRed: { type: "array", items: { type: "string" } }, bench: { type: "string" }, screenshots: { type: "array", items: { type: "string" } } }, required: ["npmExit", "counts", "fails", "ciAllGreen", "ciRed", "bench"] }
 const VERDICT = { type: "object", properties: { verdict: { type: "string", enum: ["PASS", "FIX", "RE-PLAN"] }, findings: { type: "array", items: { type: "string" } }, paperworkOnly: { type: "boolean" }, why: { type: "string" } }, required: ["verdict", "findings", "paperworkOnly", "why"] }
 const RELEASED = { type: "object", properties: { ok: { type: "boolean" }, tag: { type: "string" }, prRuns: { type: "string" }, mainRun: { type: "string" }, red: { type: "string" } }, required: ["ok", "tag", "red"] }
+// B125 (#249): a bench result counts only if it reports S1 to S9 style outcomes. A deferral, "bench not seeded" or "not re-run" never counts.
+const benchCounts = b => typeof b === "string" && /\bS[1-9]\b/.test(b) && !/^\s*(deferred|bench not seeded|not re-run)/i.test(b)
+const WINDOW = { type: "object", properties: { minute: { type: "number" }, inWindow: { type: "boolean" } }, required: ["minute", "inWindow"] }
+// The wait is the workflow's loop (agents are only the clock and the shell): each agent runs one bounded Bash call (under the 10-minute limit), so the next :20 is at most 6 calls away.
+const WAIT_CMD = "n=0; until m=$((10#$(date +%M))); [ $m -ge 20 -a $m -le 51 ] || [ $n -ge 28 ]; do sleep 20; n=$((n+1)); done; echo minute=$(date +%M)"
+const waitForWindow = async round => {
+  for (let k = 0; k < 7; k++) {
+    const w = await agent("Run exactly this one Bash command with timeout 600000 and nothing else (no other tool): " + WAIT_CMD + " . Report minute (the number after minute=, 0 to 59) and inWindow (true only if that minute is from 20 to 51).", { label: "window-" + round + "-" + k, phase: "Test", model: "haiku", effort: "low", schema: WINDOW })
+    if (w && w.inWindow === true && w.minute >= 20 && w.minute <= 51) return true
+  }
+  return false
+}
 const BENCH = { type: "object", properties: { bench: { type: "string" }, screenshots: { type: "array", items: { type: "string" } } }, required: ["bench"] }
 
 // Resume mode: args.pr (+ worktree, benchCheck, benchDone) skips plan and build and starts from a rebase of the open PR
@@ -82,6 +98,7 @@ if (A.pr) {
 }
 
 let verdict = null, tested = null, benchLast = A.benchDone ? "an earlier bench check, before this run" : "none yet"
+let benchCounted = A.benchDone === true  // a bench result with S1 to S9 outcomes exists for this PR (B125)
 for (let round = 0; round <= 2; round++) {
   // After a fix or a resume the builder has run npm test and watched CI; only a fresh build gets the separate test agent.
   const pushed = round > 0 || !!A.pr
@@ -92,13 +109,22 @@ for (let round = 0; round <= 2; round++) {
   } else {
     tested = { npmExit: typeof built.npmExit === "number" ? built.npmExit : -1, counts: built.tests, fails: [], ciAllGreen: built.ciAllGreen === true, ciRed: built.ciAllGreen === true ? [] : [built.ci || "the builder reported no CI result"], ci: built.ci || "", changed: built.changed || null, bench: "separate", from: "the builder's report (" + (A.pr && round === 0 ? "resume" : "fix " + round) + ")" }
   }
-  const benchAgain = !!tested && plan.benchCheck && (!pushed || touchesPage(built.changed) || (round === 0 && !A.benchDone))
+  const benchAgain = !!tested && plan.benchCheck && (!pushed || touchesPage(built.changed) || (round === 0 && !A.benchDone) || !benchCounted)
   if (benchAgain) {
-    const b = await agent(ROLE("mc-test") + ITEM + "Plan: " + plan.planPath + ". Browser check only: run the plan's claude.ai bench check script literally, by the method in your role's Bench check section: the plan's seed step first, verified by its read-back (meta/chat pageVersion, lastI and the plan's seed markers; if any differs, stop and return bench \"bench not seeded: <what differed>\" without checking anything else); each result read from the bench's data with ArtifactData before any look at the page; then one screenshot per check the plan reads from the page (the page sits in a cross-origin frame: no javascript_tool, no DOM reads), clicked by its coordinates; never a screenshot per step. Timing: only between minute :20 and :52 of the owner's local hour and when the owner's refresh/status isn't running; if outside that, wait with the Monitor tool (an until-loop on the minute and refresh/status; foreground sleep is blocked) for up to 45 minutes, and if Monitor isn't available or the wait runs out, return bench \"deferred: outside the window\". The builder has already published this PR's page.html to the scratch bench (`bench` in .claude/local.json); you don't publish anything. If the page itself shows an older PAGE_VERSION than the plan's, record the one you see and carry on.", { label: "bench-" + round, phase: "Test", model: "sonnet", effort: "high", schema: BENCH })
-    if (b) { tested.bench = b.bench; tested.screenshots = b.screenshots || []; benchLast = "round " + round + ": " + b.bench }
+    if (!(await waitForWindow(round))) return { status: "bench-deferred", why: "the bench window (:20 to :51) was not reached", plan, built, tested, usage }
+    const b = await agent(ROLE("mc-test") + ITEM + "Plan: " + plan.planPath + ". Browser check only: run the plan's claude.ai bench check script literally, by the method in your role's Bench check section: the plan's seed step first, verified by its read-back (meta/chat pageVersion, lastI and the plan's seed markers; if any differs, stop and return bench \"bench not seeded: <what differed>\" without checking anything else); each result read from the bench's data with ArtifactData before any look at the page; then one screenshot per check the plan reads from the page (the page sits in a cross-origin frame: no javascript_tool, no DOM reads), clicked by its coordinates; never a screenshot per step. Timing: the workflow has already waited for the window and starts you inside it (minute :20 to :51 of the owner's local hour); you never wait. If the owner's refresh/status is running, or the minute is outside :20 to :51 when you start, return bench \"deferred: <why>\" without checking anything. Report the outcome of each plan step as S1, S2, ... (S1 to S9 as the plan numbers them) with yes / no / not found: a report without those outcomes counts as no result. The builder has already published this PR's page.html to the scratch bench (`bench` in .claude/local.json); you don't publish anything. If the page itself shows an older PAGE_VERSION than the plan's, record the one you see and carry on.", { label: "bench-" + round, phase: "Test", model: "sonnet", effort: "high", schema: BENCH })
+    if (b) {
+      tested.bench = b.bench
+      tested.screenshots = b.screenshots || []
+      if (benchCounts(b.bench)) {
+        benchCounted = true
+        benchLast = "round " + round + ": " + b.bench
+      }
+    }
     step("bench" + round)
+    if (b && /^\s*deferred/i.test(b.bench)) return { status: "bench-deferred", why: b.bench, plan, built, tested, usage }
   } else if (tested && plan.benchCheck) {
-    tested.bench = "not re-run: the push changed no page or helper file (" + (built.changed || []).join(", ") + "). Last bench result: " + benchLast
+    tested.bench = "not re-run: the push changed no page or helper file (" + (built.changed || []).join(", ") + "). Last counted bench result (S1 to S9 outcomes): " + benchLast
   }
   // A paperwork-only fix with npm test and CI green, a diff of paperwork files only and no new bench result: the main session checks it (anything else goes to the evaluator).
   if (round > 0 && verdict && verdict.paperworkOnly && tested && tested.npmExit === 0 && tested.ciAllGreen && paperworkDiff(built.changed) && !benchAgain) {

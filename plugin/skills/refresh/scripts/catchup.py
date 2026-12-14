@@ -2129,13 +2129,18 @@ def _close_open(sp, s):
     s["answered"] = sp.get("answered", []) + s["answered"]
 
 
+def _cited(x):
+    """The messages a mention cites (#250, #251): its refs, or for one stored in the {i, conv, note} form (no refs) its i."""
+    return _nums(x.get("refs") or []) or _nums([x["i"]] if "i" in x else [])
+
+
 def _settle(sp, s):
     """B69: "settle" [{ref, answer}]: the mentions citing message ref are answered (the user's own yes or no reaction on
     it, references/reactions.md): they keep their place in the summary with `answered`, and leave the page's Needs you."""
     for st in sp.get("settle", []):
         i, ans = (st or {}).get("ref"), (st or {}).get("answer")
         assert isinstance(ans, str) and ans.strip() and len(ans) <= 120, ("settle: answer must be one short line", st)
-        hit = [x for x in s["mentions"] if i in _nums(x.get("refs") or [])]
+        hit = [x for x in s["mentions"] if i in _cited(x)]
         assert hit, "settle: no mention cites #%s" % i
         for x in hit:
             x["answered"] = ans.strip()
@@ -2153,7 +2158,7 @@ def _auto_settle(t, s, pool):
     links = t["links"]
     done = 0
     for n, x in enumerate(s["mentions"]):
-        refs = sorted(set(_nums(x.get("refs") or [])))
+        refs = sorted(set(_cited(x)))
         if x.get("answered") or not refs:
             continue
         ans, how, at = None, None, refs[-1]
@@ -2772,9 +2777,7 @@ def build(work, run, specp):
                 'a spec mention\'s "answered" may only be "nothing asked" '
                 "(build settles replies, later messages and reactions itself)"
             )
-            print(
-                "SETTLED %d nothing asked (your call: list it in the report)" % max(_nums(x.get("refs") or []) or [0])
-            )
+            print("SETTLED %d nothing asked (your call: list it in the report)" % max(_cited(x) or [0]))
     open_asks = {o["ask"] for o in s["open"]}
     for k in sp.get("closeOpen", []):
         assert k in open_asks, "closeOpen: no open question asks at #%s" % k

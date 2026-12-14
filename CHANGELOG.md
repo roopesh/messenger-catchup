@@ -2,6 +2,20 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.92.1] - 2026-12-14
+**A mention stored by `i` settles, and the big-path bench is not skipped on a deferral** (B128 #250 #251, B125 #249). PATCH. Page 11.6 and helper 5.6 are unchanged.
+
+### Fixed
+- **A mention in the `{i, conv, note}` form settles** (B128 #251; `catchup.py`): `_auto_settle` and the `"settle":[{ref,answer}]` spec read only a mention's `refs`, so a mention stored with `i` and no `refs` never settled, and `settle` stopped with `settle: no mention cites #N`. Both now read a mention's cited messages as `refs or [i]` (`_cited`). Stored mentions of that form settle on the first refresh after this release.
+- **The `SETTLED` line names the message** (B128 #250): a banter mention given by `i` printed `SETTLED 0 nothing asked`; it prints its message number.
+- **The big-path workflow no longer counts a deferred bench as a result** (B125 #249; `.claude/workflows/mc-build-item.js`, `mc-eval.md`, `mc-test.md`): a bench result counts only if it reports S1 to S9 style outcomes; a deferral, "bench not seeded" or "not re-run" leaves the bench open and it runs again next round even when the push touched no page file. The workflow itself (a loop of one-command wait agents, no agent turn holding the wait) waits for the :20 to :51 window before starting the bench agent and never starts it outside; if the window isn't reached or the bench defers, it returns `bench-deferred` for a resume. `mc-small-change.js` has no bench step and is unchanged.
+
+### Tests
+- Five new tests in `TestAutoSettle` (`i` mentions: banter line, reply, reaction, later message, `settle` by hand) and one in `TestAgentTooling` (what counts as a bench result, the wait before the bench agent, the wait command); each fails on 1.92.0.
+
+### Docs
+- BACKLOG (rows B125, B126, B127, B129, B130 added; B120 removed), STATUS (release line).
+
 ## [1.92.0] - 2026-12-11
 **Needs you settles itself, and every count agrees** (B107 #210, F54 #213), with the three fixes applied by hand to the owner's page on Dec 7 now in the page (B119 #233, F57 #234, F58 #235) and the second Mark read at the end of an opened thread kept (B123 #246). MINOR. Page 11.6; helper unchanged (5.6).
 
