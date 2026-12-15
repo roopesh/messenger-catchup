@@ -1,0 +1,136 @@
+{
+  "legacy": [
+    {
+      "c": 1,
+      "cid": "4124000000000001",
+      "rid": "4125000000000013",
+      "parent": "4124000000000001",
+      "who": "Ana Alvarez",
+      "uid": "9102",
+      "text": "R1c Ana: thanks!",
+      "age": "1d",
+      "byYou": false,
+      "firstSeen": "2026-12-13T18:00:00.000Z",
+      "at": "2026-12-13T19:00:00.000Z"
+    },
+    {
+      "c": 2,
+      "cid": "4124000000000001",
+      "rid": "4125000000000012",
+      "parent": "4125000000000011",
+      "who": "Dee Diaz",
+      "uid": "9105",
+      "text": "R1b Dee: mine unclipped too.",
+      "age": "1d",
+      "byYou": false,
+      "firstSeen": "2026-12-13T18:00:00.000Z",
+      "at": "2026-12-13T19:00:00.000Z"
+    },
+    {
+      "c": 3,
+      "cid": "4124000000000001",
+      "rid": "4125000000000011",
+      "parent": "4124000000000001",
+      "who": "Ben Brooks",
+      "uid": "9101",
+      "text": "R1a Ben: yes, it unclips.",
+      "age": "1d",
+      "byYou": false,
+      "firstSeen": "2026-12-13T18:00:00.000Z",
+      "at": "2026-12-13T19:00:00.000Z"
+    },
+    {
+      "c": 4,
+      "cid": "4124000000000001",
+      "rid": null,
+      "parent": null,
+      "who": "Ana Alvarez",
+      "uid": "9102",
+      "text": "T1 Ana: is the hip belt removable?",
+      "age": "1d",
+      "byYou": false,
+      "firstSeen": "2026-12-13T18:00:00.000Z",
+      "at": "2026-12-13T19:00:00.000Z"
+    },
+    {
+      "c": 5,
+      "cid": "4124000000000002",
+      "rid": "4125000000000021",
+      "parent": "4124000000000002",
+      "who": "You",
+      "uid": "9100",
+      "text": "R2a You: yes, with room to spare.",
+      "age": "1d",
+      "byYou": true,
+      "firstSeen": "2026-12-13T18:00:00.000Z",
+      "at": "2026-12-13T19:00:00.000Z"
+    },
+    {
+      "c": 6,
+      "cid": "4124000000000002",
+      "rid": null,
+      "parent": null,
+      "who": "Cy Chen",
+      "uid": "9104",
+      "text": "T2 Cy: You, does it fit a 15-inch laptop?",
+      "age": "1d",
+      "byYou": false,
+      "firstSeen": "2026-12-13T18:00:00.000Z",
+      "at": "2026-12-13T19:00:00.000Z"
+    },
+    {
+      "c": 7,
+      "cid": "4124000000000001",
+      "rid": "4125000000000014",
+      "parent": "4124000000000001",
+      "who": "Cy Chen",
+      "uid": "9104",
+      "text": "R1d Cy: good to know.",
+      "age": "5h",
+      "byYou": false,
+      "firstSeen": "2026-12-14T10:00:00.000Z",
+      "at": "2026-12-14T09:00:00.000Z"
+    },
+    {
+      "c": 8,
+      "cid": "4124000000000003",
+      "rid": null,
+      "parent": null,
+      "who": "Dee Diaz",
+      "uid": "9105",
+      "text": "T3 Dee: You, still available?",
+      "age": "5h",
+      "byYou": false,
+      "firstSeen": "2026-12-14T10:00:00.000Z",
+      "at": "2026-12-14T09:00:00.000Z"
+    }
+  ],
+  "order": [
+    "T1",
+    "R1a",
+    "R1b",
+    "R1c",
+    "R1d",
+    "T2",
+    "R2a",
+    "T3"
+  ],
+  "depth": [
+    0,
+    1,
+    2,
+    1,
+    1,
+    0,
+    1,
+    0
+  ],
+  "map": {
+    "4": 1,
+    "3": 2,
+    "2": 3,
+    "1": 4,
+    "7": 5,
+    "5": 7
+  }
+}

@@ -13,7 +13,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
 | B124 | P3 | bug | The page passes claude.ai's 64-listener cap at about ten chats, and a refused listener is silent (#248) |
-| B126 | P2 | bug | Group post comments: replies are drawn above the comment they answer (#252) |
 | B129 | P3 | bug | A photo group stored as "<Name> sent N photos": the label isn't cleared like "N images attached" (#254) |
 | B130 | P1 | bug | A large capture paste is silently ignored: no toast, `lastImport` unchanged (#255); awaiting decision |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
@@ -32,7 +31,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F59 | P2 | feature | Group post photos are only a count (`📷 4 photos`): their photos are never stored or shown (#236) |
 | F60 | P2 | feature | The `mc` board and triage verbs were report-only: "check the board" is now intake, triage and board updates, and triage does its own testing and ends in clear board cards (#240) |
 | F61 | P3 | feature | The bench check's :20 to :52 window rule was made for the hourly scheduled runs, which are paused: keep, widen or drop it (#257) |
-| B127 | P3 | feature | By day: the message links (the `#123` ids) get in the way when reading: ids appear on hover, a tap on a phone (#253) |
 
 ## Bugs
 
@@ -45,11 +43,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 ### B124 · P3 · The page passes claude.ai's 64-listener cap at about ten chats (#248)
 - **Seen:** found with F54 on the bench: five chats held 42 listeners, and All chats reading every chat at once opened 23 more, so the group's comments listener was refused with `resource_exhausted`, which the page ignores. v1.92.0 runs those reads four at a time (the first load peaks near 47).
 - **Left:** each chat other than the first adds 4 listeners (meta, summary, outbox, needs) on top of 23 at boot, so the steady count passes 64 at about ten chats. Not needed at five. A fix: fewer listeners per chat, or listeners only for the chats shown, and an error callback that says so on the page. See LEARNINGS › Testing.
-
-### B126 · P2 · Group post comments: replies are drawn above the comment they answer (#252)
-- **Tier:** Big (page.html, and stored comment numbers). **Decided (owner, Dec 13): B**, draw each reply under its parent and renumber the stored comments parent-first.
-- **Seen (Dec 13):** on the Posts tab a reply is indented but sits under the comment before its parent: `importGroup` numbers a captured newest-first list oldest first by reversing the whole list, so a reply gets a lower `c` than its parent; the helper's `parent` is right. Every post with replies has it (402 replies stored before their parent, 164 after, across 130 posts); since v1.48.0.
-- **Fix:** render under `parent` (top-level order unchanged), and renumber stored comments parent-first, with the citations, notifications and outbox that use `#pN/cM` carried over. Needs its own plan: the renumbering rewrites the owner's stored posts (one-time write, own go).
 
 ### B129 · P3 · A photo group stored as "<Name> sent N photos" (#254)
 - **Tier:** Big (helper release, then a one-time clean-up write to the owner's page). **Decided (owner): fold into the next helper release**, with the one-time clean-up of the stored rows (own go).
@@ -124,10 +117,6 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 - **Tier:** Text-only or Small (agent text and the wait in `.claude/workflows/mc-build-item.js`); not sized or decided yet.
 - **Why:** `mc-test.md` runs the bench only between :20 and :52 of the owner's local hour, a rule made for the hourly scheduled runs; with that task paused the window may be wider or unnecessary. Split from #249 (point 3), whose other points shipped in v1.92.1.
 - **Ask:** keep, widen or drop the window; then change `mc-test.md` and the workflow's wait to match.
-
-### B127 · P3 · By day: let the reader hide the message links (#253)
-- **Tier:** Big (page.html). **Decided (owner, Dec 13): B**, the ids appear on hover, and on a tap on a phone (no hover there).
-- **Request (Dec 13):** the `#123` ids on By day get in the way when reading but are useful when replying; a group's By day shows `#pN/cM` the same way. Options were A (a toggle, remembered per device), B (hover, tap on a phone), C (tap to reveal). Fits the next page release.
 
 ### F1 · P3 · Several chats
 - **Decided Nov 22 (option A):** one page, Messenger Catch-up, holds several chats; the title is the picker and a fresh load opens on All chats; each chat has a fixed key and a tag the owner can rename; people stay separate per chat; the owner manages chats on the page. The prototype, the decisions and the 130-case test plan were reviewed by the owner before the build.

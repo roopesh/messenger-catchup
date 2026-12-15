@@ -3684,5 +3684,278 @@ class TestAgentTooling(unittest.TestCase):
         self.assertIn("no terms file", p.stderr)
 
 
+_r = importlib.util.spec_from_file_location("renumber_comments", os.path.join(ROOT, "tools", "renumber_comments.py"))
+renumber = importlib.util.module_from_spec(_r)
+_r.loader.exec_module(renumber)
+
+
+class TestRenumberComments(unittest.TestCase):
+    """tools/renumber_comments.py (B126): the one-time parent-first renumbering of a group's stored comments"""
+
+    AT = "2026-12-14T12:00:00.000Z"
+
+    def setUp(self):
+        with open(os.path.join(ROOT, "tests", "mock", "b126-order.json"), encoding="utf-8") as f:
+            self.fx = json.load(f)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.t = self.tmp.name
+
+    def label(self, c):
+        return c["text"].split(" ")[0]
+
+    def write_docs(self, docs, sub="comments"):
+        d = os.path.join(self.t, sub)
+        os.makedirs(d, exist_ok=True)
+        for name, doc in docs.items():
+            with open(os.path.join(d, name + ".json"), "w", encoding="utf-8") as f:
+                json.dump(doc, f)
+        return d
+
+    def write_versions(self, versions, name="v.json"):
+        path = os.path.join(self.t, name)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(versions, f)
+        return path
+
+    def run_tool(self, docs, versions=None, outbox=None, outbox_versions=None, out="out"):
+        """runs the tool on docs ({doc_id: doc}); returns (exit code, stdout, out dir)"""
+        args = [
+            self.write_docs(docs, "comments-" + out),
+            "--collection",
+            "gear_comments",
+            "--versions",
+            self.write_versions(versions if versions is not None else {k: 1 for k in docs}),
+            "--at",
+            self.AT,
+            "--out",
+            os.path.join(self.t, out),
+        ]
+        if outbox is not None:
+            args += [
+                "--outbox",
+                self.write_docs(outbox, "outbox-" + out),
+                "--outbox-collection",
+                "gear_outbox",
+                "--outbox-versions",
+                self.write_versions(
+                    outbox_versions if outbox_versions is not None else {k: 1 for k in outbox}, "v2.json"
+                ),
+            ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            try:
+                code = renumber.main(args)
+            except SystemExit as e:
+                code = e.code
+        return code, buf.getvalue(), os.path.join(self.t, out)
+
+    def load(self, *p):
+        with open(os.path.join(*p), encoding="utf-8") as f:
+            return json.load(f)
+
+    def legacy(self):
+        return {"pid": "1", "comments": json.loads(json.dumps(self.fx["legacy"]))}
+
+    def test_1_fixture_order_and_renumbered_doc(self):
+        rows = renumber.reading_order(self.fx["legacy"], False)
+        self.assertEqual([self.label(c) for c, _, _ in rows], self.fx["order"])
+        self.assertEqual([d for _, d, _ in rows], self.fx["depth"])
+        code, out, o = self.run_tool({"p1": self.legacy()})
+        self.assertEqual(code, 0, out)
+        doc = self.load(o, "docs", "p1.json")
+        self.assertEqual(doc["tree"], True)
+        self.assertEqual(doc["renAt"], self.AT)
+        self.assertEqual([self.label(c) for c in doc["comments"]], self.fx["order"])
+        self.assertEqual([c["c"] for c in doc["comments"]], [1, 2, 3, 4, 5, 6, 7, 8])
+        moved = {str(c["cWas"]): c["c"] for c in doc["comments"] if "cWas" in c}
+        self.assertEqual(moved, self.fx["map"])
+        self.assertEqual(self.load(o, "map.json"), {"p1": self.fx["map"]})
+        self.assertEqual(len([c for c in doc["comments"] if "cWas" in c]), 6, "T2 and T3 keep their numbers: no cWas")
+        for c in doc["comments"]:
+            self.assertTrue({"cid", "rid", "parent", "who", "uid", "text", "age", "byYou", "firstSeen", "at"} <= set(c))
+        # the tree rule reads the renumbered doc in array order, and a second run finds nothing to do
+        again = renumber.reading_order(doc["comments"], True)
+        self.assertEqual([c["c"] for c, _, _ in again], [1, 2, 3, 4, 5, 6, 7, 8])
+        self.assertEqual([self.label(c) for c, _, _ in again], self.fx["order"])
+        code, out, _ = self.run_tool({"p1": dict(self.legacy(), **{k: doc[k] for k in ("comments", "tree", "renAt")})})
+        self.assertEqual(code, 0)
+        self.assertIn("already tree: 1", out)
+        self.assertIn("changed: 0", out)
+
+    def test_2_skips(self):
+        ok_doc = {"pid": "2", "comments": [dict(self.fx["legacy"][3], c=1)]}  # one top comment: nothing moves
+        dup = self.legacy()
+        dup["comments"][0]["c"] = 2
+        miss = self.legacy()
+        del miss["comments"][0]["c"]
+        tree = dict(self.legacy(), tree=True)
+        code, out, o = self.run_tool({"p1": self.legacy(), "p2": ok_doc, "p3": dup, "p4": miss, "p5": tree})
+        self.assertEqual(code, 0, out)
+        self.assertIn("already tree: 1", out)
+        self.assertIn("unchanged (no number moves): 1", out)
+        self.assertIn("skipped: 2", out)
+        self.assertIn("p3: two comments share a c", out)
+        self.assertIn("p4: a comment has no integer c", out)
+        self.assertEqual(sorted(os.listdir(os.path.join(o, "docs"))), ["p1.json"])
+        self.assertEqual(list(self.load(o, "map.json")), ["p1"])
+
+    def test_3_orphans_and_cycles(self):
+        def cm(c, cid, rid=None, parent=None):
+            return {"c": c, "cid": cid, "rid": rid, "parent": parent, "text": "t%d" % c, "firstSeen": "A"}
+
+        # a reply stored with no parent goes under the top comment with its cid; one with none stays a root
+        orphan = [cm(1, "a", "x", None), cm(2, "a"), cm(3, "b"), cm(4, "zz", "y", None)]
+        rows, info = renumber.analyze(orphan, False)
+        self.assertEqual([(c["c"], d) for c, d, _ in rows], [(2, 0), (1, 1), (3, 0), (4, 0)])
+        self.assertEqual(info, {"orphans": 1, "cycles": 0})
+        # two replies naming each other: no loop, visited as roots in c order
+        cyc = [cm(1, "a", "x", "y"), cm(2, "a", "y", "x"), cm(3, "b")]
+        rows, info = renumber.analyze(cyc, True)
+        self.assertEqual([c["c"] for c, _, _ in rows], [3, 1, 2])
+        self.assertEqual(info["cycles"], 1)
+        self.assertEqual(len(rows), 3)
+        # siblings: a tree orders them by c, a legacy doc by firstSeen then c descending
+        sib = [cm(1, "a"), cm(2, "a", "r2", "a"), cm(3, "a", "r3", "a")]
+        self.assertEqual([c["c"] for c, _, _ in renumber.reading_order(sib, True)], [1, 2, 3])
+        self.assertEqual([c["c"] for c, _, _ in renumber.reading_order(sib, False)], [1, 3, 2])
+        sib[1]["firstSeen"] = "B"
+        self.assertEqual([c["c"] for c, _, _ in renumber.reading_order(sib, False)], [1, 3, 2])
+        sib[2]["firstSeen"] = "C"
+        self.assertEqual([c["c"] for c, _, _ in renumber.reading_order(sib, False)], [1, 2, 3])
+
+    def row(self, state, c=4, rid=None, cid="4124000000000001", pid="1"):
+        return {"kind": "comment", "state": state, "pid": pid, "n": 4, "c": c, "cid": cid, "rid": rid, "text": "x"}
+
+    def test_4_outbox(self):
+        ob = {
+            "r1": self.row("queued"),
+            "r2": self.row("sent"),
+            "r3": self.row("failed", c=3, rid="4125000000000011"),
+            "r4": self.row("cancelled"),
+            "r5": self.row("queued", c=6, cid="4124000000000002"),  # T2 keeps its number: nothing to fix
+            "r6": dict(self.row("queued"), pid="9"),  # another post
+        }
+        code, out, o = self.run_tool({"p1": self.legacy()}, outbox=ob)
+        self.assertEqual(code, 0, out)
+        self.assertIn("outbox rows fixed: 2", out)
+        self.assertEqual(self.load(o, "outbox", "r1.json"), {"c": 1, "cWas": 4})
+        self.assertEqual(self.load(o, "outbox", "r3.json"), {"c": 2, "cWas": 3})
+        self.assertEqual(sorted(os.listdir(os.path.join(o, "outbox"))), ["r1.json", "r3.json"])
+        batch = self.load(o, "batch-1.json")
+        self.assertEqual(
+            [(w["collection"], w["doc_id"], w["op"], w["if_version"]) for w in batch],
+            [
+                ("gear_comments", "p1", "update", 1),
+                ("gear_outbox", "r1", "update", 1),
+                ("gear_outbox", "r3", "update", 1),
+            ],
+        )
+        self.assertTrue(all(os.path.isabs(w["file_path"]) and os.path.exists(w["file_path"]) for w in batch))
+        # a row being sent on a changed post: exit 2, nothing written
+        ob["r7"] = self.row("sending", c=1, cid="4124000000000001", rid="4125000000000013")
+        code, out, o = self.run_tool({"p1": self.legacy()}, outbox=ob, out="out2")
+        self.assertEqual(code, 2)
+        self.assertIn("being sent", out)
+        self.assertFalse(os.path.exists(o))
+        # a row with no version: exit 2, nothing written
+        code, out, o = self.run_tool(
+            {"p1": self.legacy()}, outbox={"r1": self.row("queued")}, outbox_versions={}, out="out3"
+        )
+        self.assertEqual(code, 2)
+        self.assertFalse(os.path.exists(o))
+
+    def test_5_batches(self):
+        docs = {"p%d" % i: self.legacy() for i in range(120)}
+        code, out, o = self.run_tool(docs)
+        self.assertEqual(code, 0, out)
+        sizes = [len(self.load(o, "batch-%d.json" % i)) for i in (1, 2, 3)]
+        self.assertEqual(sizes, [50, 50, 20])
+        self.assertFalse(os.path.exists(os.path.join(o, "batch-4.json")))
+        self.assertIn("batches: 3 (50, 50, 20 entries)", out)
+        # the bytes cap: 4 docs of about 200 KB fit in 900,000, a fifth starts the next batch; a doc and its rows stay together
+        big = self.legacy()
+        big["comments"][0]["text"] = "x" * 200_000
+        code, out, o = self.run_tool({"b%02d" % i: json.loads(json.dumps(big)) for i in range(10)}, out="out2")
+        self.assertEqual(code, 0, out)
+        bs = [self.load(o, f) for f in sorted(os.listdir(o)) if f.startswith("batch-")]
+        self.assertEqual([len(b) for b in bs], [4, 4, 2])
+        for b in bs:
+            self.assertLessEqual(sum(os.path.getsize(w["file_path"]) for w in b), 900_000)
+        self.assertEqual(renumber.batches([([1], 600_000), ([2], 600_000), ([3, 4], 100)]), [[1], [2, 3, 4]])
+        self.assertEqual(renumber.batches([([1, 2], 1), ([3, 4], 1)] * 30)[0], [1, 2, 3, 4] * 12 + [1, 2])
+
+    def test_6_versions(self):
+        self.assertEqual(renumber.parse_versions('{"p1": 3, "p2": 1}'), {"p1": 3, "p2": 1})
+        verbose = '- "p123"  561 bytes  version 4  "a preview with a quote" 9\n- "p124"  10 bytes  version 2  "x"\n'
+        self.assertEqual(renumber.parse_versions(verbose), {"p123": 4, "p124": 2})
+        self.assertEqual(renumber.parse_versions('"p5" 2,\n"p6" 1,'), {"p5": 2, "p6": 1})
+        self.assertEqual(renumber.parse_versions('"p5" 2, "p6" 1,\n'), {"p5": 2, "p6": 1})
+        mixed = '- "p1"  5 bytes  version 7  "q"\n"p2" 3,\n"p3" 4,\n- "p4"  9 bytes  version 1  "z"\n'
+        self.assertEqual(renumber.parse_versions(mixed), {"p1": 7, "p2": 3, "p3": 4, "p4": 1})
+        # a listing file works end to end; a doc with no version stops the run with nothing written
+        path = os.path.join(self.t, "list.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('Documents:\n- "p1"  5 bytes  version 7  "q"\n')
+        code, out, o = self.run_tool({"p1": self.legacy()}, versions={})
+        self.assertEqual(code, 2)
+        self.assertIn("no version for p1", out)
+        self.assertFalse(os.path.exists(o))
+
+    def test_7_check(self):
+        code, out, o = self.run_tool({"p1": self.legacy()})
+        self.assertEqual(code, 0)
+        after = os.path.join(self.t, "after")
+        os.makedirs(after)
+        shutil.copy(os.path.join(o, "docs", "p1.json"), os.path.join(after, "p1.json"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = renumber.main(["--check", after, "--map", os.path.join(o, "map.json"), "--at", self.AT])
+        self.assertEqual((code, buf.getvalue().strip()), (0, "READBACK OK 1 docs"))
+        doc = self.load(after, "p1.json")
+        doc["comments"][0]["cWas"] = 5
+        with open(os.path.join(after, "p1.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = renumber.main(["--check", after, "--map", os.path.join(o, "map.json"), "--at", self.AT])
+        self.assertEqual(code, 1)
+        self.assertIn("p1: cWas differs from the map", buf.getvalue())
+        # a wrong renAt, a lost tree flag and a doc not read back are each named
+        doc["comments"][0]["cWas"] = 4
+        doc["renAt"] = "x"
+        del doc["tree"]
+        with open(os.path.join(after, "p1.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = renumber.main(["--check", after, "--map", os.path.join(o, "map.json"), "--at", self.AT])
+        self.assertEqual(code, 1)
+        self.assertIn("p1: tree is not true", buf.getvalue())
+        self.assertIn("p1: renAt is not", buf.getvalue())
+        os.remove(os.path.join(after, "p1.json"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = renumber.main(["--check", after, "--map", os.path.join(o, "map.json"), "--at", self.AT])
+        self.assertEqual(code, 1)
+        self.assertIn("p1: not read back", buf.getvalue())
+
+    def test_8_no_comment_text_printed(self):
+        ob = {"r1": self.row("queued"), "r7": self.row("sending")}
+        outs = []
+        for kw in ({}, {"outbox": ob}):
+            code, out, o = self.run_tool({"p1": self.legacy()}, out="o%d" % len(outs), **kw)
+            outs.append(out)
+            if os.path.exists(os.path.join(o, "summary.txt")):
+                with open(os.path.join(o, "summary.txt"), encoding="utf-8") as f:
+                    outs.append(f.read())
+        self.assertGreaterEqual(len(outs), 3)
+        for c in self.fx["legacy"]:
+            for text in outs:
+                self.assertNotIn(c["text"], text)
+                self.assertNotIn(c["text"].split(":")[1].strip(), text)
+        self.assertIn("outbox rows fixed", outs[0])
+
+
 if __name__ == "__main__":
     unittest.main()
