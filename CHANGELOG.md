@@ -2,6 +2,26 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.94.0] - 2026-12-15
+**A busy group paste can be retried, and a group's Needs you is one list everywhere** (B132 #259, B133 #260). MINOR. Page 11.8; helper unchanged (5.6).
+
+### Fixed
+- **B132 (#259), a group capture refused as busy is imported on its retry** (`page.html`): `importGroup` set `R.sha` before the wrong-group refusal and before the import lease, so a refused attempt's `refresh/lastImport-KEY` row carried the capture's sha, and the already-imported check compared only the sha: the retry was answered "This capture was already imported. Nothing changed." and nothing was stored. The sha is now logged only once the import holds the lease, and only a finished import (`state: "done"`) counts as already imported. A row an 11.7 page left (state `refused` or `failed`, with the sha) no longer blocks the retry. A third paste of an imported capture is still "already imported". The chat importer was checked (`importCore` also sets `R.sha` early) and has no such flaw: nothing reads a chat row's `sha` back, and a chat re-paste is matched by message overlap ("Nothing new: everything in this capture is already stored."), so it is unchanged.
+
+### Changed
+- **B133 (#260), one Needs you rule for a group** (`page.html`: `gNeedsOf`; `gNeeds` and `needsSplitOf` call it; `gNotifNeeds` is gone). A group's Needs you is the same list for its Summary cards, the number in the chat column, its All chats card and the All chats total. Comments: stored after the group's marker, not yours, that name you or reply to one of yours, unless you answered later in the thread (unchanged from the Summary). Notifications: a mention or reply notification after the marker, unless its comment is answered; it folds into its comment's item when that is listed (read or unread), and is otherwise its own item only while unread (the badge's rule). Rows that change:
+  - A group's Summary › Needs you no longer lists a read notification of its own (one with no listed comment item). A Done read notification that is no longer listed leaves Dismissed (N) too.
+  - The chat column's number for a group now also counts each comment that names you or replies to yours (not answered, not Done); it counted unread notifications only.
+  - All chats' card for a group lists the one rule's items: a comment item shows as "<Name> named you: “…”" or "<Name> replied to you: “…”" as the Summary does (a comment item with a folded unread notification used to show the notification's text). The All chats total and the Show row's total read the same counts.
+  - All chats now always loads a live group's comments while the group is off screen (one listener per such group; it was only while the group had a Done mark or an unread mention or reply), so the comment path can be counted.
+  - A stored notification's `unread` is the one it had at its first capture (an import keeps a known notification whose text is unchanged), so a mention read later on Facebook stays unread in the store until it is Done, answered or past the marker. The badge always worked this way; the Summary now does too. Not changed here.
+
+### Tests
+- `groupBusyRetry` (GB1 to GB5: a busy refusal logs no sha and stores nothing; the retry imports; a third paste is already imported; an old refused or failed row with the sha doesn't block; a capture of another group logs no sha) and `groupNeedsOneRule` (N1 to N6: a group's comments load on All chats, the card, the Summary and the column agree on 2 for a seeded group, Done from All chats on a comment item, no refused listener). GB1, GB2, GB4, GB5 and N1 to N5 fail on 1.93.0's page; GB3 and N6 are guards. One existing assertion changed on purpose: G1-30 (`groupsImport`) now expects the group's card and the Show row to say "2 need you" where they said "1 needs you": the Summary (G1-20, unchanged) lists Dee's reply to your comment and the unread mention, and the card and total used to count the mention alone.
+
+### Docs
+- README (a group's Needs you), `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (B132, B133), `references/database.md` (and the setup and replies copies: when a group's `sha` is logged and what counts as already imported), `docs/plans/B132-B133.md`. `docs/BACKLOG.md`: B132 and B133 removed; F61 renamed B131; B124, B130, B118 and L1 rows brought up to date with their cards.
+
 ## [1.93.0] - 2026-12-14
 **A group's replies sit under the comment they answer, and By day shows its numbers when you point at a line** (B126 #252, B127 #253). MINOR. Page 11.7; helper unchanged (5.6).
 

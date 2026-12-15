@@ -20519,11 +20519,11 @@ async function groupsImport() {
   const a2 = await allOf();
   ok(
     JSON.stringify(a1.cards) === '["gear"]' &&
-      /^1 new post · 2 new comments · 1 needs you$/.test(a1.gear) &&
-      /1 needs you/.test(a1.tot) &&
+      /^1 new post · 2 new comments · 2 need you$/.test(a1.gear) &&
+      /2 need you/.test(a1.tot) &&
       /0 need you/.test(a2.tot) &&
       /\(not counted in All\)/.test(a2.gear),
-    'G1-30: All shows the group card (1 new post, 2 new comments, 1 needs you), Show: Groups lists only groups; with Show in All off the total drops it but its card keeps its count (' +
+    'G1-30 (B133: the card counts what the Summary lists, G1-20): All shows the group card (1 new post, 2 new comments, 2 need you), Show: Groups lists only groups; with Show in All off the total drops it but its card keeps its count (' +
       JSON.stringify({ a1, a2 }) +
       ')',
   );
@@ -26170,6 +26170,356 @@ async function byDayIds() {
     'B127 BI6: the four By day headers ' + JSON.stringify(heads),
   );
 }
+/* ---------- B132 (#259): a group capture refused as busy is not "already imported" on its retry ----------
+   The refused attempt's refresh/lastImport-KEY row used to carry the capture's sha (set before the lease), and the
+   already-imported check compared only the sha. Now the sha goes on the row once the lease is held, and only a row with
+   state "done" counts. The chat importer has no such check (a re-paste is matched by message overlap). */
+async function groupBusyRetry() {
+  const G = '1000000000000001';
+  const p = await mcOpen({
+    chats: {
+      gear: {
+        kind: 'group',
+        name: 'Gear Swap',
+        tag: 'Gear',
+        color: 2,
+        order: 3,
+        state: 'active',
+        group: G,
+        url: 'https://www.facebook.com/groups/' + G + '/',
+        start: { days: 7 },
+        read: 'all',
+        rollup: true,
+      },
+    },
+  });
+  const post = k => ({
+    pid: String(2000000000000000 + k),
+    who: 'Ana Alvarez',
+    uid: '9100',
+    age: k + ' hours ago',
+    text: 'Post ' + k,
+    more: false,
+    photos: [],
+    count: 1,
+  });
+  const cmt = (k, c, who) => ({
+    cid: String(4000000000000000 + k * 100 + c),
+    rid: null,
+    parent: null,
+    who,
+    uid: '9101',
+    text: 'Comment ' + c,
+    age: '1h',
+  });
+  const X = gcap(G, [post(1)], { [post(1).pid]: [cmt(1, 1, 'Ben Brooks')] });
+  const Y = gcap(G, [post(2)], {});
+  const Z = gcap(G, [post(3)], {});
+  await mcPick(p, 'gear');
+  const LI = 'refresh/lastImport-gear';
+  const stored = () => p.evaluate(() => Object.keys(__rt.all()).filter(k => /^gear_(posts|comments)\//.test(k)));
+  /* GB1: another open copy holds the import lease */
+  await p.evaluate(() => __rt.leases.set('refresh/importLock', { holder: 'other-tab', exp: Date.now() + 60000 }));
+  const r1 = await mcPaste(p, X, 'gear');
+  ok(
+    r1 &&
+      r1.ok === false &&
+      r1.lock === 'busy' &&
+      /Another import is running/.test(r1.msg) &&
+      r1.state === 'refused' &&
+      !('sha' in r1) &&
+      !('sha' in ((await get(p, LI)) || {})) &&
+      (await stored()).length === 0,
+    'B132 GB1: a group capture refused as busy logs state refused with no sha, and stores nothing ' +
+      JSON.stringify(r1),
+  );
+  /* GB2: the lease is free again: the same capture imports, not "already imported" */
+  await p.evaluate(() => __rt.leases.delete('refresh/importLock'));
+  const r2 = await mcPaste(p, X, 'gear');
+  const p1 = await get(p, 'gear_posts/p' + post(1).pid);
+  ok(
+    r2 &&
+      r2.ok === true &&
+      !r2.already &&
+      r2.msg === 'IMPORT OK: 1 new posts and 1 new comments in Gear Swap.' &&
+      p1 &&
+      p1.n === 1 &&
+      r2.state === 'done' &&
+      r2.sha === X.sha,
+    'B132 GB2: the retry imports (posts and comments stored, state done, the sha logged) ' + JSON.stringify(r2),
+  );
+  /* GB3 (guard): a third paste of the same capture is "already imported" and changes no post or comment */
+  const w0 = await mcNWrites(p);
+  const r3 = await mcPaste(p, X, 'gear');
+  const wr = (await mcWrites(p, w0)).filter(x => /^gear_(posts|comments)\//.test(x));
+  ok(
+    r3 &&
+      r3.already === true &&
+      r3.msg === 'This capture was already imported. Nothing changed.' &&
+      r3.state === 'done' &&
+      r3.sha === X.sha &&
+      !wr.length,
+    'B132 GB3: the same capture a third time is already imported, nothing written ' + JSON.stringify([r3, wr]),
+  );
+  /* GB4: the row an 11.7 page left (a refused or failed attempt carrying the capture's sha) doesn't block the import */
+  const old = (state, c) => ({
+    at: new Date().toISOString(),
+    src: 'paste',
+    ok: false,
+    state,
+    sha: c.sha,
+    msg:
+      state === 'refused'
+        ? 'Another import is running in another open copy of this page. Nothing saved.'
+        : 'Import failed: x.',
+    ...(state === 'refused' ? { lock: 'busy' } : {}),
+  });
+  const res = [];
+  for (const [state, c, k] of [
+    ['refused', Y, 2],
+    ['failed', Z, 3],
+  ]) {
+    await p.evaluate(([d, v]) => __rt.silent(d, v), [LI, old(state, c)]);
+    const r = await mcPaste(p, c, 'gear');
+    res.push([state, r && r.ok === true && !r.already, !!(await get(p, 'gear_posts/p' + post(k).pid))]);
+  }
+  ok(
+    res.every(r => r[1] && r[2]),
+    'B132 GB4: an old row with the sha but state refused or failed doesn\'t make the capture "already imported" ' +
+      JSON.stringify(res),
+  );
+  /* GB5: a capture of another group, with this group open: refused, and its row carries no sha */
+  const W = gcap('999', [post(5)], {});
+  const r5 = await mcPaste(p, W, 'gear');
+  ok(
+    r5 &&
+      r5.ok === false &&
+      r5.msg === 'This capture is from a Facebook group, not Gear Swap. Nothing saved.' &&
+      !('sha' in ((await get(p, LI)) || {})) &&
+      !(await get(p, 'gear_posts/p' + post(5).pid)),
+    'B132 GB5: a capture of another group is refused, with no sha on its row ' + JSON.stringify(r5),
+  );
+  ok(p.errors.length === 0, 'B132: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* ---------- B133 (#260): one Needs you rule for a group: its Summary cards, the chat column and All chats ----------
+   Comments that name you or reply to yours (not answered, after the marker), and notifications only while unread (read
+   ones show only through their comment's item). */
+async function groupNeedsOneRule() {
+  const G = '1000000000000011';
+  const G2 = '1000000000000012';
+  const PID = '2000000000000411';
+  const ago = h => new Date(Date.now() - h * 3600000).toISOString();
+  const T0 = ago(3);
+  const AT = ago(1);
+  const fs = k => new Date(Date.parse(AT) + k * 1000).toISOString();
+  const cid = n => '4000000000004' + String(n).padStart(2, '0');
+  const rid = n => '5000000000004' + String(n).padStart(2, '0');
+  const cm = (c, o) =>
+    Object.assign({ c, cid: cid(c), rid: null, parent: null, uid: '9102', age: '1h', firstSeen: fs(c) }, o);
+  const comments = [
+    cm(1, { who: 'Cy', text: 'Sam, you want this?' }) /* A */,
+    cm(2, { who: 'Sam', text: 'Selling a tripod', byYou: true }) /* D0 */,
+    cm(3, { who: 'Ana', text: 'Is it still here?', rid: rid(3), parent: cid(2) }) /* D1 */,
+    cm(4, { who: 'Dee', text: 'Sam, still available?' }) /* E */,
+    cm(5, { who: 'Sam', text: 'Yes it is', byYou: true, rid: rid(5), parent: cid(4) }) /* answers E */,
+    cm(6, { who: 'Ben', text: 'Sam, look at this', firstSeen: ago(5) }) /* F, before the marker */,
+  ];
+  const note = (id, kind, unread, text, o) => Object.assign({ id, kind, group: G, post: PID, unread, text, at: AT }, o);
+  const notifs = [
+    note('7000000000000701', 'group_comment_mention', false, 'Ben mentioned you in a comment in Gear Swap.', {
+      comment: '4000000000009901',
+    }) /* B */,
+    note(
+      '7000000000000702',
+      'group_comment_mention',
+      true,
+      'Dee and 2 others mentioned you in a comment in Gear Swap.',
+      {
+        comment: '4000000000009902',
+      },
+    ) /* C */,
+    note('7000000000000703', 'group_comment_reply', false, 'Ana replied to your comment in Gear Swap.', {
+      comment: cid(2),
+      reply: rid(3),
+    }) /* D1's */,
+    note('7000000000000704', 'group_comment_mention', true, 'Dee mentioned you in a comment in Gear Swap.', {
+      comment: cid(4),
+    }) /* E's */,
+  ];
+  const entry = (name, tag, order, g) => ({
+    kind: 'group',
+    name,
+    tag,
+    color: 2,
+    order,
+    state: 'active',
+    group: g,
+    url: 'https://www.facebook.com/groups/' + g + '/',
+    start: { days: 7 },
+    read: 'all',
+    rollup: true,
+  });
+  const meta = (key, g, name, ns) => ({
+    kind: 'group',
+    key,
+    group: g,
+    groupName: name,
+    nextP: 2,
+    lastImport: AT,
+    caughtUpAt: T0,
+    lastRefresh: 'Fri 9:10 AM',
+    lastNew: { posts: 0, comments: 0 },
+    notifs: ns,
+  });
+  const p = await mcOpen({
+    chats: { gear: entry('Gear Swap', 'Gear', 3, G), swap: entry('Swap Meet', 'Swap', 4, G2) },
+    extra: {
+      'meta/chat-gear': meta('gear', G, 'Gear Swap', notifs),
+      'meta/chat-swap': meta('swap', G2, 'Swap Meet', []),
+      ['gear_posts/p' + PID]: {
+        pid: PID,
+        n: 1,
+        who: 'Sam',
+        uid: '9100',
+        age: '3h',
+        text: 'Selling a tripod',
+        photos: [],
+        count: 6,
+        firstSeen: AT,
+        lastAct: AT,
+        at: AT,
+      },
+      ['gear_comments/p' + PID]: { pid: PID, tree: true, comments },
+      ['swap_comments/p2000000000000412']: {
+        pid: '2000000000000412',
+        tree: true,
+        comments: [cm(1, { who: 'Cy', text: 'Sam, are you coming?', cid: '4000000000004901' })],
+      },
+      /* an 11.7-era Done of D1's reply notification alone */
+      'meta/needs-gear': { ['n7000000000000703']: { t: AT, n: {}, at: ago(0.5) } },
+      'allchats/summary': {
+        at: AT,
+        run: AT,
+        points: [{ h: 'Needs you', t: 'Dee asked about a tripod [cam#2, trail#4].' }],
+        chats: { trail: 'new', cam: 'new', book: 'new' },
+      },
+    },
+    opts: { snapLag: 40 },
+  });
+  const nums = () => mcNav(p);
+  const card = k => mcText(p, '#v-all .chatcard[data-chat="' + k + '"] .chatnums');
+  const cardItems = k =>
+    p.$$eval('#v-all .chatcard[data-chat="' + k + '"] .list > .item.mention', xs =>
+      xs.map(x => x.querySelector('p').textContent.trim()),
+    );
+  const dismissed = sel => p.$$eval(sel + ' details.ndgrp h3', xs => xs.map(x => x.textContent));
+  /* N1: Swap's comments load on All chats (nothing else asks for them), and its one comment that names you counts */
+  ok(
+    !!(await until(p, () => (LIGHT.get('swap') || {}).cm && (LIGHT.get('gear') || {}).cm)) &&
+      (await until(p, () =>
+        /1 needs you/.test(document.querySelector('#v-all .chatcard[data-chat="swap"] .chatnums').textContent),
+      )),
+    'B133 N1: All chats loads a group’s comments with no notification and no Done, and counts its comment that names you (' +
+      (await card('swap')) +
+      ')',
+  );
+  ok(
+    (await nums()).find(c => c[0] === 'swap')[1] === 1,
+    'B133 N1: …and the column says 1 (' + JSON.stringify(await nums()) + ')',
+  );
+  /* N2: Gear: A (comment) and C (unread, no stored comment); B (read, no comment), E (answered), F (before the marker)
+     are left out; D1 (its folded notification was Done in 11.7) is in Dismissed (1) */
+  await until(p, () =>
+    /2 need you/.test(document.querySelector('#v-all .chatcard[data-chat="gear"] .chatnums').textContent),
+  );
+  const items = await cardItems('gear');
+  ok(
+    /2 need you/.test(await card('gear')) &&
+      (await nums()).find(c => c[0] === 'gear')[1] === 2 &&
+      items.length === 2 &&
+      /^Cy named you: “Sam, you want this\?”/.test(items[0]) &&
+      /^Dee and 2 others mentioned you/.test(items[1]) &&
+      !items.some(t => /Ben mentioned|Dee mentioned you in|still here|still available/.test(t)) &&
+      (await dismissed('#v-all .chatcard[data-chat="gear"]')).join() === 'Dismissed (1)',
+    'B133 N2: All chats’ Gear card: 2 need you (A, C), D1 in Dismissed (1) ' +
+      JSON.stringify([await card('gear'), items]),
+  );
+  /* N3: the Summary lists the same two items */
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  const sum = await until(p, () => {
+    const l = [...document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item')].map(e =>
+      e.textContent.trim(),
+    );
+    return l.length ? l : null;
+  });
+  ok(
+    sum &&
+      sum.length === 2 &&
+      /^Cy named you: “Sam, you want this\?”/.test(sum[0]) &&
+      /Gear #p1\/c1/.test(sum[0]) &&
+      /^Dee and 2 others mentioned you/.test(sum[1]) &&
+      /from notifications/.test(sum[1]) &&
+      !sum.some(t => /Ben mentioned/.test(t)) &&
+      (await dismissed('#v-summary')).join() === 'Dismissed (1)' &&
+      (await nums()).find(c => c[0] === 'gear')[1] === 2,
+    'B133 N3: Gear’s Summary lists A and C only (C from notifications), D1 in Dismissed (1), the column says 2 ' +
+      JSON.stringify((sum || []).map(t => t.slice(0, 50))),
+  );
+  /* N4: one list: the number the Summary shows is the number All chats shows */
+  const st = await p.evaluate(() => {
+    const g = S.chats.find(c => c.key === 'gear');
+    const n = needsSplitOf(g);
+    return {
+      open: n.open.length,
+      done: n.done.length,
+      items: document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item').length,
+      dn: (document.querySelector('#v-summary details.ndgrp h3') || {}).textContent,
+    };
+  });
+  await mcPick(p, 'all');
+  ok(
+    st.open === st.items &&
+      st.done === 1 &&
+      st.dn === 'Dismissed (' + st.done + ')' &&
+      /2 need you/.test(await card('gear')) &&
+      (await nums()).find(c => c[0] === 'gear')[1] === st.open,
+    'B133 N4: the Summary and All chats count the same ' + JSON.stringify(st),
+  );
+  /* N5: ✓ Done on A from All chats stores a comment entry and every count follows */
+  const tot0 = (await nums()).find(c => c[0] === 'all')[1];
+  await p.click('#v-all .chatcard[data-chat="gear"] .list > .item.mention:nth-child(1) button.nd-btn');
+  const ent = await until(p, k => (__rt.get('meta/needs-gear') || {})[k], 'c' + '4000000000004' + '01');
+  ok(
+    !!ent &&
+      ent.p === PID &&
+      ent.k === cid(1) &&
+      (await until(p, () =>
+        /1 needs you/.test(document.querySelector('#v-all .chatcard[data-chat="gear"] .chatnums').textContent),
+      )) &&
+      (await nums()).find(c => c[0] === 'gear')[1] === 1 &&
+      (await nums()).find(c => c[0] === 'all')[1] === tot0 - 1,
+    'B133 N5: Done on A from All chats stores c<cid>; the card says 1 needs you, the total drops by 1 ' +
+      JSON.stringify([ent, await card('gear'), tot0, (await nums()).find(c => c[0] === 'all')]),
+  );
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  const sum2 = await until(p, () => {
+    const l = [...document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item')].map(e =>
+      e.textContent.trim(),
+    );
+    return l.length === 1 ? l : null;
+  });
+  ok(
+    sum2 && /^Dee and 2 others/.test(sum2[0]) && (await dismissed('#v-summary')).join() === 'Dismissed (2)',
+    'B133 N5: Gear’s Summary then lists only C, with Dismissed (2) ' + JSON.stringify(sum2),
+  );
+  const refused = await p.evaluate(() => __rt.refusedListeners().length);
+  ok(refused === 0, 'B133 N6: no listener was refused (' + refused + ')');
+  ok(p.errors.length === 0, 'B133: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 const SECTIONS = {
   chatColumn,
   caughtUp,
@@ -26179,6 +26529,8 @@ const SECTIONS = {
   sumSort,
   oneCount,
   groupAnswered,
+  groupNeedsOneRule,
+  groupBusyRetry,
   doneThenAnswered,
   needsDone,
   importSwitch,
