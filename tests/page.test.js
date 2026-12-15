@@ -22161,9 +22161,9 @@ async function groupsStats() {
         { day: '2026-11-18', n: '0 posts · 1 comment', posts: ['p1:Gear #p1,Gear #p1/c1'] },
         { day: '2026-11-17', n: '1 post · 0 comments', posts: ['p1:Gear #p1'] },
       ]) &&
-      /^Gear #p1 On Dee Diaz's post from Nov 17: Group rules/.test(lines.on) &&
-      /^Gear #p2 Ana Alvarez posted about 7 AM: Selling a 2-person tent.*📷 2 photos$/.test(lines.post) &&
-      lines.re === 'Gear #p2/c2 Ana Alvarez (replying to Ben Brooks): 110 and it is yours.' &&
+      /^On Dee Diaz's post from Nov 17: Group rules.* Gear #p1$/.test(lines.on) &&
+      /^Ana Alvarez posted about 7 AM: Selling a 2-person tent.*📷 2 photos Gear #p2$/.test(lines.post) &&
+      lines.re === 'Ana Alvarez (replying to Ben Brooks): 110 and it is yours. Gear #p2/c2' &&
       /^Each day's new posts and comments, newest day first/.test(lines.head),
     "G2b: a group's By day: each day's posts and comments newest day first (#p1 placed from its age), a block per post (an older post named) with that day's comments, each citing #pN or #pN/cM " +
       JSON.stringify({ days, lines }),
@@ -22776,7 +22776,7 @@ async function groupsLinked() {
       stub.card === 'A post not read yet' &&
       /^#p4\s*A post not read yet/.test(stub.posts) &&
       /Known so far only through its comments or a notification/.test(stub.posts) &&
-      /^Gear #p4 On a post not read yet: Gear #p4\/c1 Eli Ito: Interested/.test(stub.day) &&
+      /^On a post not read yet: Gear #p4Eli Ito: Interested.* Gear #p4\/c1$/.test(stub.day) &&
       ![stub.line, stub.card, stub.posts, stub.day].some(t => /\?/.test(t)),
     '#127: a post known only from its comments reads "a post not read yet" in its Ask line, its citation card, Posts and By day, never "?" ' +
       JSON.stringify(stub),
@@ -25655,6 +25655,521 @@ async function doneThenAnswered() {
   ok(p.errors.length === 0, 'F54/F53: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* ---------- B126 (#252): a group's replies drawn under the comment they answer, comments numbered parent-first ----------
+   tests/mock/b126-order.json: eight mock comments from two imports (A: T2 R2a T1 R1a R1b R1c, stored c 6 5 4 3 2 1; B,
+   later: T3 R1d, c 8 7), a legacy doc as Facebook's listing and the old importer left it (replies numbered below their
+   parent), its reading order and the renumbering. Gear Swap holds it twice: #p4 as stored, #p5 renumbered (tree). */
+const B126 = JSON.parse(fs.readFileSync(path.join(__dirname, 'mock/b126-order.json'), 'utf8'));
+const GT_A = '2026-12-13T18:00:00.000Z';
+const GT_B = '2026-12-14T10:00:00.000Z';
+const gtPid = n => String(2000000000000120 + n);
+const gtLabel = c => c.text.split(' ')[0];
+function gtComments(tree) {
+  const cs = JSON.parse(JSON.stringify(B126.legacy).replace(/"412(\d{13})"/g, tree ? '"413$1"' : '"412$1"'));
+  if (!tree) return { comments: cs };
+  cs.forEach(c => {
+    const n = B126.map[c.c];
+    if (n) Object.assign(c, { cWas: c.c, c: n });
+  });
+  cs.sort((a, b) => a.c - b.c);
+  return { comments: cs, tree: true, renAt: '2026-12-14T12:00:00.000Z' };
+}
+function gtDocs() {
+  const post = n => ({
+    pid: gtPid(n),
+    n,
+    who: 'Dee Diaz',
+    age: '1d',
+    text: 'B126 bench post ' + n,
+    photos: [],
+    count: 8,
+    firstSeen: GT_A,
+    lastAct: GT_B,
+  });
+  return {
+    'meta/chat-gear': { kind: 'group', group: GA_G, nextP: 6, lastImport: GT_B },
+    ['gear_posts/p' + gtPid(4)]: post(4),
+    ['gear_posts/p' + gtPid(5)]: post(5),
+    ['gear_comments/p' + gtPid(4)]: Object.assign({ pid: gtPid(4) }, gtComments(false)),
+    ['gear_comments/p' + gtPid(5)]: Object.assign({ pid: gtPid(5) }, gtComments(true)),
+  };
+}
+/* Gear Swap with those docs (and more), the owner named "You" as the fixture writes it */
+function gtOpen(extra = {}, ctx) {
+  const s = mcSeed({ chats: { gear: GA_ENTRY }, extra: Object.assign(gtDocs(), extra) });
+  Object.assign(s['meta/chat'], { ownerName: 'You', ownerAliases: ['You'] });
+  return open(s, PAGE, ctx);
+}
+const gtCard = (p, id) =>
+  p.evaluate(id => {
+    const card = document.getElementById(id);
+    if (!card) return null;
+    const gcs = [...card.querySelectorAll('.gc')];
+    return {
+      ids: gcs.map(g => g.id),
+      cls: gcs.map(g => [...g.classList].filter(x => x !== 'gc' && x !== 'new').join(' ')),
+      txt: gcs.map(g => g.querySelector(':scope > div:not(.note):not(.gacts)').textContent.split(' ')[0]),
+      head: gcs.map(g => g.querySelector('.note').textContent),
+      folded: gcs.map(g => !!g.closest('details')),
+    };
+  }, id);
+async function groupThreads() {
+  let p = await gtOpen();
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  await p.click('nav a[data-tab="posts"]');
+  await until(p, () => document.querySelectorAll('#v-posts article.gpost').length === 2);
+  /* GT1: a post stored the old way (a reply below its parent) draws each reply under the comment it answers; the new
+     ones (the last import's) follow the folded earlier ones and say whom they answer when it's in the folded part */
+  const a = await gtCard(p, 'p4');
+  const lab = ['T1', 'R1a', 'R1b', 'R1c', 'T2', 'R2a', 'R1d', 'T3'];
+  ok(
+    JSON.stringify(a.ids) === JSON.stringify(['p4c4', 'p4c3', 'p4c2', 'p4c1', 'p4c6', 'p4c5', 'p4c7', 'p4c8']) &&
+      JSON.stringify(a.txt) === JSON.stringify(lab) &&
+      JSON.stringify(a.cls) === JSON.stringify(['', 'reply', 'reply d2', 'reply', '', 'reply', 'reply', '']) &&
+      a.folded.join() === 'true,true,true,true,true,true,false,false' &&
+      a.head[6].includes('replying to Ana Alvarez (c4)') &&
+      !a.head.slice(0, 6).some(h => h.includes('replying to')),
+    'B126 GT1: a legacy post draws c4 T1, then the replies c3 c2 c1 under it (c2 two steps in), then c6 T2 and c5; the new c7 says it replies to c4; c8 follows ' +
+      JSON.stringify(a),
+  );
+  /* GT2: the same comments renumbered parent-first: the same texts in the same order, the same steps */
+  const b = await gtCard(p, 'p5');
+  ok(
+    JSON.stringify(b.ids) === JSON.stringify(['p5c1', 'p5c2', 'p5c3', 'p5c4', 'p5c6', 'p5c7', 'p5c5', 'p5c8']) &&
+      JSON.stringify(b.txt) === JSON.stringify(a.txt) &&
+      JSON.stringify(b.cls) === JSON.stringify(a.cls) &&
+      b.head[6].includes('replying to Ana Alvarez (c1)') &&
+      !b.head.slice(0, 6).some(h => h.includes('replying to')),
+    'B126 GT2: the renumbered post reads the same, c1 to c4 then c6 c7 folded, then c5 (replying to c1) and c8 ' +
+      JSON.stringify(b),
+  );
+  /* GT3: Needs you: T3 names you on both posts; T2 was answered by your reply in the same import, whichever number
+     that reply got */
+  await p.click('nav a[data-tab="summary"]');
+  const need = await until(p, () => {
+    const t = [...document.querySelectorAll('#v-summary [data-blk="Needs you"] > .list > .item')].map(x =>
+      x.textContent.replace(/\s+/g, ' '),
+    );
+    return t.length ? t : null;
+  });
+  const t3 = (need || []).filter(t => /Dee Diaz named you: “T3 Dee: You, still available\?”/.test(t));
+  ok(
+    t3.length === 2 &&
+      /Gear #p4\/c8/.test(t3.join()) &&
+      /Gear #p5\/c8/.test(t3.join()) &&
+      !(need || []).some(t => /T2 Cy/.test(t)),
+    'B126 GT3: Needs you lists T3 on both posts and not T2 (answered by your R2a stored below it in the old numbering) ' +
+      JSON.stringify(need),
+  );
+  await p.click('#v-summary a.cite:text-is("Gear #p4/c8")');
+  const thread = await until(p, () => {
+    const d = [...document.querySelectorAll('#v-summary details.thr[open]')].find(x => x.querySelector('.gc'));
+    return d ? [...d.querySelectorAll('.gc')].map(g => g.dataset.c).join() : null;
+  });
+  ok(
+    thread === '4,3,2,1,7,6,5,8',
+    'B126 GT3: the opened thread of a legacy post lists its comments in reading order (' + thread + ')',
+  );
+  /* GT4: the same comments give the same Needs you whether numbered the old way or parent-first */
+  const same = await p.evaluate(() => {
+    const of = n =>
+      gNeeds()
+        .filter(x => x.p.n === n)
+        .map(x => x.why + ': ' + x.c.text)
+        .sort();
+    return { a: of(4), b: of(5) };
+  });
+  ok(
+    same.a.length === 1 && JSON.stringify(same.a) === JSON.stringify(same.b),
+    'B126 GT4: a legacy post and its renumbered twin need you for the same comments ' + JSON.stringify(same),
+  );
+  /* GT12: a group's By day lists a day's comments in reading order too */
+  await p.click('nav a[data-tab="days"]');
+  const day = await until(p, () => {
+    const a = document.querySelector('#days-list article[data-day="2026-12-13"]');
+    return a
+      ? [...a.querySelectorAll('.gday-post[data-post="p4"] li')].map(l => l.textContent.split(': ')[1].split(' ')[0])
+      : null;
+  });
+  ok(
+    JSON.stringify(day) === '["T1","R1a","R1b","R1c","T2","R2a"]',
+    "B126 GT12: a group's By day lists a legacy post's comments of the day in reading order " + JSON.stringify(day),
+  );
+  ok(p.errors.length === 0, 'B126 groups: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  /* GT10: a reply stored with no parent goes under the top comment of its thread (same cid); with none to go under,
+     it keeps its place among the top comments */
+  const c = (n, cid, rid, text, x = {}) =>
+    Object.assign(
+      { c: n, cid, rid: rid || null, parent: null, who: 'Ana Alvarez', uid: '9102', text, age: '1d', firstSeen: GT_A },
+      x,
+    );
+  p = await gtOpen({
+    ['gear_comments/p' + gtPid(4)]: {
+      pid: gtPid(4),
+      comments: [
+        c(1, 'a1', null, 'A top'),
+        c(2, 'b1', null, 'B top'),
+        c(3, 'a1', 'x1', 'X orphan under A'),
+        c(4, 'zz', 'y1', 'Y orphan alone'),
+      ],
+    },
+  });
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  await p.click('nav a[data-tab="posts"]');
+  await until(p, () => document.getElementById('p4'));
+  const o = await gtCard(p, 'p4');
+  ok(
+    o.ids.join() === 'p4c1,p4c3,p4c2,p4c4' &&
+      o.cls.join('|') === '|reply||reply' &&
+      !o.head.some(h => h.includes('replying to')),
+    'B126 GT10: a reply with no parent draws under the top comment with its cid (class reply), one with no top comment among the top comments by number, neither naming a parent ' +
+      JSON.stringify(o),
+  );
+  ok(p.errors.length === 0, 'B126 orphans: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* B126: what an import numbers (tree docs parent-first, a legacy doc only when no number changes) */
+const gtx = (text, cid, rid, parent, who = 'Ana Alvarez') => ({
+  cid,
+  rid: rid || null,
+  parent: parent || null,
+  who,
+  uid: '9102',
+  text,
+  age: '1h',
+});
+const GTX = {
+  T1: gtx('T1', '4900000000000001'),
+  R1a: gtx('R1a', '4900000000000001', '4900000000000011', '4900000000000001'),
+  R1b: gtx('R1b', '4900000000000001', '4900000000000012', '4900000000000011'),
+  R1c: gtx('R1c', '4900000000000001', '4900000000000013', '4900000000000001'),
+  R1d: gtx('R1d', '4900000000000001', '4900000000000014', '4900000000000001'),
+  T2: gtx('T2', '4900000000000002'),
+  R2a: gtx('R2a', '4900000000000002', '4900000000000021', '4900000000000002'),
+  T3: gtx('T3', '4900000000000003'),
+  T4: gtx('T4', '4900000000000004'),
+  R4a: gtx('R4a', '4900000000000004', '4900000000000041', '4900000000000004'),
+};
+const gtNums = async (p, n) => {
+  const d = await get(p, 'gear_comments/p' + gtPid(n));
+  return d && Object.assign({ nums: d.comments.map(x => x.text + ':' + x.c).join(' ') }, d);
+};
+async function groupThreadsImport() {
+  const T = GTX;
+  const post = n => ({
+    pid: gtPid(n),
+    who: 'Dee Diaz',
+    uid: '9100',
+    age: '2 hours ago',
+    text: 'Post ' + n,
+    more: false,
+    photos: [],
+    count: 6,
+  });
+  /* GT5, GT6: a new post's comments are numbered parent-first (each thread in the order Facebook lists it, the
+     oldest thread first), the doc is a tree; a later import keeps that */
+  let p = await mcOpen({ chats: { gear: GA_ENTRY } });
+  await mcPaste(p, gcap(GA_G, [post(7)], { [gtPid(7)]: [T.T2, T.R2a, T.T1, T.R1a, T.R1b, T.R1c] }), 'gear');
+  const a = await gtNums(p, 7);
+  ok(
+    a && a.nums === 'T1:1 R1a:2 R1b:3 R1c:4 T2:5 R2a:6' && a.tree === true,
+    "B126 GT5: a new post's comments are numbered threads reversed, each thread in listing order, and the doc says tree " +
+      JSON.stringify(a),
+  );
+  await mcPaste(
+    p,
+    gcap(GA_G, [], {
+      [gtPid(7)]: [T.T4, T.R4a, T.T3, T.T2, T.R2a, T.T1, T.R1a, T.R1b, T.R1c, T.R1d],
+    }),
+    'gear',
+  );
+  const b = await gtNums(p, 7);
+  ok(
+    b && b.nums === 'T1:1 R1a:2 R1b:3 R1c:4 T2:5 R2a:6 R1d:7 T3:8 T4:9 R4a:10' && b.tree === true,
+    'B126 GT6: a later import into a tree doc numbers the new comments the same way (R4a after its parent T4), the doc stays a tree ' +
+      JSON.stringify(b),
+  );
+  ok(p.errors.length === 0, 'B126 import tree: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  /* GT7, GT8, GT9 on stored docs */
+  const seed = doc => ({
+    chats: { gear: GA_ENTRY },
+    extra: {
+      'meta/chat-gear': { kind: 'group', group: GA_G, nextP: 8, lastImport: GT_A },
+      ['gear_posts/p' + gtPid(7)]: Object.assign(post(7), { n: 7, firstSeen: GT_A, lastAct: GT_A }),
+      ['gear_comments/p' + gtPid(7)]: doc,
+    },
+  });
+  const old = (n, x, extra = {}) => Object.assign({ c: n, byYou: false, firstSeen: GT_A, at: GT_A }, x, extra);
+  /* GT7: a legacy doc with a reply below its parent can't switch without moving a number: the new comments are
+     numbered the old way (every one reversed), no tree, and its other fields stay */
+  p = await mcOpen(
+    seed({
+      pid: gtPid(7),
+      keep: 'yes',
+      comments: [old(1, T.R1a), old(2, T.T1)],
+    }),
+  );
+  await mcPaste(p, gcap(GA_G, [], { [gtPid(7)]: [T.T4, T.R4a, T.T1] }), 'gear');
+  const c7 = await gtNums(p, 7);
+  ok(
+    c7 && c7.nums === 'R1a:1 T1:2 R4a:3 T4:4' && c7.tree === undefined && c7.keep === 'yes',
+    'B126 GT7: a legacy doc that would renumber stays legacy: new comments numbered as before, no tree, other fields kept ' +
+      JSON.stringify(c7),
+  );
+  await p.context().close();
+  /* GT8: a legacy doc with no replies below their parents becomes a tree at its next import, no number changing */
+  p = await mcOpen(seed({ pid: gtPid(7), comments: [old(1, T.T2), old(2, T.T1)] }));
+  await mcPaste(p, gcap(GA_G, [], { [gtPid(7)]: [T.T3, T.T1, T.R1a] }), 'gear');
+  const c8 = await gtNums(p, 7);
+  ok(
+    c8 && c8.nums === 'T2:1 T1:2 R1a:3 T3:4' && c8.tree === true,
+    'B126 GT8: a legacy doc where no number would change turns tree with the import: old numbers kept, new ones parent-first ' +
+      JSON.stringify(c8),
+  );
+  await p.context().close();
+  /* GT9: a renumbered doc keeps tree, renAt and every cWas through an import */
+  p = await mcOpen(
+    seed({
+      pid: gtPid(7),
+      tree: true,
+      renAt: '2026-12-14T12:00:00.000Z',
+      comments: [old(1, T.T1, { cWas: 4 }), old(2, T.R1a, { cWas: 3 }), old(3, T.T2)],
+    }),
+  );
+  await mcPaste(p, gcap(GA_G, [], { [gtPid(7)]: [T.T3, T.T2, T.T1, T.R1a] }), 'gear');
+  const c9 = await gtNums(p, 7);
+  ok(
+    c9 &&
+      c9.nums === 'T1:1 R1a:2 T2:3 T3:4' &&
+      c9.tree === true &&
+      c9.renAt === '2026-12-14T12:00:00.000Z' &&
+      c9.comments.map(x => x.cWas).join() === '4,3,,',
+    'B126 GT9: an import into a renumbered doc keeps tree, renAt and each cWas ' + JSON.stringify(c9),
+  );
+  ok(p.errors.length === 0, 'B126 import stored: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* B126 GT11: Stats' "With" counts a comment answered by a reply of yours stored in the same capture (the old numbering
+   put the reply below the comment it answers) */
+async function groupThreadsStats() {
+  const sd = gaSeed(lkSeed());
+  const one = sd.extra['gear_comments/p2000000000000001'];
+  const D = (c, x) =>
+    Object.assign(
+      { c, cid: '4000000000000150', rid: null, parent: null, who: 'Dee Diaz', uid: '9105', firstSeen: GA_READ },
+      x,
+    );
+  one.comments.push(
+    D(4, {
+      rid: '5000000000000151',
+      parent: '4000000000000150',
+      who: 'Sam Stone',
+      byYou: true,
+      text: 'Yes, 90.',
+      age: '19h',
+    }),
+    D(5, { text: 'Sam, would you take 90?', age: '20h' }),
+  );
+  const p = await mcOpen(sd);
+  await mcPick(p, 'cam');
+  await until(p, () => S.msgs.length === 10);
+  await p.click('nav a[data-tab="stats"]');
+  await gsCustom(p, '2026-11-17', '2026-11-21');
+  await until(
+    p,
+    () =>
+      /^Nov 17/.test(document.getElementById('st-span').textContent) &&
+      !!document.querySelector('#st-body [data-sec="linked"] [data-lk="topics"]'),
+  );
+  const C = await lkRead(p);
+  ok(
+    (C.you || []).includes('1 of 2to you in Gear, answered'),
+    "B126 GT11: With Gear counts Dee's “Sam, would you take 90?” answered by your reply stored below it (1 of 2) " +
+      JSON.stringify(C.you),
+  );
+  ok(p.errors.length === 0, 'B126 stats: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+
+/* ---------- B127 (#253): By day shows a line's numbers on hover, focus or tap ---------- */
+const opacityOf = (p, sel) => p.$eval(sel, e => getComputedStyle(e).opacity);
+async function byDayIds() {
+  const LI = '#days-list article[data-day="2026-10-05"] li';
+  /* BI1: a chat's By day: a line's numbers are invisible until it's pointed at, or focus is inside it */
+  let { p } = await dsOpen();
+  await bdShow(p);
+  await until(p, () => document.querySelector('#days-list article.ds-day'), null, 5000);
+  const r0 = await opacityOf(p, LI + ' .cite');
+  await p.locator(LI).first().hover();
+  const r1 = await until(
+    p,
+    sel => (getComputedStyle(document.querySelector(sel)).opacity === '1' ? '1' : null),
+    LI + ' .cite',
+  );
+  await p.hover('#days-list article[data-day="2026-10-05"] h3');
+  const r2 = await until(
+    p,
+    sel => (getComputedStyle(document.querySelector(sel)).opacity === '0' ? '0' : null),
+    LI + ' .cite',
+  );
+  await p.evaluate(sel => document.querySelector(sel).focus(), LI + ' .cite');
+  const r3 = await until(
+    p,
+    sel => (getComputedStyle(document.querySelector(sel)).opacity === '1' ? '1' : null),
+    LI + ' .cite',
+  );
+  ok(
+    r0 === '0' && r1 === '1' && r2 === '0' && r3 === '1',
+    'B127 BI1: a chat By day number is invisible, shows when its line is pointed at, hides again, and shows when it holds focus ' +
+      JSON.stringify([r0, r1, r2, r3]),
+  );
+  ok(p.errors.length === 0, 'B127 BI1: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  /* BI2, BI3: on a touch screen the first tap on a line shows its numbers; a tap on a shown number follows it; a tap on
+     the line's text hides them again */
+  ({ p } = await dsOpen(DS(), { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }));
+  await bdShow(p);
+  await until(p, () => document.querySelector('#days-list article.ds-day'), null, 5000);
+  await flashReset(p);
+  await p
+    .locator(LI + ' .cite')
+    .first()
+    .tap();
+  const t1 = await p.evaluate(
+    sel => ({
+      ids: document.querySelector(sel).classList.contains('ids'),
+      hash: location.hash,
+      flashed: !!document.querySelector('[data-flashed]'),
+    }),
+    LI,
+  );
+  const again = p.locator(LI + ' .cite').first();
+  if (await again.isVisible()) await again.tap(); /* (on a page that followed the first tap, the line is gone) */
+  const t2 = await until(p, () =>
+    location.hash === '#messages' && document.querySelector('[data-flashed]') ? location.hash : null,
+  );
+  ok(
+    t1.ids && t1.hash === '#days' && !t1.flashed && t2 === '#messages',
+    "B127 BI2: on a touch screen the first tap on a hidden number shows the line's numbers and goes nowhere, the second opens the message " +
+      JSON.stringify({ t1, t2 }),
+  );
+  await bdShow(p);
+  await until(p, () => document.querySelector('#days-list article.ds-day'), null, 5000);
+  const L2 = '#days-list article[data-day="2026-10-05"] li:nth-child(2)';
+  await p.locator(L2).tap({ position: { x: 4, y: 6 } });
+  const on = await p.$eval(L2, l => l.classList.contains('ids'));
+  await p.locator(L2).tap({ position: { x: 4, y: 6 } });
+  const off = await p.$eval(L2, l => !l.classList.contains('ids'));
+  ok(
+    on && off,
+    "B127 BI3: a tap on a line's text shows its numbers, the next tap hides them " + JSON.stringify({ on, off }),
+  );
+  ok(p.errors.length === 0, 'B127 BI2: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  /* BI4: a group's By day: every line is a numbered line with its number last, hidden until pointed at */
+  p = await mcOpen(gaSeed());
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  await p.click('nav a[data-tab="days"]');
+  await until(p, () => document.querySelectorAll('#days-list article.gday').length === 4);
+  const g = await p.evaluate(() => {
+    const lines = [...document.querySelectorAll('#days-list .gday-post > p, #days-list .gday-post li')];
+    return {
+      n: lines.length,
+      idl: lines.every(l => l.classList.contains('idl')),
+      last: lines.every(l => l.lastElementChild && l.lastElementChild.classList.contains('cite')),
+      hidden: lines.every(l => getComputedStyle(l.lastElementChild).opacity === '0'),
+      re: document.querySelector('#days-list article[data-day="2026-11-20"] .gday-post li:nth-child(2)').textContent,
+    };
+  });
+  ok(
+    g.n === 10 &&
+      g.idl &&
+      g.last &&
+      g.hidden &&
+      g.re === 'Ana Alvarez (replying to Ben Brooks): 110 and it is yours. Gear #p2/c2',
+    "B127 BI4: a group's By day ends each post and comment line with its number, hidden until the line is pointed at " +
+      JSON.stringify(g),
+  );
+  ok(p.errors.length === 0, 'B127 BI4: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  /* BI5: All chats' By day: the same, and on a touch screen a tap on a number with a citation card shows the line's
+     numbers and the card, not the chat */
+  p = await mcOpen(xsSeed());
+  await xsTab(p, 'days');
+  await until(p, () => document.querySelectorAll('#days-list article.xday').length === 2);
+  const X = '#days-list article.xday .xday-chat[data-chat="cam"] li';
+  const x0 = await opacityOf(p, X + ' .cite');
+  await p.locator(X).first().hover();
+  const x1 = await until(
+    p,
+    sel => (getComputedStyle(document.querySelector(sel)).opacity === '1' ? '1' : null),
+    X + ' .cite',
+  );
+  await p.context().close();
+  ({ p } = { p: await mcOpen(xsSeed(), { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }) });
+  await xsTab(p, 'days');
+  await until(p, () => document.querySelectorAll('#days-list article.xday').length === 2);
+  await p.locator('#days-list article.xday .xday-chat[data-chat="cam"] button.cite[data-i="3"]').tap();
+  const x2 = await p.evaluate(() => {
+    const c = document.getElementById('citecard');
+    return {
+      ids: !!document
+        .querySelector('#days-list .xday-chat[data-chat="cam"] button.cite[data-i="3"]')
+        .closest('.idl.ids'),
+      card: !!c && !c.hidden,
+      view: S.view,
+    };
+  });
+  ok(
+    x0 === '0' && x1 === '1' && x2.ids && x2.card && x2.view === 'all',
+    "B127 BI5: All chats' By day: numbers hidden until the line is pointed at; a first tap on a number shows the line's numbers and its card, not the chat " +
+      JSON.stringify({ x0, x1, x2 }),
+  );
+  ok(p.errors.length === 0, 'B127 BI5: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  /* BI6: each By day header says to point at a line (tap it on a phone) */
+  const head = p =>
+    p.evaluate(() => document.querySelector('#v-days .sec-head p').textContent.replace(/\s+/g, ' ').trim());
+  const heads = {};
+  ({ p } = await dsOpen());
+  await bdShow(p);
+  heads.chat = await head(p);
+  await p.context().close();
+  p = await mcOpen(gaSeed());
+  await xsTab(p, 'days');
+  await until(p, () => document.querySelectorAll('#days-list article.xday').length > 0);
+  heads.allGroups = await head(p);
+  await mcPick(p, 'gear');
+  await until(p, () => S.gLoaded === 7);
+  await xsTab(p, 'days');
+  await until(p, () => document.querySelectorAll('#days-list article.gday').length > 0);
+  heads.group = await head(p);
+  await p.context().close();
+  p = await mcOpen();
+  await xsTab(p, 'days');
+  await until(p, () => document.querySelectorAll('#days-list article').length > 0);
+  heads.all = await head(p);
+  await p.context().close();
+  const want = {
+    chat: "Each day's summary, newest first: its topics, then what's still open. Today's is kept current at every refresh and rewritten once after the day ends. Point at a line to see its message numbers (tap it on a phone); a number opens that message. Copy for chat copies a day as plain text.",
+    allGroups:
+      "Each day, newest first, a section per chat with that day's summary (its topics, then what's still open) and per group with that day's posts and comments. Point at a line to see its numbers (tap it on a phone); a number opens it in its chat or group.",
+    all: "Each day, newest first, a section per chat with that day's summary: its topics, then what's still open. Point at a line to see its message numbers (tap it on a phone); a number opens its message in its chat.",
+    group:
+      "Each day's new posts and comments, newest day first, placed by Facebook's ages (“3h”, “2d”), so a day is an estimate. Point at a line to see its number (tap it on a phone); a number opens the post in Posts at that comment.",
+  };
+  ok(
+    Object.keys(want).every(k => heads[k] === want[k]) && Object.keys(heads).length === 4,
+    'B127 BI6: the four By day headers ' + JSON.stringify(heads),
+  );
+}
 const SECTIONS = {
   chatColumn,
   caughtUp,
@@ -25668,6 +26183,10 @@ const SECTIONS = {
   needsDone,
   importSwitch,
   groupsLinked,
+  groupThreads,
+  groupThreadsImport,
+  groupThreadsStats,
+  byDayIds,
   reactions,
   lateReactions,
   attachmentLabels,

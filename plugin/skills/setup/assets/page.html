@@ -1623,6 +1623,21 @@
   .dg-day li .cite {
     white-space: nowrap;
   }
+  /* B127: By day shows a line's numbers only while it's pointed at or holds focus, or after a tap on it */
+  #v-days .idl > .cite {
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  #v-days .idl:hover > .cite,
+  #v-days .idl:focus-within > .cite,
+  #v-days .idl.ids > .cite {
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #v-days .idl > .cite {
+      transition: none;
+    }
+  }
   .dg-more {
     justify-self: start;
   }
@@ -1995,6 +2010,13 @@
   }
   .gc.reply {
     margin-left: 18px;
+  }
+  /* B126: a reply to a reply sits one more step in (at most three steps) */
+  .gc.d2 {
+    margin-left: 36px;
+  }
+  .gc.d3 {
+    margin-left: 54px;
   }
   .gc.new {
     border-left-color: var(--accent);
@@ -3437,7 +3459,8 @@
         <h2>By day</h2>
         <p>
           Each day's summary, newest first: its topics, then what's still open. Today's is kept current at every refresh
-          and rewritten once after the day ends. A number opens that message; Copy for chat copies a day as plain text.
+          and rewritten once after the day ends. Point at a line to see its message numbers (tap it on a phone); a
+          number opens that message. Copy for chat copies a day as plain text.
         </p>
       </div>
       <div class="list" id="days-list"></div>
@@ -3705,7 +3728,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "11.6";
+  const PAGE_VERSION = "11.7";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -4796,8 +4819,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     return b;
   }
   /* ---------- F25: a group's Posts and Summary ----------
-     Posts: newest activity first; a post's number #pN and a comment's #pN/cM stay the same forever. What came in with the
-     last import (firstSeen equal to meta/chat-KEY.lastImport) is marked new; a post's earlier comments are folded. */
+     Posts: newest activity first; a post's number #pN never changes, and a comment's #pN/cM changes only at a one-time
+     renumbering (B126; each moved comment keeps its old number as cWas). What came in with the last import (firstSeen
+     equal to meta/chat-KEY.lastImport) is marked new; a post's earlier comments are folded; each reply is drawn under
+     the comment it answers (gReadOrder). */
   const gLast = () => (S.meta || {}).lastImport || null;
   /* B99 (C): a group's marker is meta/chat-KEY.caughtUpAt; what the page stored at or before it (a comment's
      firstSeen, a notification's at) is left out of Needs you and the counts. No marker: everything counts. */
@@ -4815,6 +4840,90 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function gCmts(p) {
     const d = (S.gcmts || {})["p" + p.pid];
     return ((d && d.comments) || []).slice().sort((a, b) => a.c - b.c);
+  }
+  /* B126: one reading order for a post's comments (cs: a comments doc's array; tree: the doc's tree === true, numbered
+     parent-first). A reply sits under its parent: the comment whose id (rid || cid) is its `parent`, else (a reply stored
+     with no parent) the top comment of its thread (same cid). Roots by c; a node's children by c when tree, else (a
+     legacy import numbered newest first) by firstSeen, then c descending. Depth first, each comment once; what a parent
+     cycle leaves out follows as roots. rows: [{c, depth, par}] in reading order; seq: comment -> rank in capture order
+     (firstSeen, then c; c descending when legacy), which is time order within a thread. tools/renumber_comments.py
+     implements the same rules. Cached per array (a snapshot replaces the array). */
+  const G_ORD = new WeakMap();
+  function gReadOrder(cs, tree) {
+    tree = tree === true;
+    const memo = Array.isArray(cs) ? G_ORD.get(cs) || {} : {};
+    if (memo[tree]) return memo[tree];
+    const list = (Array.isArray(cs) ? cs : []).filter(x => x && Number.isInteger(x.c));
+    const key = x => x.rid || x.cid;
+    const byKey = new Map();
+    const tops = new Map();
+    list.forEach(x => {
+      if (!byKey.has(key(x))) byKey.set(key(x), x);
+      if (!x.rid && !tops.has(x.cid)) tops.set(x.cid, x);
+    });
+    const parentOf = x => {
+      if (!x.rid) return null;
+      const q = x.parent && x.parent !== key(x) ? byKey.get(x.parent) : null;
+      if (q && q !== x) return q;
+      const t = tops.get(x.cid);
+      return t && t !== x ? t : null;
+    };
+    const kids = new Map();
+    const roots = [];
+    list.forEach(x => {
+      const q = parentOf(x);
+      if (!q) return roots.push(x);
+      if (!kids.has(q)) kids.set(q, []);
+      kids.get(q).push(x);
+    });
+    const fs = x => String(x.firstSeen || "");
+    const byFs = (a, b) => (fs(a) < fs(b) ? -1 : fs(a) > fs(b) ? 1 : 0);
+    const byC = (a, b) => a.c - b.c;
+    const cmp = (a, b) => byFs(a, b) || (tree ? byC(a, b) : byC(b, a));
+    const sib = tree ? byC : cmp;
+    roots.sort(byC);
+    kids.forEach(k => k.sort(sib));
+    const rows = [];
+    const seen = new Set();
+    const walk = root => {
+      const st = [[root, 0, null]];
+      while (st.length) {
+        const [x, depth, par] = st.pop();
+        if (seen.has(x)) continue;
+        seen.add(x);
+        rows.push({ c: x, depth, par });
+        const k = kids.get(x) || [];
+        for (let i = k.length - 1; i >= 0; i--) st.push([k[i], depth + 1, x]);
+      }
+    };
+    roots.forEach(walk);
+    list
+      .filter(x => !seen.has(x))
+      .sort(byC)
+      .forEach(walk);
+    const seq = new Map(
+      list
+        .slice()
+        .sort(cmp)
+        .map((x, i) => [x, i]),
+    );
+    const r = { rows, seq };
+    if (Array.isArray(cs)) {
+      memo[tree] = r;
+      G_ORD.set(cs, memo);
+    }
+    return r;
+  }
+  /* a post's comment rows in reading order (see gReadOrder) */
+  function gRowsOf(p) {
+    const d = (S.gcmts || {})["p" + p.pid];
+    return gReadOrder((d && d.comments) || [], !!d && d.tree === true).rows;
+  }
+  /* B126: whether a legacy doc could switch to tree numbering without any number changing */
+  function gCanTree(cs) {
+    const list = Array.isArray(cs) ? cs : [];
+    if (!list.every(x => x && Number.isInteger(x.c))) return false;
+    return gReadOrder(list, false).rows.every((r, i, a) => !i || r.c.c > a[i - 1].c.c);
   }
   /* comments that need you: your name or nickname in it (not yours), or a reply to one of yours */
   function gNeeds() {
@@ -4885,11 +4994,21 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       setTimeout(() => t.classList.remove("flash"), 2200);
     });
   }
-  function gComment(p, c, acts) {
-    const d = el("div", "gc" + (c.rid ? " reply" : "") + (gIsNew(c) ? " new" : ""));
+  /* row (B126): {depth, par, away} from gReadOrder: how far in it sits, and whom it answers when that comment is drawn
+     in the other part of the card (away) */
+  function gComment(p, c, acts, row) {
+    const depth = row ? row.depth : 0;
+    const d = el(
+      "div",
+      "gc" +
+        (depth >= 1 || c.rid ? " reply" : "") +
+        (depth >= 2 ? " d" + Math.min(depth, 3) : "") +
+        (gIsNew(c) ? " new" : ""),
+    );
     d.id = "p" + p.n + "c" + c.c;
     const h = el("div", "note");
     h.append(el("span", "n", "#p" + p.n + "/c" + c.c + " "), el("b", null, c.who || "?"), " · " + (c.age || ""));
+    if (row && row.away && row.par) h.append(" · replying to " + (row.par.who || "?") + " (c" + row.par.c + ")");
     if (gIsNew(c)) h.append(" ", el("span", "chip open", "new"));
     d.append(h, el("div", null, c.text || ""));
     if (acts && c.cid) gActs(gTarget(p, c), d);
@@ -4941,23 +5060,30 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       card.id = "p" + p.n;
       const r = gPostRow(p);
       if (gIsNew(p)) r.append(el("span", "chip open", "new post"));
-      const cs = gCmts(p);
-      const fresh = cs.filter(gIsNew);
+      const rows = gRowsOf(p);
+      const fresh = rows.filter(r => gIsNew(r.c));
       if (fresh.length && !gIsNew(p))
         r.append(el("span", "chip open", fresh.length + (fresh.length > 1 ? " new comments" : " new comment")));
       card.append(r, gPostText(p));
       if ((p.photos || []).length)
         card.append(el("p", "note", "📷 " + p.photos.length + (p.photos.length > 1 ? " photos" : " photo")));
-      const old = cs.filter(c => !gIsNew(c));
+      const old = rows.filter(r => !gIsNew(r.c));
+      /* B126: each comment in reading order; "replying to" only when its parent is drawn in the other part */
+      const draw = (part, host) => {
+        const here = new Set(part.map(r => r.c));
+        part.forEach(r =>
+          host.append(gComment(p, r.c, true, { depth: r.depth, par: r.par, away: !!r.par && !here.has(r.par) })),
+        );
+      };
       if (old.length) {
         const det = el("details");
         det.append(el("summary", null, old.length + (old.length > 1 ? " earlier comments" : " earlier comment")));
-        old.forEach(c => det.append(gComment(p, c, true)));
+        draw(old, det);
         /* a reply being written under an earlier comment keeps it unfolded */
-        det.open = old.some(c => composingAt(gTarget(p, c).i, "posts"));
+        det.open = old.some(r => composingAt(gTarget(p, r.c).i, "posts"));
         card.append(det);
       }
-      fresh.forEach(c => card.append(gComment(p, c, true)));
+      draw(fresh, card);
       const fb = el("a", "note", "Open on Facebook ↗");
       fb.href = String(CUR.url || "").replace(/\/?$/, "/") + "posts/" + p.pid + "/";
       fb.target = "_blank";
@@ -4984,10 +5110,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       built.append(gPostRow(p), gPostText(p));
       if ((p.photos || []).length)
         built.append(el("p", "note", "📷 " + p.photos.length + (p.photos.length > 1 ? " photos" : " photo")));
-      cs.forEach(c => {
-        const g = gComment(p, c);
+      gRowsOf(p).forEach(r => {
+        const g = gComment(p, r.c, false, { depth: r.depth, par: r.par, away: false });
         g.removeAttribute("id");
-        g.dataset.c = c.c;
+        g.dataset.c = r.c.c;
         built.append(g);
       });
       const close = el("button", "thr-close", "Close the post");
@@ -8033,16 +8159,19 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     for (let k = 0; c && c.parent && by.has(c.parent) && k < 50; k++) c = by.get(c.parent);
     return c;
   }
-  /* F54: you wrote a later comment (a higher number within the post, byYou) in the thread of comment id of post pid, so
-     that comment is answered. False when the comment isn't stored. cm: a group's comments ({"p<pid>": {comments}}). */
+  /* F54: you wrote a later comment (stored later in the capture order, gReadOrder's seq, which a legacy post's numbers
+     don't follow: B126; byYou) in the thread of comment id of post pid, so that comment is answered. False when the
+     comment isn't stored. cm: a group's comments ({"p<pid>": {comments, tree?}}). */
   function gAnswered(cm, pid, id) {
-    const cs = id && cm && cm["p" + pid] && cm["p" + pid].comments;
+    const d = id && cm && cm["p" + pid];
+    const cs = d && d.comments;
     if (!Array.isArray(cs)) return false;
     const by = new Map(cs.map(c => [c.rid || c.cid, c]));
     const me = by.get(id);
     if (!me) return false;
     const r = gRoot(by, me);
-    return cs.some(c => c.byYou && c.c > me.c && gRoot(by, c) === r);
+    const sq = gReadOrder(cs, d.tree === true).seq;
+    return cs.some(c => c.byYou && sq.get(c) > sq.get(me) && gRoot(by, c) === r);
   }
   /* a group's item x ({p, c} a comment, {n} a notification; ns: other notifications matched to it) */
   function gDone(c, x) {
@@ -10310,6 +10439,26 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     },
     true,
   );
+  /* B127: on a touch screen the first tap on a By day line shows its numbers. A tap that lands on a hidden number only
+     shows them, except a citation with its own card (citeHook), whose first tap shows the card anyway. A tap on the
+     line's text when they're shown hides them again. */
+  $("#v-days").addEventListener(
+    "click",
+    e => {
+      if (!citeTouch) return;
+      const line = e.target.closest && e.target.closest(".idl");
+      if (!line) return;
+      const cite = e.target.closest(".cite");
+      if (!line.classList.contains("ids")) {
+        line.classList.add("ids");
+        if (cite && !cite.citeGet) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      } else if (!cite) line.classList.remove("ids");
+    },
+    true,
+  );
   function addTurn(role, text, box = $("#chat"), render = renderCites) {
     const d = el("div", "turn " + role);
     d.append(el("span", "role", role === "user" ? "You" : "Claude"));
@@ -10671,10 +10820,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
      each post then its comments; order the same posts by newest activity last (what Ask reads word for word first) */
   function gCtx(posts, cmts) {
     const by = {};
+    const tr = {}; /* a post is a tree (B126) when every doc holding its comments is */
     Object.entries(cmts || {}).forEach(([id, d]) => {
       if (!d || !Array.isArray(d.comments)) return;
       const pid = String(d.pid || id.replace(/^p/, "").replace(/-\d+$/, ""));
       (by[pid] || (by[pid] = [])).push(...d.comments);
+      tr[pid] = tr[pid] !== false && d.tree === true;
     });
     const ps = Object.values(posts || {})
       .filter(p => p && Number.isInteger(p.n))
@@ -10697,6 +10848,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       pi.photos = (p.photos || []).length;
       const cs = (by[String(p.pid)] || []).filter(c => c && Number.isInteger(c.c)).sort((a, b) => a.c - b.c);
       const ci = cs.map(c => item(p, c, pi));
+      /* B126: seq = capture order (what "later in the thread" means), tpos = reading order (what By day lists) */
+      const ro = gReadOrder(by[String(p.pid)] || [], tr[String(p.pid)] === true);
+      const pos = new Map(ro.rows.map((r, i) => [r.c, i]));
+      ci.forEach(x => {
+        x.seq = ro.seq.get(x.c);
+        x.tpos = pos.get(x.c);
+      });
       const ids = new Map(ci.map(x => [x.c.rid || x.c.cid, x]));
       ci.forEach(x => (x.parent = (x.c.parent && x.c.parent !== (x.c.rid || x.c.cid) && ids.get(x.c.parent)) || null));
       pi.n = ci.length;
@@ -13319,21 +13477,31 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       if (!Array.isArray(list)) continue;
       const cref = S.db.doc("comments/p" + pid);
       const cg = await cref.get();
-      const have = cg.exists ? cg.data().comments || [] : [];
+      const d0 = cg.exists ? cg.data() : null;
+      const have = d0 ? d0.comments || [] : [];
       const keyOf = c => c.cid + "/" + (c.rid || "");
       const seen = new Set(have.map(keyOf));
       let c = have.reduce((m, y) => Math.max(m, y.c || 0), 0);
-      /* captured newest first: number the new ones oldest first */
-      const add = list
+      /* B126: a doc is a tree (numbered parent-first) when it is one, or is new, or switching changes no stored number
+         (gCanTree); Facebook lists a comment, then its replies, and the capture is newest first */
+      const tree = !d0 || d0.tree === true || gCanTree(have);
+      /* tree: threads reversed (the newest thread first in the capture, so the oldest is numbered first), each thread
+         in capture order, so a reply is numbered after its parent. Legacy (not convertible): every comment reversed, as
+         before, which numbers a reply below its parent; the Posts tab draws it by parent anyway. */
+      const runs = [];
+      if (tree)
+        list.filter(Boolean).forEach(y => (y.rid && runs.length ? runs[runs.length - 1].push(y) : runs.push([y])));
+      const add = (tree ? runs.reverse().flat() : list.slice().reverse())
         .filter(y => y && y.cid && !seen.has(keyOf(y)))
-        .reverse()
         .map(y => {
           const est = gEst(y.age, Date.parse(now));
           const at = est ? { at: new Date(est.ms).toISOString() } : {};
           return Object.assign({}, y, { c: ++c, byYou: mine(y.who), firstSeen: now }, at);
         });
       newCmts += add.length;
-      if (add.length) await cref.set({ pid, comments: have.concat(add) });
+      /* every field the doc has stays (tree, renAt) */
+      if (add.length)
+        await cref.set(Object.assign({}, d0 || {}, { pid, comments: have.concat(add) }, tree ? { tree: true } : {}));
     }
     /* this group's notifications (newest first, by id; the last 50 kept): Needs you lists the mentions and replies.
        B97 (#185): a known id back with new text (Facebook re-tops an aggregated one: "and 2 others") replaces the
@@ -17454,7 +17622,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     (Array.isArray(bullets) ? bullets : []).forEach(b => {
       const t = b && oneLine(b.t);
       if (!t) return;
-      const li = el("li", null, t);
+      const li = el("li", "idl", t); /* B127: its numbers show on hover, focus or tap */
       (Array.isArray(b.refs) ? b.refs : [])
         .filter(i => Number.isInteger(i) && i >= 0)
         .slice(0, most)
@@ -17728,10 +17896,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const ht =
         S.view === "all"
           ? hasGroups()
-            ? "Each day, newest first, a section per chat with that day's summary (its topics, then what's still open) and per group with that day's posts and comments. A number opens it in its chat or group."
-            : "Each day, newest first, a section per chat with that day's summary: its topics, then what's still open. A number opens its message in its chat."
+            ? "Each day, newest first, a section per chat with that day's summary (its topics, then what's still open) and per group with that day's posts and comments. Point at a line to see its numbers (tap it on a phone); a number opens it in its chat or group."
+            : "Each day, newest first, a section per chat with that day's summary: its topics, then what's still open. Point at a line to see its message numbers (tap it on a phone); a number opens its message in its chat."
           : isGroup(CUR)
-            ? "Each day's new posts and comments, newest day first, placed by Facebook's ages (“3h”, “2d”), so a day is an estimate. A number opens the post in Posts at that comment."
+            ? "Each day's new posts and comments, newest day first, placed by Facebook's ages (“3h”, “2d”), so a day is an estimate. Point at a line to see its number (tap it on a phone); a number opens the post in Posts at that comment."
             : renderDays.head;
       if (hp.textContent !== ht) hp.textContent = ht;
     }
@@ -20054,8 +20222,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       .forEach(([pi, l]) => {
         const sec = el("div", "gday-post");
         sec.dataset.post = pi.ref;
-        const head = el("p");
-        head.append(cite(pi), " ");
+        const head = el("p", "idl"); /* B127: the numbers close the line and show on hover, focus or tap */
         if (l.includes(pi)) {
           head.append(el("b", null, pi.who), " posted" + (pi.hr ? " about " + gHour(pi.ms) : "") + ": ");
           head.append(trunc(oneLine(pi.text), 240) || "(no text)");
@@ -20069,14 +20236,17 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
             ),
             trunc(oneLine(pi.text), 100),
           );
+        head.append(" ", cite(pi));
         sec.append(head);
-        const cs = l.filter(it => it.c).sort((a, b) => a.c.c - b.c.c);
+        /* B126: in reading order (a reply under its parent) */
+        const cs = l.filter(it => it.c).sort((a, b) => a.tpos - b.tpos);
         if (cs.length) {
           const ul = el("ul");
           cs.forEach(it => {
-            const li = el("li");
-            li.append(cite(it), " ", el("b", null, it.who));
+            const li = el("li", "idl");
+            li.append(el("b", null, it.who));
             li.append((it.parent ? " (replying to " + it.parent.who + ")" : "") + ": " + trunc(oneLine(it.text), 240));
+            li.append(" ", cite(it));
             ul.append(li);
           });
           sec.append(ul);
@@ -20786,7 +20956,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const t = String(it.text || "").toLowerCase();
       if (!(it.parent && it.parent.who === "You") && !me.some(r => r.test(t))) return;
       gt++;
-      const ans = gx.items.find(y => y.post === it.post && y.c && y.who === "You" && y.c.c > it.c.c);
+      const ans = gx.items.find(y => y.post === it.post && y.c && y.who === "You" && y.seq > it.seq);
       if (!ans) return open.push(xCite(g, it.ref));
       ga++;
       if (ans.hr && it.hr) gw.push(Math.max(0, Math.round((ans.ms - it.ms) / 60000)));
