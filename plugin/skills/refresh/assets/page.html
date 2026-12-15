@@ -3728,7 +3728,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "11.7";
+  const PAGE_VERSION = "11.8";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -4925,39 +4925,53 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (!list.every(x => x && Number.isInteger(x.c))) return false;
     return gReadOrder(list, false).rows.every((r, i, a) => !i || r.c.c > a[i - 1].c.c);
   }
-  /* comments that need you: your name or nickname in it (not yours), or a reply to one of yours */
-  function gNeeds() {
+  /* B133 (#260): a group's Needs you, one rule for its Summary cards, the chat column's number and All chats (B119).
+     m: its meta/chat-KEY; cm: its comments ({"p<pid>": {comments, tree?}}); postOf(pid): the stored post when loaded,
+     else null. Items: {p, c, why} a comment that names you or replies to one of yours (after the marker, not yours, not
+     answered later in its thread: F54), with ns: the notifications folded into it (F53: its Done covers both), read or
+     not; {p, c, n, why: "notification"} a mention or reply notification after the marker whose comment isn't a listed
+     item: only while unread (stored as unread at its first capture), and not when its comment is answered. */
+  function gNeedsOf(m, cm, postOf) {
     const me = gMe();
+    const after = gSince(m);
     const out = [];
-    const after = gSince(S.meta);
-    Object.values(S.gposts || {}).forEach(p => {
-      const cs = gCmts(p);
+    const docs = cm || {};
+    Object.keys(docs).forEach(k => {
+      const d = docs[k];
+      const pid = String((d && d.pid) || k.replace(/^p/, ""));
+      const cs = ((d && d.comments) || []).slice().sort((a, b) => a.c - b.c);
       const byId = new Map(cs.map(c => [c.rid || c.cid, c]));
       cs.forEach(c => {
-        if (c.byYou || !after(c.firstSeen) || gAnswered(S.gcmts, p.pid, c.rid || c.cid)) return;
+        if (c.byYou || !after(c.firstSeen) || gAnswered(docs, pid, c.rid || c.cid)) return;
         const t = String(c.text || "").toLowerCase();
         const named = me.some(
           n => n && new RegExp("(^|\\W)" + n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(\\W|$)").test(t),
         );
         const par = c.parent && byId.get(c.parent);
-        if (named || (par && par.byYou)) out.push({ p, c, why: named ? "named you" : "replied to you" });
+        if (named || (par && par.byYou))
+          out.push({ p: postOf(pid) || { pid }, c, why: named ? "named you" : "replied to you" });
       });
     });
-    /* notifications: a mention or a reply to you, matched to the stored post (and comment) when it's there */
-    const posts = Object.values(S.gposts || {});
-    ((S.meta || {}).notifs || [])
+    /* notifications: a mention or a reply to you, matched to the stored comment when it's there */
+    ((m || {}).notifs || [])
       .filter(x => /mention|reply/.test(String(x.kind || "")) && after(x.at))
       .forEach(x => {
-        const p = posts.find(y => y.pid === x.post);
-        const c = p && gCmts(p).find(y => (x.reply ? y.rid === x.reply : y.cid === x.comment && !y.rid));
+        const d = docs["p" + x.post];
+        const c = d && (d.comments || []).find(y => (x.reply ? y.rid === x.reply : y.cid === x.comment && !y.rid));
         /* F54: a comment you answered later in its thread isn't Needs you, nor is its notification */
-        if (c && gAnswered(S.gcmts, p.pid, c.rid || c.cid)) return;
+        if (c && gAnswered(docs, x.post, c.rid || c.cid)) return;
         /* F53: a notification of an item already listed is matched to it (ns), so its Done covers both */
         const y = c && out.find(o => o.c === c);
-        if (y) return (y.ns = (y.ns || []).concat(x));
-        out.push({ p, c, n: x, why: "notification" });
+        if (y) return void (y.ns = (y.ns || []).concat(x));
+        if (!x.unread) return;
+        out.push({ p: postOf(x.post) || null, c, n: x, why: "notification" });
       });
     return out;
+  }
+  /* a comment item's text, as the Summary and All chats show it */
+  const gNeedText = x => (x.c.who || "?") + " " + x.why + ": “" + trunc(x.c.text || "", 140) + "”";
+  function gNeeds() {
+    return gNeedsOf(S.meta, S.gcmts, pid => (S.gposts || {})["p" + pid] || null);
   }
   function gCite(p, c, onGo) {
     const a = el("a", "cite", CUR.tag + " #p" + p.n + (c ? "/c" + c.c : ""));
@@ -5209,18 +5223,22 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
           : "Nobody named you or replied to you in this group.",
     );
     const l = el("div", "list");
-    const text = x =>
-      x.n ? trunc(x.n.text || "", 160) : (x.c.who || "?") + " " + x.why + ": “" + trunc(x.c.text || "", 140) + "”";
+    const text = x => (x.n ? trunc(x.n.text || "", 160) : gNeedText(x));
+    /* B133: a comment item's post may not be stored (then it has only {pid}): no thread, no cite */
+    const real = x => !!x.p && x.p.n != null;
     needs.forEach(x => {
       const it = el("div", "item");
-      const t = x.p ? gThread(x.p) : null;
+      const t = real(x) ? gThread(x.p) : null;
       const go = t ? () => t.show(x.c) : null;
       if (x.n) {
         const line = el("p", null, text(x) + " ");
-        if (x.p) line.append(gCite(x.p, x.c, go));
+        if (real(x)) line.append(gCite(x.p, x.c, go));
         line.append(" ", el("span", "chip open", "from notifications"));
         it.append(line);
-      } else it.append(el("p", null, text(x) + " "), gCite(x.p, x.c, go));
+      } else {
+        it.append(el("p", null, text(x) + " "));
+        if (real(x)) it.append(gCite(x.p, x.c, go));
+      }
       if (t) it.append(t.thr);
       if (canDone(CUR, x)) it.append(needRow(CUR, x, text(x)));
       l.append(it);
@@ -5230,7 +5248,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       nb.append(
         needsFold(
           "sum",
-          dn.map(x => doneCard(CUR, x, text(x), x.p ? gCite(x.p, x.c) : null)),
+          dn.map(x => doneCard(CUR, x, text(x), real(x) ? gCite(x.p, x.c) : null)),
         ),
       );
     v.append(nb);
@@ -13416,7 +13434,6 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if ((await sha256hex(JSON.stringify(body))) !== cap.sha)
       return done("Checksum mismatch: the capture was cut off or changed. Nothing saved.");
     if (!S.db) return done("The page's data isn't loaded yet; try again in a moment.");
-    R.sha = cap.sha; /* logImport keeps it in refresh/lastImport-KEY, so a re-paste is recognized */
     if (!isGroup(CUR) || (String(cap.group) !== String(CUR.group) && String(cap.group) !== String(CUR.slug || ""))) {
       const from = S.chats.find(
         c => isGroup(c) && c.state !== "deleted" && (c.group === String(cap.group) || c.slug === String(cap.group)),
@@ -13434,8 +13451,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     R.lock = L.lock;
     if (!L.ok)
       return done("Another import is running in another open copy of this page. Nothing saved. Try again in a minute.");
+    /* B132 (#259): the sha goes on the log row only once this tab holds the lease, so a refused attempt's row never
+       carries it; logImport keeps it in refresh/lastImport-KEY, so a re-paste is recognized */
+    R.sha = cap.sha;
     const li = await S.db.doc("refresh/lastImport").get();
-    if (li.exists && li.data().sha === cap.sha)
+    /* B132: only a capture that finished importing counts (a refused or failed row of an older page can carry the sha) */
+    if (li.exists && li.data().sha === cap.sha && li.data().state === "done")
       return done("This capture was already imported. Nothing changed.", { ok: true, already: true });
     const mg = await S.db.doc("meta/chat").get();
     const meta = mg.exists ? mg.data() : {};
@@ -21195,19 +21216,17 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   /* F53: {open, done}, the items marked done apart (with done: {keys, at}) */
   function needsSplitOf(c) {
-    /* F25: a group's are its unread mentions and replies from notifications (meta/chat-KEY.notifs) */
+    /* B133: a group's are the one rule (gNeedsOf), the same as its Summary; a group not on screen has no posts loaded,
+       so its comment items carry {pid} (its comments come from lightExtra) */
     if (isGroup(c)) {
       const out = { open: [], done: [] };
-      const cm = gCmOf(c);
-      /* F54: less one whose comment you answered later in its thread (needs the group's comments: lightExtra) */
-      gNotifNeeds(c)
-        .filter(n => !gAnswered(cm, n.post, n.reply || n.comment))
-        .forEach(n => {
-          const x = { note: n.text, refs: [], n };
-          const d = gDone(c, x);
-          if (d) out.done.push(Object.assign(x, { done: d }));
-          else out.open.push(x);
-        });
+      gNeedsOf(metaOf(c), gCmOf(c), pid => (isCur(c) ? (S.gposts || {})["p" + pid] || null : null)).forEach(x => {
+        x.note = x.n ? x.n.text : gNeedText(x);
+        x.refs = [];
+        const d = gDone(c, x);
+        if (d) out.done.push(Object.assign(x, { done: d }));
+        else out.open.push(x);
+      });
       return out;
     }
     const v = LIGHT.get(c.key),
@@ -21216,13 +21235,6 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const lo = chatLo(m);
     /* B107: every chat the same way, from what All chats holds of it, whichever chat is on screen */
     return needsSplit(v.sum, i => i > lo, { c, outbox: v.outbox });
-  }
-  /* a group's unread mention and reply notifications since its catch-up marker */
-  function gNotifNeeds(c) {
-    const after = gSince(metaOf(c));
-    return ((metaOf(c) || {}).notifs || []).filter(
-      x => x.unread && /mention|reply/.test(String(x.kind || "")) && after(x.at),
-    );
   }
   /* B99 (C): a group's last import counts as new until the group is marked caught up after it */
   const gNew = c => (m => (m && gSince(m)(m.lastImport) ? m.lastNew || {} : {}))(metaOf(c));
@@ -21711,11 +21723,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   /* F53 (B): a chat other than the one on screen with items marked done gets one more listener while it has any: its
      threading (a group's comments), to see a newer message join a done item's conversation. None without entries.
-     F54: a group not on screen also loads its comments while it has an unread mention or reply since its marker, to
-     leave out one you answered later in its thread. */
+     F54, B133: a group not on screen always loads its comments, for the comment path of its Needs you and to leave out
+     what you answered later in a thread. */
   function lightExtra(c, v) {
-    const want =
-      !isCur(c) && (Object.keys(NEEDS.get(nId(c)) || {}).length > 0 || (isGroup(c) && gNotifNeeds(c).length > 0));
+    const want = !isCur(c) && (isGroup(c) || Object.keys(NEEDS.get(nId(c)) || {}).length > 0);
     if (want && !v.xu) {
       const db = chatDb(S.rawDb, c);
       const u = isGroup(c)
