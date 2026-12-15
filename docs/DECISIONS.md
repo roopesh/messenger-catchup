@@ -42,7 +42,7 @@ Each entry has what was decided, why, and what was rejected.
 ## Moving data
 | Decision | Why | Rejected |
 |---|---|---|
-| Clipboard → paste into the page | The only bridge that doesn't put chat text in a URL; the page checks checksum, overlap and gaps | Claude retyping captures (slow, error-prone); URL hand-off |
+| Clipboard → paste into the page | The only bridge that doesn't put chat text in a URL; the page checks checksum, overlap and gaps. Each copy is checked by a paste on the capture page first (B130: the clipboard read-back would ask permission and reads the system clipboard, not what a paste delivers), and a capture over `partMax` splits into parts | Claude retyping captures (slow, error-prone); URL hand-off |
 | Photos travel inside the paste as original files | Byte-identical, and smaller than screenshot crops | Screenshot, crop, re-upload |
 | Import outcome written to `refresh/lastImport` | Claude confirms the import without a screenshot | Reading the toast from a screenshot |
 

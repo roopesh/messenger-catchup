@@ -3659,6 +3659,365 @@ sim('B104: an attachment label is not stored as the message text', async b => {
   );
   await ctx.close();
 });
+/* B129 (#254, helper 5.7): Messenger writes a photo group as "<Name> sent 4 photos". It's no text either, but only when
+   the name is the message's own sender: a text-only message that reads so stays, and so does one naming someone else. */
+sim('B129: "<Name> sent N photos" is not stored as the message text', async b => {
+  const { ctx, p, capOf } = await fresh(b);
+  /* the mock's senders for the messages used below, read from a plain capture first */
+  await mode(p, {});
+  await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  await bridge(p, 'capture', { base: 99 });
+  const cap0 = await capOf();
+  const f = i => (cap0.msgs.find(m => m.m === 'mid.$mock' + i) || {}).f;
+  const [f100, f101, f106] = [f(100), f(101), f(106)];
+  await mode(p, {
+    photoonly: '101' /* #100 and #101 are photo-only messages (a photo, no caption) */,
+    photolabel: JSON.stringify({
+      100: f100 + ' sent 4 photos',
+      101: f100 + ' sent 4 photos' /* a photo group whose label names someone else */,
+      106: f106 + ' sent 4 photos',
+    }),
+    labeltext: '106' /* #106 is plain text whose body is the label: no photo */,
+  });
+  await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  await bridge(p, 'capture', { base: 99 });
+  const cap = await capOf();
+  const at = i => cap.msgs.find(m => m.m === 'mid.$mock' + i) || {};
+  ok(f100 !== f101, "B129: the mock's #100 and #101 have different senders (" + f100 + ', ' + f101 + ')');
+  ok(
+    at(100).b === '' && at(100).p && at(100).f === f100,
+    'B129: #100 (' +
+      f100 +
+      ', a photo) "' +
+      f100 +
+      ' sent 4 photos": no text stored, the photo kept (' +
+      JSON.stringify([at(100).b, at(100).p]) +
+      ')',
+  );
+  ok(
+    at(106).b === f106 + ' sent 4 photos' && !at(106).p,
+    'B129: #106 is text only and reads the same: stored as written (' + JSON.stringify([at(106).b, at(106).p]) + ')',
+  );
+  ok(
+    at(101).p && at(101).b === f100 + ' sent 4 photos',
+    'B129: #101 has a photo but the label names someone else (' +
+      f100 +
+      ', not ' +
+      f101 +
+      '): stored as written (' +
+      JSON.stringify([at(101).b, at(101).p]) +
+      ')',
+  );
+  await ctx.close();
+});
+/* B130 (#255, helper 5.7): the capture page checks what it copied by a paste on the same page, and a capture longer than
+   partMax is handed over in parts (part 1 every message, the later parts their photos and just their messages). */
+const capPartsCase = async (p, pm) => {
+  await mode(p, { photos: '4' }, 120);
+  await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  const whole = await bridge(p, 'capture', { base: 99 });
+  const cap = JSON.parse(await p.evaluate(() => window.__capText));
+  const text = JSON.stringify(cap);
+  const split = await bridge(p, 'capture', { base: 99, partMax: pm });
+  return { whole, cap, text, split };
+};
+sim('B130: a capture over partMax is built in parts that carry everything once', { s: 30 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, { photos: '4' }, 120);
+  await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  const whole = await bridge(p, 'capture', { base: 99 });
+  const cap = JSON.parse(await p.evaluate(() => window.__capText));
+  const text = JSON.stringify(cap);
+  const per = (text.length - JSON.stringify(Object.assign({}, cap, { photos: [] })).length) / cap.photos.length;
+  const base = JSON.stringify(Object.assign({}, cap, { photos: [] })).length;
+  const pm = Math.max(1000, Math.floor(base + per * 3.4 + cap.photos.length * 40));
+  ok(
+    cap.photos.length >= 8 && text.length > pm,
+    'H-P1: the unsplit capture has ' +
+      cap.photos.length +
+      ' photos and ' +
+      text.length +
+      ' characters, over partMax ' +
+      pm,
+  );
+  ok(
+    !/ parts \d/.test(whole) && !('part' in cap) && !('phlater' in cap),
+    'H-P2: without partMax: no part or phlater key, no "parts n" in the summary (' + whole.slice(-60) + ')',
+  );
+  ok(
+    (await p.evaluate(() => document.getElementById('__copy').textContent)) === 'COPY CAPTURE',
+    'H-P2: the button reads COPY CAPTURE without partMax',
+  );
+  const sum = await bridge(p, 'capture', { base: 99, partMax: pm });
+  const P = await p.evaluate(() => ({
+    texts: window.__capParts.texts,
+    btn: document.getElementById('__copy').textContent,
+    whole: window.__capText,
+  }));
+  const parts = P.texts.map(t => JSON.parse(t));
+  const n = parts.length;
+  ok(n >= 3, 'H-P1: ' + n + ' parts (at least 3)');
+  ok(
+    P.btn === 'COPY PART 1 of ' + n && new RegExp(' parts ' + n + '$').test(sum) && P.whole === text,
+    'H-P1: the button reads "COPY PART 1 of ' +
+      n +
+      '", the summary ends " parts ' +
+      n +
+      '", __capText is the whole capture (' +
+      P.btn +
+      ')',
+  );
+  const sha = async t =>
+    p.evaluate(async t => {
+      const dg = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
+      return [...new Uint8Array(dg)].map(x => x.toString(16).padStart(2, '0')).join('');
+    }, t);
+  const p1 = parts[0];
+  const slot = x => x.i + '.' + x.k;
+  const later = parts.slice(1).flatMap(q => q.photos.map(slot));
+  ok(
+    JSON.stringify(p1.msgs) === JSON.stringify(cap.msgs) &&
+      p1.sha === cap.sha &&
+      p1.phsha === (await sha(JSON.stringify(p1.photos))) &&
+      JSON.stringify(p1.part) === '[1,' + n + ']' &&
+      JSON.stringify((p1.phlater || []).map(slot)) === JSON.stringify(later) &&
+      'rxsum' in cap === 'rxsum' in p1 &&
+      p1.run === cap.run,
+    "H-P1: part 1 has every message and its own checksums, and phlater lists exactly the later parts' photos (" +
+      later.length +
+      ')',
+  );
+  let msgsOk = true,
+    shaOk = true,
+    phOk = true,
+    sizeOk = true,
+    rxOk = true;
+  parts.slice(1).forEach((q, k) => {
+    const is = q.photos.map(x => x.i);
+    const lo = Math.min(...is),
+      hi = Math.max(...is);
+    msgsOk =
+      msgsOk &&
+      q.msgs.length === hi - lo + 1 &&
+      q.msgs[0].i === lo &&
+      q.msgs.every((m, j) => m.i === lo + j) &&
+      q.part[0] === k + 2 &&
+      q.count === q.msgs.length;
+    rxOk = rxOk && !('rx' in q) && !('rxsum' in q) && !('phlater' in q) && q.kind === 'mc-capture';
+  });
+  for (const q of parts.slice(1)) {
+    shaOk = shaOk && q.sha === (await sha(JSON.stringify(q.msgs)));
+    phOk = phOk && q.phsha === (await sha(JSON.stringify(q.photos)));
+  }
+  parts.forEach((q, k) => (sizeOk = sizeOk && (P.texts[k].length <= pm || q.photos.length <= 1)));
+  ok(msgsOk && rxOk, 'H-P1: each later part has consecutive messages covering its photos, no reactions and no phlater');
+  ok(shaOk && phOk, "H-P1: each later part's sha and phsha match its own messages and photos");
+  ok(
+    sizeOk,
+    'H-P1: every part is at most partMax unless it holds one photo (' + P.texts.map(t => t.length) + ' of ' + pm + ')',
+  );
+  ok(
+    JSON.stringify(parts.flatMap(q => q.photos)) === JSON.stringify(cap.photos),
+    "H-P1: together the parts hold exactly the unsplit capture's photos, in order",
+  );
+  await ctx.close();
+});
+sim('B130: the capture page checks its copy by a paste (CHECKED, COPY FAILED)', { s: 30 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(URL).origin });
+  await mode(p, { photos: '4' }, 120);
+  await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  await bridge(p, 'capture', { base: 99 });
+  const st = () => p.evaluate(() => document.getElementById('__copyst').textContent);
+  /* no timers: the click's copy has landed once the status says COPIED; a paste's check has landed once the status is
+     the text it names */
+  const copy = async () => {
+    await p.click('#__copy');
+    await p.waitForFunction(() => /^(COPIED|COPY FAILED: [^t])/.test(document.getElementById('__copyst').textContent));
+  };
+  const paste = async re => {
+    await p.keyboard.press('ControlOrMeta+V');
+    await p.waitForFunction(r => new RegExp(r).test(document.getElementById('__copyst').textContent), re.source);
+    return st();
+  };
+  const len = await p.evaluate(() => window.__capText.length);
+  /* a real click on the one button, a real paste */
+  await copy();
+  ok(
+    (await st()) === 'COPIED ' + len + ' chars: paste here to check',
+    'H-P3: COPIED n chars: paste here to check (' + (await st()) + ')',
+  );
+  ok(
+    (await paste(/^CHECKED /)) === 'CHECKED ' + len + ' chars',
+    'H-P3: a paste of what was copied reads CHECKED n chars (' + (await st()) + ')',
+  );
+  await copy();
+  await p.evaluate(() => navigator.clipboard.writeText('x'));
+  ok(
+    (await paste(/^COPY FAILED: the paste check/)) === 'COPY FAILED: the paste check got 1 of ' + len + ' chars',
+    'H-P3: a clipboard that changed after the copy reads COPY FAILED: the paste check got 1 of n chars (' +
+      (await st()) +
+      ')',
+  );
+  await p.evaluate(() => navigator.clipboard.writeText('y'.repeat(window.__capText.length)));
+  ok(
+    (await paste(/different text/)) === 'COPY FAILED: the paste check got different text of the same length',
+    'H-P3: the same length, other text: "got different text of the same length" (' + (await st()) + ')',
+  );
+  await copy();
+  ok((await paste(/^CHECKED /)).startsWith('CHECKED '), 'H-P3: CHECKED again after the button is clicked again');
+  /* nothing is waiting for a paste now: it is left alone (a later listener sees it, the status stays) */
+  const before = await st();
+  await p.evaluate(() => {
+    window.__seen = false;
+    document.addEventListener('paste', () => (window.__seen = true));
+  });
+  await p.keyboard.press('ControlOrMeta+V');
+  await p.waitForFunction(() => window.__seen === true);
+  ok((await st()) === before, 'H-P3: a paste with no copy waiting changes nothing (' + (await st()) + ')');
+  /* parts: CHECKED on part 1 relabels the button for part 2 */
+  await mode(p, { photos: '4' }, 120);
+  await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  await bridge(p, 'capture', { base: 99 });
+  const L = await p.evaluate(() => window.__capText.length);
+  const nph = await p.evaluate(() => JSON.parse(window.__capText).photos.length);
+  const noPh = await p.evaluate(
+    () => JSON.stringify(Object.assign(JSON.parse(window.__capText), { photos: [] })).length,
+  );
+  const pm = Math.max(1000, Math.floor(noPh + ((L - noPh) / nph) * 3.4 + nph * 40));
+  await bridge(p, 'capture', { base: 99, partMax: pm });
+  const n = await p.evaluate(() => window.__capParts.texts.length);
+  await copy();
+  const c1 = await st();
+  const l1 = await p.evaluate(() => window.__capParts.texts[0].length);
+  ok(
+    c1 === 'COPIED ' + l1 + ' chars (part 1 of ' + n + '): paste here to check',
+    'H-P3: COPIED … (part 1 of ' + n + '): paste here to check (' + c1 + ')',
+  );
+  const k1 = await paste(/^CHECKED /);
+  ok(
+    k1 === 'CHECKED ' + l1 + ' chars (part 1 of ' + n + '): paste it on the page, then click COPY PART 2 of ' + n &&
+      (await p.evaluate(() => document.getElementById('__copy').textContent)) === 'COPY PART 2 of ' + n,
+    'H-P3: CHECKED on part 1 relabels the button COPY PART 2 of ' + n + ' (' + k1 + ')',
+  );
+  let last = '';
+  for (let k = 2; k <= n; k++) {
+    await copy();
+    if (k === 2)
+      ok(
+        /^COPIED \d+ chars \(part 2 of \d+\): paste here to check$/.test(await st()),
+        'H-P3: COPIED … (part 2 of n): paste here to check (' + (await st()) + ')',
+      );
+    last = await paste(/^CHECKED /);
+  }
+  ok(
+    last.endsWith('(part ' + n + ' of ' + n + ', the last)') &&
+      (await p.evaluate(() => document.getElementById('__copy').textContent)) === 'COPY PART ' + n + ' of ' + n,
+    'H-P3: the last part reads "(part n of n, the last)" and the button stays on the last part (' + last + ')',
+  );
+  await ctx.close();
+});
+sim('B130: parts command: split, skip, point back, state', { s: 25 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, { photos: '4' }, 120);
+  await bridge(p, 'scan', { stops: STOPS99, base: 99 });
+  await bridge(p, 'capture', { base: 99 });
+  const whole = await p.evaluate(() => window.__capText);
+  const cap = JSON.parse(whole);
+  const nph = cap.photos.length;
+  let r = await bridge(p, 'parts', {});
+  ok(
+    r && r.part === 1 && r.n === 1 && r.parts[0].photos.length === nph,
+    'H-P4: {} returns the state: one part holding ' + nph + ' photos (' + JSON.stringify(r).slice(0, 120) + ')',
+  );
+  r = await bridge(p, 'parts', { split: true });
+  const half = Math.ceil(nph / 2);
+  ok(
+    r &&
+      r.n === 3 &&
+      r.parts[0].photos.length === 0 &&
+      r.parts[1].photos.length === half &&
+      r.parts[2].photos.length === nph - half &&
+      r.part === 1,
+    'H-P4: split on a one-part capture gives 3 parts: part 1 has no photos, then the halves (' +
+      (r && r.parts && r.parts.map(x => x.photos.length)) +
+      ')',
+  );
+  const P = await p.evaluate(() => window.__capParts.texts.map(t => JSON.parse(t)));
+  ok(
+    P[0].photos.length === 0 &&
+      P[0].phlater.length === nph &&
+      JSON.stringify(P[0].msgs) === JSON.stringify(cap.msgs) &&
+      P[1].photos.length === half &&
+      P[2].photos.length === nph - half &&
+      JSON.stringify(P.flatMap(q => q.photos)) === JSON.stringify(cap.photos),
+    'H-P4: part 1 keeps the messages and lists every photo in phlater; the parts hold the photos once',
+  );
+  ok(
+    (await p.evaluate(() => document.getElementById('__copyst').textContent)) === 'SPLIT: 3 parts; copy part 1' &&
+      (await p.evaluate(() => document.getElementById('__copy').textContent)) === 'COPY PART 1 of 3',
+    'H-P4: the status reads SPLIT: 3 parts; copy part 1',
+  );
+  r = await bridge(p, 'parts', { split: true });
+  ok(
+    r && r.err === 'single' && /part 1 holds no photos/.test(r.detail),
+    'H-P4: split on part 1 with no photos is err single (' + JSON.stringify(r) + ')',
+  );
+  r = await bridge(p, 'parts', { part: 2, split: true });
+  ok(
+    r && r.n === 4 && r.part === 2 && r.parts[1].photos.length + r.parts[2].photos.length === half,
+    'H-P4: part 2 split in two halves (' + JSON.stringify(r && r.parts.map(x => x.photos.length)) + ')',
+  );
+  r = await bridge(p, 'parts', { part: 4 });
+  ok(r && r.part === 4 && r.parts[3].photos.length === nph - half, 'H-P4: {part:4} points the button at part 4');
+  /* make a one-photo part: keep splitting the last one until it holds one */
+  for (let g = 0; g < 8 && r.parts[r.part - 1].photos.length > 1; g++) r = await bridge(p, 'parts', { split: true });
+  const k = r.part;
+  ok(
+    r.parts[k - 1].photos.length === 1 || r.parts.some(x => x.photos.length === 1),
+    'H-P4: a part with one photo exists',
+  );
+  const one = r.parts.findIndex((x, j) => j > 0 && x.photos.length === 1);
+  r = await bridge(p, 'parts', { part: one + 1 });
+  const e = await bridge(p, 'parts', { split: true });
+  ok(
+    e && e.err === 'single' && /holds one photo: skip it/.test(e.detail),
+    'H-P4: split on a one-photo part is err single, skip it (' + JSON.stringify(e) + ')',
+  );
+  const sk = await bridge(p, 'parts', { skip: true });
+  ok(
+    sk && /^#\d+\/\d+$/.test(sk.skipped || '') && sk.part === Math.min(one + 2, sk.n),
+    'H-P4: skip on it advances and names the photo (' +
+      JSON.stringify({ part: sk && sk.part, skipped: sk && sk.skipped }) +
+      ')',
+  );
+  const bad = await bridge(p, 'parts', { part: 1, skip: true });
+  ok(bad && bad.err === 'bad-args', 'H-P4: skip on part 1 is bad-args (' + JSON.stringify(bad) + ')');
+  await ctx.close();
+});
+sim('B130: a group capture is checked too, and has no parts to split', { s: 25 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(URL).origin });
+  const run = 'run' + Date.now();
+  await gOpen(p, '', '?sorting_setting=CHRONOLOGICAL', { g_posts: '10' });
+  const no = await bridge(p, 'parts', {});
+  ok(no && no.err === 'no-capture', 'H-P5: parts with no capture page is err no-capture (' + JSON.stringify(no) + ')');
+  await bridge(p, 'groupFeed', { run, cap: 3 });
+  const c = await bridge(p, 'groupCapture', { run, group: GROUP });
+  ok(c && !c.err && c.len > 0, 'H-P5: the group capture was made (' + JSON.stringify(c) + ')');
+  await p.click('#__copy');
+  await p.waitForFunction(() => /^COPIED/.test(document.getElementById('__copyst').textContent));
+  await p.keyboard.press('ControlOrMeta+V');
+  await p.waitForFunction(() => /^CHECKED/.test(document.getElementById('__copyst').textContent));
+  const st = await p.evaluate(() => document.getElementById('__copyst').textContent);
+  ok(st === 'CHECKED ' + c.len + ' chars', 'H-P5: a group capture reads CHECKED n chars after its paste (' + st + ')');
+  const r = await bridge(p, 'parts', { split: true });
+  ok(
+    r && r.err === 'single' && /part 1 holds no photos/.test(r.detail),
+    'H-P5: split on a group capture is err single (' + JSON.stringify(r) + ')',
+  );
+  await ctx.close();
+});
 /* B105 (#208, helper 5.5): a shown name can hold ": " ("Cy: Night Owl"). The reader cut it at the first ": " when a
    message had no name line of its own, storing f "Cy" and a b starting "Night Owl: ". It now matches the known names
    longest first: the name lines and reply lines it saw, the previous sender, and the page's `names` (from scan-args). */

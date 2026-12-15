@@ -2,6 +2,26 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.95.0] - 2026-12-15
+**A paste the page ignores says so, every capture is checked by a paste, a big capture goes over in parts, and "<Name> sent N photos" is no text** (B130 #255, B129 #254). MINOR. Page 11.9, helper 5.7.
+
+### Added
+- **B130 (#255), the page says what it ignored** (`page.html`: `ignoredPaste`): a paste outside a text box that isn't a capture (an empty clipboard, plain text, JSON of another kind) toasts "Not imported: the clipboard isn't a catch-up capture (N characters, starting “…”)." (or "the paste held no text") and writes `refresh/lastPaste` `{at, src:"paste", state:"ignored", len, kind}`, never the text, so a run can tell "the paste arrived but wasn't a capture" from "it never arrived". No new listener (the page is near claude.ai's 64-listener cap, B124).
+- **B130, the helper checks its copy** (helper 5.7: `capPage`): COPY CAPTURE is followed by one paste on the capture page in the Messenger tab. `#__copyst` reads "CHECKED n chars" when what arrived is exactly what was copied, "COPY FAILED: the paste check got m of n chars" when it isn't, and stays "COPIED n chars: paste here to check" when no paste arrives. The refresh skill's step 4 pastes on the page only after CHECKED. A group capture is checked the same way. Not `navigator.clipboard.readText`, which asks the owner's permission on facebook.com and reads the system clipboard, not what a paste delivers.
+- **B130, a big capture goes over in parts** (helper 5.7, page 11.9, `catchup.py`): `scan-args` passes `partMax` (750000 characters, `PART_MAX`) and prints a `PARTS:` line. A capture longer than that is split: part 1 holds every message, the reactions and as many photos as fit; each later part holds more photos and just the stored messages they belong to. Each carries `part` `[k, n]`; part 1 lists the later photos in `phlater`, which the page keeps owed (one try per run, never in `retry`) until their part comes. The toast and `refresh/lastImport.msg` start "Part k of n: " and say "N photos come in the next parts (#…)". The button reads COPY PART k of n. A new bridge command `parts` (`{}`, `{split:true}`, `{skip:true}`, `{part:k}`) splits a part whose check fails or skips a one-photo part, so one bad photo costs only that photo. `references/troubleshooting.md` › Parts has the procedure; `references/first-run.md` passes `partMax` to a first capture.
+
+### Fixed
+- **B129 (#254), a photo group's "<Name> sent N photos" label is no text** (helper 5.7, page 11.9, `catchup.py`): the reader, the page's import and every read of stored rows treat `<Name> sent N photos` on a row with a photo or attachment as no text when `<Name>` is the row's own sender, as for "N images attached" (B104); a text-only message that reads so, or one naming someone else, stays as written. A reply queued on such a row before the update still counts as a photo reply (`ATT_SNIP`). The stored rows are cleared once on the owner's page after the release (not part of the repo).
+- **Found while testing parts: a part imported before a later one no longer gives that part's photos up.** The page gave up any owed photo more than 300 messages behind the store's end that the capture didn't hold, so part 2 of a long first capture would have marked part 3's photos "gave-up". A slot owed by an earlier part of the same run is now left owed.
+
+### Tests
+- `ignoredPaste` (PB1 to PB5: toast and `lastPaste` for text, empty and other JSON, a text box untouched, a long paste cut at 40 characters); `captureParts` (PP1 to PP7: part 1 with a later photo owed, part 2 stores it, the same part again counts no second try, a backfill brings a part that never came, part 2 first is refused with its part, no `part` imports as before, three parts over a long store keep the last part's photo owed); `attachmentLabels` (B129-P1: a photo row, a text-only row and another name; stored rows read as none).
+- Helper `sim.js`: B130 (H-P1, H-P2: parts carry everything once, each at most `partMax` unless one photo; H-P3: CHECKED and COPY FAILED by a real paste, the button relabelled for the next part; H-P4: `parts` split, skip, point back and state; H-P5: a group capture is checked, `parts` there is single); B129 (a label on a photo, a text-only one and another name).
+- `catchup.py`: `scan-args` partMax and the PARTS line; `_bare_att` with `SENT_PH`; the pattern is the same in the helper and the page. Repo: `first-run.md` names `partMax`, `troubleshooting.md` has Parts, step 4 waits for CHECKED.
+
+### Docs
+- README, `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/LEARNINGS.md` (what is known about the dropped paste; the cause is unproven), `docs/BACKLOG.md` (B129 and B130 removed; an L1 bullet), the refresh skill's `SKILL.md` (step 4, 19,971 bytes), `references/troubleshooting.md`, `photos.md`, `helper.md`, `database.md` (and the setup and replies copies), `first-run.md`, `groups.md`; `docs/plans/B130-B129.md`.
+
 ## [1.94.0] - 2026-12-15
 **A busy group paste can be retried, and a group's Needs you is one list everywhere** (B132 #259, B133 #260). MINOR. Page 11.8; helper unchanged (5.6).
 
