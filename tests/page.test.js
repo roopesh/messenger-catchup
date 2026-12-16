@@ -124,19 +124,36 @@ function runtime(seed) {
   /* opts.getPage n: a get() of a photos collection (photos, or an added chat's KEY_photos) holds at most n documents, in id order,
      as a runtime that lists in pages would; opts.snapPage n: so does its listener's snapshot (other collections are
      listed whole) */
-  const collSnap = (c, cap) => ({
+  /* B124: a document that didn't change is the same object across deliveries (db.d.ts: "compare with ==="), so a page
+     can tell an unchanged document from a changed one without reading it; each data() call still returns a fresh
+     clone. opts.freshDocs: true gives a new object on every snapshot (a runtime that doesn't keep them: the page's hubs
+     then compare the documents' JSON). opts.snapOmit ['<doc path>']: a listener's snapshots leave those documents out
+     (a document that never arrives). Every snapshot carries metadata, as the real one does. */
+  const objs = new Map();
+  const docObj = k => {
+    const v = vers.get(k);
+    const o = objs.get(k);
+    if (o && o.v === v && !opts.freshDocs) return o.d;
+    const val = store.get(k);
+    const d = { id: k.split('/')[1], data: () => clone(val) };
+    objs.set(k, { v, d });
+    return d;
+  };
+  const collSnap = (c, cap, listener) => ({
     docs: [...store.keys()]
       .filter(k => k.split('/')[0] === c && k.split('/').length === 2)
+      .filter(k => !(listener && (opts.snapOmit || []).includes(k)))
       .sort()
       .slice(0, (/(^|_)photos$/.test(c) && cap) || Infinity)
-      .map(k => ({ id: k.split('/')[1], data: () => clone(store.get(k)) })),
+      .map(docObj),
+    metadata: { fromCache: false, hasPendingWrites: false },
   });
   const colGets = []; /* each collection get(), by collection */
   const notify = p =>
     setTimeout(() => {
       (subs.get('d:' + p) || []).forEach(cb => cb(docSnap(p)));
       const c = p.split('/')[0];
-      (subs.get('c:' + c) || []).forEach(cb => cb(collSnap(c, opts.snapPage)));
+      (subs.get('c:' + c) || []).forEach(cb => cb(collSnap(c, opts.snapPage, true)));
     }, 0);
   /* fails: [{p, op, after?, has?}]: the next matching write throws "unavailable" (after: let that many through first;
      has: only a write that sets that field) */
@@ -155,8 +172,9 @@ function runtime(seed) {
     return true;
   };
   /* The real runtime allows 64 live listeners per view (db.d.ts: the 65th calls its error callback with
-     resource_exhausted, and the page was never told otherwise); opts.subCap changes it. A page that holds more than
-     that loses the late ones silently (B107: All chats never loaded a group's comments on a page with five chats). */
+     resource_exhausted); opts.subCap changes it. A page that holds more than that loses the late ones (B107: All
+     chats never loaded a group's comments on a page with five chats); since B124 the page counts them in listen() and
+     says so in a notice and in Settings › For all chats › Live connections. */
   const liveSubs = () => [...subs.values()].reduce((n, l) => n + l.length, 0);
   let peakSubs = 0;
   /* opts.snapLag ms: a listener's first snapshot takes that long, as a round trip to claude.ai does (0: the next tick) */
@@ -178,7 +196,7 @@ function runtime(seed) {
   };
   const releaseSnap = k => {
     opts.snapHold = (opts.snapHold || []).filter(x => x !== k);
-    (held.get(k) || []).splice(0).forEach(cb => cb(collSnap(k.slice(2), opts.snapPage)));
+    (held.get(k) || []).splice(0).forEach(cb => cb(collSnap(k.slice(2), opts.snapPage, true)));
   };
   /* B101 (#199): a write that lands twice ("a retried write can apply twice", db.d.ts DocumentReference).
      __rt.replay({p, has, on}): the next set of document `on` whose state isn't "uploading" (an import's last record)
@@ -199,6 +217,7 @@ function runtime(seed) {
   const docGets = []; /* each document get(), by path (B101) */
   function doc(p) {
     const ref = {
+      path: p /* as the real reference's (db.d.ts), so a page can name a listener it opened (B124) */,
       get: async () => {
         docGets.push(p);
         return docSnap(p);
@@ -250,6 +269,7 @@ function runtime(seed) {
   }
   let auto = 0;
   const query = (c, ord, lim) => ({
+    path: c,
     orderBy: (f, d) => query(c, { f, d: d || 'asc' }, lim),
     limit: n => query(c, ord, n),
     get: async () => {
@@ -268,7 +288,21 @@ function runtime(seed) {
       if (snapFail('c:' + c, err) || subFull(err)) return () => {};
       const un = sub('c:' + c, cb);
       if (snapHeld('c:' + c, cb)) return un;
-      setTimeout(() => cb(collSnap(c, opts.snapPage)), opts.snapLag || 0);
+      if ((opts.cacheFirst || []).includes('c:' + c))
+        /* B124: the first snapshot is from the cache (db.d.ts: fromCache, a "definitive snapshot follows"): only what
+           this page wrote so far; the whole collection comes on the next tick */
+        setTimeout(() => {
+          const mine = new Set(writes.map(w => w.p));
+          const s = collSnap(c, opts.snapPage, true);
+          cb(
+            Object.assign(s, {
+              docs: s.docs.filter(d => mine.has(c + '/' + d.id)),
+              metadata: { fromCache: true, hasPendingWrites: false },
+            }),
+          );
+          setTimeout(() => cb(collSnap(c, opts.snapPage, true)), 0);
+        }, opts.snapLag || 0);
+      else setTimeout(() => cb(collSnap(c, opts.snapPage, true)), opts.snapLag || 0);
       return un;
     },
   });
@@ -17800,10 +17834,13 @@ async function multiChat() {
     L['c:chunks'] &&
       !L['c:cam_chunks'] &&
       !L['c:book_chunks'] &&
-      L['d:meta/chat-cam'] &&
+      L['c:meta'] === 1 &&
+      !Object.keys(L).some(k => k.startsWith('d:meta/')) &&
       L['c:cam_summary'] &&
       L['c:cam_outbox'],
-    'F1 DM9: All chats listens to the first chat in full and to the others lightly (' + Object.keys(L).join(' ') + ')',
+    'F1 DM9, B124: All chats listens to the first chat in full and to the others lightly, their meta documents through the one meta listener (' +
+      Object.keys(L).join(' ') +
+      ')',
   );
   // PG2: in Book Club only Book's items, nothing of the others
   await mcPick(p, 'book');
@@ -23570,8 +23607,9 @@ async function caughtUp() {
   await q.context().close();
 
   // on claude.ai the first press's log line didn't show until a reload: the page shows what it wrote without waiting on
-  // its own listener (here one that never answers)
-  const r = await open(Object.assign(mcSeed({ one: true }), { __opts: { snapFail: ['d:meta/marks'] } }), PAGE);
+  // its own listener (here the meta hub never hears the document: B124, the page reads it through the hub, so the
+  // stand-in's collection snapshots leave it out)
+  const r = await open(Object.assign(mcSeed({ one: true }), { __opts: { snapOmit: ['meta/marks'] } }), PAGE);
   await xsTab(r, 'summary');
   await r.click('#caught');
   await until(r, () => document.querySelector('#v-summary details.marks-log'));
@@ -26558,6 +26596,401 @@ async function groupNeedsOneRule() {
   ok(p.errors.length === 0, 'B133: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* ---------- B124 (#248): the page stays inside claude.ai's 64 live listeners, and a refused one says so ----------
+   Every listener goes through listen() (counted, a refusal shown); every meta/* and refresh/* document comes through one
+   shared listener per collection (a hub: HUBS.meta, HUBS.refresh). The stand-in refuses the 65th listener
+   (opts.subCap), keeps an unchanged document the same object (opts.freshDocs turns that off), answers a collection's
+   first snapshot from the cache (opts.cacheFirst) and leaves documents out (opts.snapOmit). No timers: each check
+   waits on a state. */
+/* twelve live chats: the three of mcSeed and nine added ones (Dee 01 to Dee 09), each with one mention in its summary */
+function lcSeed() {
+  const chats = {},
+    extra = {},
+    keys = [];
+  for (let n = 1; n <= 9; n++) {
+    const k = 'd0' + n,
+      name = 'Dee 0' + n;
+    keys.push(k);
+    chats[k] = {
+      name,
+      tag: 'D0' + n,
+      color: (n % 4) + 1,
+      order: 3 + n,
+      state: 'active',
+      thread: '90' + n,
+      url: 'https://www.facebook.com/messages/t/90' + n,
+    };
+    extra['meta/chat-' + k] = {
+      key: k,
+      thread: '90' + n,
+      chatUrl: 'https://www.facebook.com/messages/t/90' + n,
+      threadName: name,
+      shortName: 'Dee',
+      chunkSize: 82,
+      lastI: 5,
+      anchorMids: ['mid.' + k + '3', 'mid.' + k + '4', 'mid.' + k + '5'],
+      caughtUpI: 1,
+      markerMode: 'caught',
+      lastRefresh: 'Fri 9:10 AM',
+    };
+    extra[k + '_chunks/c0000'] = { start: 0, msgs: mcMsgs(k, 6) };
+    extra[k + '_summary/current'] = {
+      version: 2,
+      convs: [],
+      open: [],
+      answered: [],
+      deals: [],
+      mentions: [{ note: name + ': someone asked you', refs: [[3]] }],
+      toI: 5,
+    };
+    extra[k + '_threading/current'] = { convs: [], links: {}, to: 5, note: '' };
+  }
+  /* the summary across chats cites several chats, which makes All chats read every chat once (xCtxs) */
+  extra['allchats/summary'] = {
+    at: '2026-12-15T10:00:00Z',
+    run: '2026-12-15T10:00:00Z',
+    points: [{ h: 'Needs you', t: 'Dee asked about a tripod [cam#2, trail#4, d01#2, d05#3].' }],
+    chats: { trail: 'new', cam: 'new', book: 'new' },
+  };
+  return { chats, extra, keys };
+}
+const nAll = (p, n) =>
+  until(
+    p,
+    n => {
+      const b = document.querySelector('#chat-list button[data-key="all"] .cnt');
+      return b && b.textContent.startsWith(n + ' ');
+    },
+    n,
+  );
+/* twelve chats stay inside the cap, at steady state and at All chats' first load */
+async function listenCap() {
+  const L = lcSeed();
+  const p = await mcOpen({ chats: L.chats, extra: L.extra, opts: { snapLag: 40 } });
+  await until(p, () => XD.v > 0);
+  const [peak0, refused0] = await p.evaluate(() => [__rt.peakListeners(), __rt.refusedListeners().length]);
+  ok(
+    refused0 === 0 && peak0 <= 64,
+    'B124: twelve chats, All chats’ first load never passes the 64 live listeners claude.ai allows (peak ' +
+      peak0 +
+      ', refused ' +
+      refused0 +
+      ')',
+  );
+  ok(
+    !!(await nAll(p, 12)),
+    'B124: All chats reads 12 needs you, one per chat (' + JSON.stringify(await mcNav(p)) + ')',
+  );
+  const nav = await mcNav(p);
+  ok(
+    nav.filter(c => c[0] !== 'all' && c[0] !== 'add').every(c => c[1] === 1) &&
+      nav.filter(c => c[0] !== 'all' && c[0] !== 'add').length === 12,
+    'B124: each of the 12 chats reads 1 need you ' + JSON.stringify(nav),
+  );
+  await until(p, () => snapLive === 0 && LISTEN.live === __rt.liveListeners());
+  const [live, page, refused, peak] = await p.evaluate(() => [
+    __rt.liveListeners(),
+    LISTEN.live,
+    LISTEN.refused.length,
+    __rt.peakListeners(),
+  ]);
+  console.log('NOTE B124 listenCap: 12 chats hold ' + live + ' live listeners at rest, the most at once ' + peak);
+  ok(
+    live === 41 && page === live && refused === 0,
+    'B124: at rest 12 chats hold 41 live listeners (6 + 11 + 2 × 12), and the page counts the same (' +
+      JSON.stringify([live, page, refused]) +
+      ')',
+  );
+  const Ls = await p.evaluate(() => __rt.listeners());
+  ok(
+    Ls['c:meta'] === 1 &&
+      Ls['c:refresh'] === 1 &&
+      !Object.keys(Ls).some(k => k.startsWith('d:meta/') || k.startsWith('d:refresh/')),
+    'B124: one listener on meta and one on refresh, none on their documents (' + Object.keys(Ls).join(' ') + ')',
+  );
+  await mcPick(p, 'd09');
+  ok(
+    !!(await until(p, () => /Dee 09: someone asked you/.test(document.querySelector('#v-summary').textContent))),
+    'B124: Dee 09’s Summary shows its mention (' + (await mcText(p, '#v-summary')).slice(0, 60) + ')',
+  );
+  await until(p, () => snapLive === 0 && LISTEN.live === __rt.liveListeners());
+  const [live2, page2] = await p.evaluate(() => [__rt.liveListeners(), LISTEN.live]);
+  ok(
+    live2 === page2 && live2 <= 45,
+    'B124: after another chat is picked the old chat’s listeners are released and the count followed (' +
+      live2 +
+      ' / ' +
+      page2 +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B124 listenCap: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+/* a refused listener says so */
+async function listenWarn() {
+  const PREFIX = "Part of this page isn't updating: claude.ai allows 64 live connections per page and refused ";
+  const notice = p => p.evaluate(() => [...document.querySelectorAll('#upd p .upd-msg')].map(x => x.textContent));
+  let p = await mcOpen({ opts: { subCap: 20 } });
+  const text = await until(
+    p,
+    P => {
+      const t = [...document.querySelectorAll('#upd p .upd-msg')].map(x => x.textContent).find(x => x.startsWith(P));
+      const n = t && +/refused (\d+) \(/.exec(t)[1];
+      return n && n === __rt.refusedListeners().length && n === LISTEN.refused.length ? t : null;
+    },
+    PREFIX,
+  );
+  const n = await p.evaluate(() => __rt.refusedListeners().length);
+  ok(
+    !!text &&
+      n > 0 &&
+      / \(([A-Z][\w ]*: [a-zA-Z]+)(, [A-Z][\w ]*: [a-zA-Z]+)?( and \d+ more)?\)\. Reload the tab; if this comes back, ask Claude to report it\.$/.test(
+        text,
+      ),
+    'B124: with the cap passed, the notice names the chat collections refused (' + text + ')',
+  );
+  await mcSet(p, 'all');
+  const live = await mcText(p, '#set-live');
+  ok(
+    /^\d+ of the 64 claude\.ai allows a page \(most at once: \d+\)\. Refused: \d+ \(/.test(live) &&
+      +/Refused: (\d+)/.exec(live)[1] === n,
+    'B124: Settings › For all chats › Live connections gives the count, the most at once and what was refused (' +
+      live +
+      ')',
+  );
+  await p.click('#settings-open');
+  // Dismiss is for this tab: nothing stored, and a new tab with the same data shows it again
+  await p.click('#upd p button');
+  ok(
+    !(await notice(p)).some(t => t.startsWith(PREFIX)) &&
+      !(await p.evaluate(() => Object.keys(localStorage).some(k => k.startsWith('mcUpd:L')))),
+    'B124: Dismiss hides the notice and stores nothing',
+  );
+  const q = await p.context().newPage();
+  q.errors = [];
+  q.on('pageerror', e => q.errors.push(e.message));
+  await q.goto(URL);
+  const again = await until(
+    q,
+    P => [...document.querySelectorAll('#upd p .upd-msg')].some(x => x.textContent.startsWith(P)),
+    PREFIX,
+  );
+  ok(!!again, 'B124: a second tab of the same browser shows the notice again');
+  await p.context().close();
+  // inside the cap: no notice, no Refused; the shared listeners' line is there
+  p = await mcOpen();
+  await mcSet(p, 'all');
+  const live0 = await mcText(p, '#set-live');
+  const hub = await mcText(p, '#set-live-hub');
+  ok(
+    !(await p.$('#upd p[data-key^="mcUpd:L:"]')) && !/Refused|Stopped/.test(live0) && /^\d+ of the 64/.test(live0),
+    'B124: inside the cap there is no notice and no Refused (' + live0 + ')',
+  );
+  ok(
+    /^Shared listeners: meta \d+ updates \(\d+ passed on, \d+ rechecked\); refresh \d+ updates \(\d+ passed on, \d+ rechecked\)\.$/.test(
+      hub,
+    ),
+    'B124: Live connections shows what the shared listeners heard (' + hub + ')',
+  );
+  await p.context().close();
+  // the page's only subscription is inside listen()
+  const subs = [...SRC.matchAll(/\.onSnapshot\(/g)].map(m => m.index);
+  const at = SRC.indexOf('function listen(');
+  ok(
+    subs.length === 1 && at > 0 && subs[0] > at && subs[0] < at + 1200,
+    'B124: page.html has one .onSnapshot( call, inside listen() (' + subs.length + ')',
+  );
+  // any other terminal error is counted, with no notice
+  p = await mcOpen({ opts: { snapFail: ['c:notes'] } });
+  await mcSet(p, 'all');
+  const live1 = await mcText(p, '#set-live');
+  ok(
+    / Stopped by an error: 1\.$/.test(live1) && !/Refused/.test(live1) && !(await p.$('#upd p[data-key^="mcUpd:L:"]')),
+    'B124: a listener that fails for another reason is counted in Settings and gets no notice (' + live1 + ')',
+  );
+  await p.context().close();
+}
+/* the meta and refresh hubs behave as the listeners did */
+async function hubs() {
+  const fired = (p, h) => p.evaluate(h => Object.fromEntries(HUBS[h].fired), h);
+  const same = (a, b, ks) => ks.every(k => a[k] === b[k]);
+  const doneAt = '2026-12-15T10:00:00.000Z';
+  const camDone = { m6: { i: [6], top: 7, at: doneAt } };
+  const camCount = async p => (await mcNav(p)).find(c => c[0] === 'cam')[1];
+  const camIs = n =>
+    until(
+      p,
+      n => {
+        const b = document.querySelector('#chat-list button[data-key="cam"] .cnt');
+        return (b ? parseInt(b.textContent) : 0) === n;
+      },
+      n,
+    );
+  const upd = (p, path, o) => p.evaluate(([p, o]) => claude.use('db').then(db => db.doc(p).update(o)), [path, o]);
+  const p = await mcOpen({ extra: { 'meta/read-book': { x: 3 } } });
+  const oneEach = async where => {
+    const L = await p.evaluate(() => __rt.listeners());
+    ok(
+      L['c:meta'] === 1 &&
+        L['c:refresh'] === 1 &&
+        !Object.keys(L).some(k => k.startsWith('d:meta/') || k.startsWith('d:refresh/')),
+      'B124: ' +
+        where +
+        ': one listener on meta, one on refresh, none on their documents (' +
+        Object.keys(L).join(' ') +
+        ')',
+    );
+  };
+  await oneEach('All chats');
+  ok((await camCount(p)) === 1, 'B124: Camera Club needs you once');
+  // a write to one document reaches only that document's handlers
+  let f0 = await fired(p, 'meta');
+  await p.evaluate(d => __rt.write('meta/needs-cam', d), camDone);
+  ok(!!(await camIs(0)), 'B124: marking Cam’s mention done reads 0 for Camera Club');
+  let f1 = await fired(p, 'meta');
+  ok(
+    f1['needs-cam'] === (f0['needs-cam'] || 0) + 1 && same(f0, f1, ['chat', 'chat-book']),
+    'B124: …and only meta/needs-cam’s handlers were called (' + JSON.stringify([f0, f1]) + ')',
+  );
+  // a change to meta/chat-cam reaches only that document's handlers (the page’s own counts follow it)
+  await p.evaluate(() => __rt.write('meta/needs-cam', {}));
+  ok(!!(await camIs(1)), 'B124: an emptied meta/needs-cam brings the count back');
+  f0 = await fired(p, 'meta');
+  await upd(p, 'meta/chat-cam', { caughtUpI: 7 });
+  ok(!!(await camIs(0)), 'B124: Cam caught up past its mention reads 0');
+  f1 = await fired(p, 'meta');
+  ok(
+    same(f0, f1, ['needs-cam', 'chat', 'chat-book']) && f1['chat-cam'] === (f0['chat-cam'] || 0) + 1,
+    'B124: …and only meta/chat-cam’s handlers were called (' + JSON.stringify([f0, f1]) + ')',
+  );
+  await upd(p, 'meta/chat-cam', { caughtUpI: 1 });
+  await camIs(1);
+  // a deleted document reaches its handlers as missing
+  await p.evaluate(d => __rt.write('meta/needs-cam', d), camDone);
+  await camIs(0);
+  await p.evaluate(() => __rt.del('meta/needs-cam'));
+  ok(!!(await camIs(1)), 'B124: deleting meta/needs-cam reaches its handler as a missing document (the item is back)');
+  // a handler registered after the first snapshot gets the stored document
+  await mcPick(p, 'book');
+  ok(
+    !!(await until(p, () => S.read && S.read.x === 3)),
+    'B124: picking Book Club gives its handler meta/read-book, registered after the hub’s first snapshot (' +
+      JSON.stringify(await p.evaluate(() => S.read)) +
+      ')',
+  );
+  await oneEach('Book Club');
+  await mcPick(p, 'cam');
+  await oneEach('Camera Club');
+  // meta/chat: the first chat's page-wide document
+  const mc = await get(p, 'meta/chat');
+  await p.evaluate(m => __rt.write('meta/chat', m), Object.assign({}, mc, { coverage: 'Hub test coverage.' }));
+  await mcPick(p, 'trail');
+  ok(
+    !!(await until(p, () => /Hub test coverage\./.test(document.querySelector('#cov').textContent))),
+    'B124: a new coverage on meta/chat reaches the header (' + (await mcText(p, '#cov')) + ')',
+  );
+  // refresh/status
+  const r0 = (await fired(p, 'refresh')).status || 0;
+  await p.evaluate(() =>
+    __rt.write('refresh/status', { state: 'running', startedAt: new Date().toISOString(), step: 'scan' }),
+  );
+  ok(
+    !!(await until(p, () => S.refresh && S.refresh.state === 'running')) &&
+      (await fired(p, 'refresh')).status === r0 + 1,
+    'B124: refresh/status turning "running" reaches the page through the refresh hub, once',
+  );
+  const boom = async () => {
+    for (let k = 0; k < 50 && !p.errors.some(e => /boom/.test(e)); k++) await sleep(100);
+    return p.errors.some(e => /boom/.test(e));
+  };
+  // a handler that throws does not stop the others, and its error still reaches the console. Registered now, it is given
+  // the stored document at once (its first delivery throws, once); only the error of the next write is counted
+  await p.evaluate(() =>
+    metaOn('chat', () => {
+      throw new Error('boom');
+    }),
+  );
+  await boom();
+  p.errors.length = 0;
+  await p.evaluate(m => __rt.write('meta/chat', m), Object.assign({}, mc, { coverage: 'Second coverage.' }));
+  ok(
+    !!(await until(p, () => /Second coverage\./.test(document.querySelector('#cov').textContent))) &&
+      !!(await boom()) &&
+      p.errors.filter(e => /boom/.test(e)).length === 1 &&
+      p.errors.every(e => /boom/.test(e)),
+    'B124: a handler that throws leaves the others called, and its error reaches the console (' +
+      JSON.stringify(p.errors) +
+      ')',
+  );
+  await p.context().close();
+  // a first snapshot from the cache, then the whole collection: each document is delivered once, never as missing
+  const c = await mcOpen({ opts: { cacheFirst: ['c:meta'] } });
+  const fc = await fired(c, 'meta');
+  const nav = await mcNav(c);
+  ok(
+    (await mcText(c, '#h1')) === 'All chats' &&
+      nav.find(x => x[0] === 'cam')[1] === 1 &&
+      fc.chat === 1 &&
+      c.errors.length === 0,
+    'B124: a first snapshot from the cache, then the whole collection: the page loads as usual and meta/chat is delivered once (' +
+      JSON.stringify([fc, nav, c.errors]) +
+      ')',
+  );
+  await c.context().close();
+}
+/* an import's heartbeat costs the page no redraw */
+async function hubBeat() {
+  const watched = () => ({
+    'refresh/schedule': {},
+    'refresh/skipped': {},
+    'refresh/runs': {},
+  });
+  const stat = p => p.evaluate(() => [HUBS.refresh.snaps, HUBS.refresh.passed, HUBS.refresh.rechecked]);
+  const beats = async p => {
+    const a = await stat(p);
+    for (let k = 0; k < 10; k++)
+      await p.evaluate(
+        k => __rt.write('refresh/lastImport', { state: 'uploading', beat: 'b' + k, at: '2026-12-15T10:00:00.000Z' }),
+        k,
+      );
+    await until(p, n => HUBS.refresh.snaps >= n, a[0] + 10);
+    return [a, await stat(p)];
+  };
+  // a runtime that keeps an unchanged document the same object: nothing is compared, nothing is passed on
+  let p = await mcOpen({ extra: watched() });
+  let [a, b] = await beats(p);
+  console.log('NOTE B124 hubBeat: ten heartbeats, refresh hub [snaps, passed, rechecked] ' + JSON.stringify([a, b]));
+  ok(
+    b[0] === a[0] + 10 && b[1] === a[1] && b[2] === a[2],
+    'B124: ten writes to refresh/lastImport are heard (10 updates) and pass nothing on, compare nothing (' +
+      JSON.stringify([a, b]) +
+      ')',
+  );
+  // ten writes to an unrelated field of another chat's meta document reach only that chat's handlers
+  const f0 = await p.evaluate(() => Object.fromEntries(HUBS.meta.fired));
+  for (let k = 0; k < 10; k++)
+    await p.evaluate(k => claude.use('db').then(db => db.doc('meta/chat-book').update({ topic: 't' + k })), k);
+  await until(p, n => (HUBS.meta.fired.get('chat-book') || 0) >= n, (f0['chat-book'] || 0) + 10);
+  const f1 = await p.evaluate(() => Object.fromEntries(HUBS.meta.fired));
+  ok(
+    f1.chat === f0.chat && f1.needs === f0.needs && f1['chat-book'] === (f0['chat-book'] || 0) + 10,
+    'B124: ten writes to meta/chat-book’s topic call only its handlers (' + JSON.stringify([f0, f1]) + ')',
+  );
+  ok(p.errors.length === 0, 'B124 hubBeat: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  // a runtime that doesn't keep the objects: the four watched documents are compared as JSON and found unchanged
+  p = await mcOpen({ extra: watched(), opts: { freshDocs: true } });
+  [a, b] = await beats(p);
+  console.log('NOTE B124 hubBeat: fresh documents, refresh hub [snaps, passed, rechecked] ' + JSON.stringify([a, b]));
+  ok(
+    b[0] === a[0] + 10 && b[1] === a[1] && b[2] === a[2] + 40,
+    'B124: with no object kept, each heartbeat compares the four watched documents as JSON, finds them unchanged and passes nothing on (' +
+      JSON.stringify([a, b]) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'B124 hubBeat (fresh): no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
 const SECTIONS = {
   chatColumn,
   caughtUp,
@@ -26567,6 +27000,10 @@ const SECTIONS = {
   sumSort,
   oneCount,
   groupAnswered,
+  listenCap,
+  listenWarn,
+  hubs,
+  hubBeat,
   groupNeedsOneRule,
   groupBusyRetry,
   doneThenAnswered,

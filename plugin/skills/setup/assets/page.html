@@ -3728,7 +3728,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "11.8";
+  const PAGE_VERSION = "11.9";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -10617,10 +10617,62 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   const xChats = () => S.chats.filter(c => isLive(c) && !isGroup(c) && inAllSummary(c));
   let xturns = [];
   const X_WAIT = 20000; /* a chat whose data doesn't come within this is left out of the question */
+  /* B124: every live listener the page opens goes through listen(). claude.ai allows 64 live subscriptions per view and
+     answers the 65th with resource_exhausted on its error callback, after which that listener is dead (db.d.ts). listen()
+     counts the live ones and, when one is refused, records it and shows a notice (listenNotices), so the page never
+     keeps showing counts that no longer update without saying so. Settings › For all chats › Live connections shows the
+     numbers. Nothing else calls onSnapshot. */
+  const LISTEN = { live: 0, peak: 0, refused: [], failed: 0 };
+  /* a short name for a notice: "Camera Club: summary" for cam_summary, the first chat's own collections by its name,
+     anything else (meta, refresh, qa, allchats/summary) by its path */
+  function listenWhat(path) {
+    if (typeof path !== "string" || !path) return "a listener";
+    try {
+      const first = path.split("/")[0];
+      const m = /^([a-z0-9]+)_([a-z]+)$/i.exec(first);
+      if (m && CHAT_COLLS.includes(m[2])) {
+        const c = S.chats.find(x => x.key === m[1]);
+        if (c) return (c.name || c.key) + ": " + m[2];
+      }
+      if (CHAT_COLLS.includes(first)) {
+        const h = S.chats.find(x => x.home);
+        if (h) return (h.name || h.key) + ": " + first;
+      }
+    } catch (e) {}
+    return path;
+  }
+  function listen(ref, next, err) {
+    let gone = false;
+    let counted = false;
+    /* the listener ends once: unsubscribed, or dead after an error, whichever comes first */
+    const drop = () => {
+      if (gone) return;
+      gone = true;
+      if (counted) LISTEN.live--;
+    };
+    const un = ref.onSnapshot(next, e => {
+      drop();
+      if (e && e.code === "resource_exhausted") {
+        LISTEN.refused.push({ what: listenWhat(ref && ref.path), at: Date.now() });
+        renderUpdates();
+      } else LISTEN.failed++;
+      if (err) err(e);
+    });
+    /* an error that came before onSnapshot returned already ended it */
+    if (!gone) {
+      counted = true;
+      LISTEN.live++;
+      LISTEN.peak = Math.max(LISTEN.peak, LISTEN.live);
+    }
+    return () => {
+      drop();
+      if (typeof un === "function") un();
+    };
+  }
   /* the first snapshot of a listener, then it stops: what the page's own listeners would read. claude.ai allows 64 live
-     listeners per view and answers the 65th with resource_exhausted, which the page's own listeners swallow: reading
-     every chat at once (5 chats at about 8 each, on top of the 40 or so held) used to push a late one over (B107:
-     All chats never loaded a group's comments). So at most SNAP_MAX of these run at once, the rest wait their turn. */
+     listeners per view and answers the 65th with resource_exhausted: reading every chat at once (5 chats at about 8
+     each, on top of the 40 or so held) used to push a late one over (B107: All chats never loaded a group's comments).
+     So at most SNAP_MAX of these run at once, the rest wait their turn (B124: up to 4 more live listeners). */
   const SNAP_MAX = 4;
   let snapLive = 0;
   const snapQ = [];
@@ -10642,7 +10694,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         };
         const t = setTimeout(() => end(null, new Error("timed out")), X_WAIT);
         try {
-          un = ref.onSnapshot(
+          un = listen(
+            ref,
             s => end(s),
             e => end(null, e || new Error("read failed")),
           );
@@ -16388,6 +16441,28 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     });
     return out;
   }
+  /* B124: the live listeners claude.ai refused (its cap is 64 per page): part of the page isn't updating. The key carries
+     the count, so a later refusal shows again after a Dismiss. A refusal belongs to this tab: Dismiss is never stored. */
+  function listenNames() {
+    const w = [...new Set(LISTEN.refused.map(r => r.what))];
+    return w.slice(0, 2).join(", ") + (w.length > 2 ? " and " + (w.length - 2) + " more" : "");
+  }
+  function listenNotices() {
+    const n = LISTEN.refused.length;
+    if (!n) return [];
+    return [
+      {
+        key: "mcUpd:L:" + n,
+        parts: [
+          "Part of this page isn't updating: claude.ai allows 64 live connections per page and refused " +
+            n +
+            " (" +
+            listenNames() +
+            "). Reload the tab; if this comes back, ask Claude to report it.",
+        ],
+      },
+    ];
+  }
   /* Dismissed in this page load: localStorage can be blocked (a private window), and Dismiss still works then. */
   const updHidden = new Set();
   let updShown = null;
@@ -16410,6 +16485,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       : [];
     const list = updateNotices(pm, S.refresh, Date.now(), inst ? inst.href : "")
       .concat(skipNotices(chats, pm.refreshPhrase))
+      .concat(listenNotices())
       .filter(n => !updDismissed(n.key));
     /* rebuild only when something changed, so the status region isn't announced again every minute */
     const sig = JSON.stringify(list);
@@ -16439,9 +16515,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       dis.type = "button";
       dis.onclick = () => {
         updHidden.add(n.key);
-        try {
-          localStorage.setItem(n.key, "1");
-        } catch (e) {}
+        if (!n.key.startsWith("mcUpd:L:"))
+          try {
+            localStorage.setItem(n.key, "1");
+          } catch (e) {}
         renderUpdates();
       };
       p.append(msg, " ", dis);
@@ -21366,11 +21443,132 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* listeners of the chat loaded: the whole chat, as the page always read its one chat */
   function on(ref, fn, err) {
     const g = GEN;
-    const u = ref.onSnapshot(
-      x => g === GEN && fn(x),
-      e => g === GEN && err && err(e),
+    /* B124: the refusal of a listener is recorded by listen() even after a chat switch */
+    chatSubs.push(
+      listen(
+        ref,
+        x => g === GEN && fn(x),
+        e => g === GEN && err && err(e),
+      ),
     );
-    chatSubs.push(typeof u === "function" ? u : () => {});
+  }
+  /* B124: the page reads every meta/* and refresh/* document it shows through one listener per collection (a hub), so a
+     chat costs 2 live listeners on All chats instead of 4 and the page 6 at boot instead of 10 (claude.ai allows 64 per
+     view). A hub hears every change in its collection (the import's heartbeat in refresh too) and calls a document's
+     handlers only when that document changed: the runtime keeps an unchanged document the same object (db.d.ts), so
+     that is one === per watched document, and only a document whose object changed is compared as JSON. Documents
+     nobody listens to are stored and never compared. A snapshot from the cache may hold only some of the documents: a
+     document missing from it is never taken as deleted. Settings › Live connections shows what each hub heard. */
+  function makeHub(coll) {
+    return {
+      coll,
+      started: false /* its collection listener is open */,
+      first: false /* a snapshot not from the cache has arrived */,
+      docs: new Map() /* id -> the runtime's document, all of them */,
+      sig: new Map() /* id -> JSON of its data, only for ids with handlers */,
+      seen: new Set() /* ids whose handlers have been given the document */,
+      fns: new Map() /* id -> Set of handlers */,
+      fired: new Map() /* id -> snapshots that called its handlers */,
+      snaps: 0 /* snapshots heard */,
+      passed: 0 /* handler calls made */,
+      rechecked: 0 /* JSON comparisons that found the data unchanged */,
+    };
+  }
+  const HUBS = { meta: makeHub("meta"), refresh: makeHub("refresh") };
+  /* what a handler reads of a document listener's snapshot: exists, id, data() */
+  function hubDoc(h, id) {
+    const d = h.docs.get(id);
+    return d
+      ? { exists: true, id, data: () => d.data(), metadata: d.metadata }
+      : { exists: false, id, data: () => undefined };
+  }
+  /* a handler that throws must not stop the others; its error still reaches the console, as a listener's would */
+  function hubCall(h, id, fn) {
+    h.passed++;
+    try {
+      fn(hubDoc(h, id));
+    } catch (e) {
+      setTimeout(() => {
+        throw e;
+      }, 0);
+    }
+  }
+  function hubSnap(h, q) {
+    h.snaps++;
+    const cached = !!(q.metadata && q.metadata.fromCache);
+    const next = new Map();
+    q.docs.forEach(d => next.set(d.id, d));
+    if (cached) h.docs.forEach((d, id) => next.has(id) || next.set(id, d));
+    const todo = [];
+    h.fns.forEach((set, id) => {
+      if (!set.size) return;
+      const cur = next.get(id);
+      const prev = h.docs.get(id);
+      let changed;
+      if (!h.seen.has(id)) changed = !!cur || !cached;
+      else if (cur === prev) changed = false;
+      else if (!cur || !prev) changed = true;
+      else {
+        changed = JSON.stringify(cur.data()) !== h.sig.get(id);
+        if (!changed) h.rechecked++;
+      }
+      if (!changed) return;
+      if (cur) h.sig.set(id, JSON.stringify(cur.data()));
+      else h.sig.delete(id);
+      h.seen.add(id);
+      /* the handler lists are copied now: one registered during this dispatch (a chat opened by meta/chat's handler)
+         gets its own delivery from hubOn, never a second one here */
+      todo.push([id, [...set]]);
+    });
+    h.docs = next;
+    if (!cached) h.first = true;
+    todo.forEach(([id, fs]) => {
+      h.fired.set(id, (h.fired.get(id) || 0) + 1);
+      fs.forEach(fn => {
+        /* one removed by an earlier handler of this dispatch (a chat switch) hears nothing */
+        if ((h.fns.get(id) || new Set()).has(fn)) hubCall(h, id, fn);
+      });
+    });
+  }
+  function hubStart(h, db) {
+    if (h.started) return;
+    h.started = true;
+    listen(db.collection(h.coll), q => hubSnap(h, q));
+  }
+  function hubOn(h, id, fn) {
+    let set = h.fns.get(id);
+    if (!set) h.fns.set(id, (set = new Set()));
+    set.add(fn);
+    /* a document the hub already holds goes to a handler registered later, as a new listener's first snapshot would */
+    if (h.docs.has(id) || h.first) {
+      if (!h.seen.has(id)) {
+        h.seen.add(id);
+        const d = h.docs.get(id);
+        if (d) h.sig.set(id, JSON.stringify(d.data()));
+      }
+      Promise.resolve().then(() => {
+        if ((h.fns.get(id) || new Set()).has(fn)) hubCall(h, id, fn);
+      });
+    }
+    return () => {
+      const cur = h.fns.get(id);
+      if (!cur) return;
+      cur.delete(fn);
+      if (!cur.size) {
+        h.fns.delete(id);
+        h.sig.delete(id);
+        h.seen.delete(id);
+      }
+    };
+  }
+  const metaOn = (id, fn) => hubOn(HUBS.meta, id, fn);
+  const refreshOn = (id, fn) => hubOn(HUBS.refresh, id, fn);
+  /* the meta document of a chat: "chat", "chat-cam", "needs-cam", "read" (chatPath's name, without "meta/") */
+  const metaId = (c, p) => chatPath(c, p).split("/")[1];
+  /* the chat loaded's meta documents, dropped with its other listeners when another chat is loaded */
+  function onMeta(p, fn) {
+    const g = GEN;
+    chatSubs.push(metaOn(metaId(CUR, p), s => g === GEN && fn(s)));
   }
   function resetChat() {
     Object.assign(S, {
@@ -21523,7 +21721,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (CUR.home) {
       if (S.page !== undefined) setMeta(S.page);
     } else
-      on(db.doc("meta/chat"), s => {
+      onMeta("meta/chat", s => {
         S.chatMeta = s.exists ? s.data() : null;
         setMeta(S.chatMeta ? Object.assign(pagePart(S.page), S.chatMeta) : null);
         /* F25: what's new in a group is what came with its last import (meta/chat-KEY.lastImport) */
@@ -21544,7 +21742,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     });
     /* F50: the conversations marked read (meta/read, meta/read-KEY), from any device */
     if (!isGroup(CUR))
-      on(db.doc("meta/read"), s => {
+      onMeta("meta/read", s => {
         S.read = (s.exists && s.data()) || {};
         keepPlace(() => {
           renderMessages();
@@ -21553,7 +21751,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       });
     /* F53: the Needs you items marked done (meta/needs, meta/needs-KEY), from any device */
     const nk = nId(CUR);
-    on(db.doc("meta/needs"), s => {
+    onMeta("meta/needs", s => {
       NEEDS.set(nk, (s.exists && s.data()) || {});
       needsRedraw();
     });
@@ -21683,7 +21881,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       }
     });
   }
-  /* All chats and the picker: each live chat's meta, summary and outbox, only while there are two or more */
+  /* All chats and the picker: each live chat's summary and outbox (2 listeners), and its meta documents through the meta
+     hub (metaOn: no listener of its own, B124), only while there are two or more live chats. Live listeners in all (B124,
+     claude.ai allows 64): 6 at boot, 11 for the chat loaded (13 for a group), 2 per live chat here, at most one more for
+     each chat not on screen (lightExtra), and up to 4 one-shot reads at a time (snapOnce): 17 + 2 per chat + the extras,
+     under 64 up to about 14 chats. */
   function lightSubs() {
     const want = multi() ? S.chats.filter(isLive) : [];
     for (const [k, v] of LIGHT)
@@ -21697,13 +21899,16 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       const v = { meta: null, sum: null, outbox: [], unsub: [] };
       LIGHT.set(c.key, v);
       const db = chatDb(S.rawDb, c);
-      const sub = (ref, fn) => v.unsub.push(ref.onSnapshot(fn, () => {}));
+      const sub = (ref, fn) => v.unsub.push(listen(ref, fn));
+      /* B124: its meta documents come from the meta hub, not listeners of their own */
       if (!c.home)
-        sub(db.doc("meta/chat"), s => {
-          v.meta = s.exists ? s.data() : null;
-          lightExtra(c, v);
-          renderChats();
-        });
+        v.unsub.push(
+          metaOn(metaId(c, "meta/chat"), s => {
+            v.meta = s.exists ? s.data() : null;
+            lightExtra(c, v);
+            renderChats();
+          }),
+        );
       /* the whole collection: a mention older than summary/current's activeFrom sits in a block (B56) */
       sub(db.collection("summary"), q => {
         v.sum = q.docs.length ? mergeSummary(collDocs(q), true) : null;
@@ -21714,37 +21919,33 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         renderChats();
       });
       /* F53: its Needs you items marked done, and (lightExtra) what can bring one back */
-      sub(db.doc("meta/needs"), s => {
-        NEEDS.set(nId(c), (s.exists && s.data()) || {});
-        lightExtra(c, v);
-        renderChats();
-      });
+      v.unsub.push(
+        metaOn(metaId(c, "meta/needs"), s => {
+          NEEDS.set(nId(c), (s.exists && s.data()) || {});
+          lightExtra(c, v);
+          renderChats();
+        }),
+      );
     });
   }
   /* F53 (B): a chat other than the one on screen with items marked done gets one more listener while it has any: its
      threading (a group's comments), to see a newer message join a done item's conversation. None without entries.
      F54, B133: a group not on screen always loads its comments, for the comment path of its Needs you and to leave out
-     what you answered later in a thread. */
+     what you answered later in a thread. So a live group is one more listener on All chats, done items or not. */
   function lightExtra(c, v) {
     const want = !isCur(c) && (isGroup(c) || Object.keys(NEEDS.get(nId(c)) || {}).length > 0);
     if (want && !v.xu) {
       const db = chatDb(S.rawDb, c);
       const u = isGroup(c)
-        ? db.collection("comments").onSnapshot(
-            q => {
-              v.cm = collDocs(q);
-              renderChats();
-            },
-            () => {},
-          )
-        : db.collection("threading").onSnapshot(
-            q => {
-              v.thr = q.docs.length ? mergeThreading(collDocs(q), true) : null;
-              renderChats();
-            },
-            () => {},
-          );
-      v.xu = typeof u === "function" ? u : () => {};
+        ? listen(db.collection("comments"), q => {
+            v.cm = collDocs(q);
+            renderChats();
+          })
+        : listen(db.collection("threading"), q => {
+            v.thr = q.docs.length ? mergeThreading(collDocs(q), true) : null;
+            renderChats();
+          });
+      v.xu = u;
     } else if (!want && v.xu) {
       v.xu();
       Object.assign(v, { xu: null, thr: null, cm: null });
@@ -22526,8 +22727,40 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         setNoteEl("run"),
       );
     }
-    out.push(runsSection(), chromesSection());
+    out.push(runsSection(), chromesSection(), liveSection());
     return out;
+  }
+  /* B124: Settings › For all chats › Live connections: how many of the 64 live listeners claude.ai allows the page holds,
+     any it refused, and what the shared listeners heard (drawn when the screen opens) */
+  function liveSection() {
+    const w = el("div", "live");
+    w.id = "set-live-sec";
+    w.append(el("h4", "set-sec", "Live connections"));
+    const L = LISTEN;
+    const p = el(
+      "p",
+      null,
+      L.live +
+        " of the 64 claude.ai allows a page (most at once: " +
+        L.peak +
+        ")." +
+        (L.refused.length ? " Refused: " + L.refused.length + " (" + listenNames() + ")." : "") +
+        (L.failed ? " Stopped by an error: " + L.failed + "." : ""),
+    );
+    p.id = "set-live";
+    const hub = h => h.snaps + " updates (" + h.passed + " passed on, " + h.rechecked + " rechecked)";
+    const q = el("p", "note", "Shared listeners: meta " + hub(HUBS.meta) + "; refresh " + hub(HUBS.refresh) + ".");
+    q.id = "set-live-hub";
+    w.append(
+      p,
+      q,
+      el(
+        "p",
+        "note hint",
+        "The page listens to your chats live. claude.ai allows a page 64 live connections; if it refuses one, part of the page stops updating and a notice says so. Each shared listener hears every change to its documents and passes on only those that changed.",
+      ),
+    );
+    return w;
   }
   /* B100 (#193) + B81 (#137): Your Chromes. Each Chrome a refresh recorded (meta/chat.versions.browsers, keyed by
      Claude in Chrome's deviceId), newest first, with its last helper and last refresh and a name the user gives it
@@ -23561,91 +23794,66 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       return;
     }
     S.page = undefined;
-    db.doc("meta/chat").onSnapshot(
-      s => {
-        S.page = s.exists ? s.data() : null;
-        chatsChanged();
-        if (CUR.home) setMeta(S.page);
-        else if (S.chatMeta !== undefined) setMeta(S.chatMeta ? Object.assign(pagePart(S.page), S.chatMeta) : null);
-        filterRows();
-      },
-      () => {},
-    );
-    db.collection("qa").onSnapshot(
-      q => {
-        S.qaAll = q.docs.map(d => Object.assign({}, d.data(), { _id: d.id }));
-        filterRows();
-        renderQA();
-      },
-      () => {},
-    );
-    db.collection("views").onSnapshot(
-      q => {
-        S.viewsAll = q.docs.map(d => Object.assign({}, d.data(), { _id: d.id }));
-        filterRows();
-        S.viewsIn = true;
-        renderViews();
-      },
-      () => {},
-    );
-    db.collection("notes").onSnapshot(
-      q => {
-        renderNotes(q.docs.map(d => d.data()));
-      },
-      () => {},
-    );
-    db.doc("refresh/status").onSnapshot(
-      s => {
-        S.refresh = s.exists ? s.data() : null;
-        renderRefresh();
-        renderUpdates();
-        renderSchedule();
-        refreshChatLines();
-        chromeRunLines();
-        runsInPlace();
-      },
-      () => {},
-    );
-    db.doc("refresh/schedule").onSnapshot(
-      s => {
-        S.sched = s.exists ? s.data() : null;
-        renderSchedule();
-        refreshChatLines();
-        runsInPlace();
-      },
-      () => {},
-    );
-    db.doc("refresh/skipped").onSnapshot(
-      s => {
-        S.skipped = s.exists ? s.data() : null;
-        refreshChatLines();
-        renderSchedule();
-        runsInPlace();
-      },
-      () => {},
-    );
+    /* B124: six listeners at boot: the meta hub (meta/chat, meta/marks, and later each chat's meta documents), qa, views,
+       notes, the refresh hub (status, schedule, skipped, runs) and allchats/summary. The handlers are registered first;
+       a hub delivers each document once its first snapshot arrives. */
+    metaOn("chat", s => {
+      S.page = s.exists ? s.data() : null;
+      chatsChanged();
+      if (CUR.home) setMeta(S.page);
+      else if (S.chatMeta !== undefined) setMeta(S.chatMeta ? Object.assign(pagePart(S.page), S.chatMeta) : null);
+      filterRows();
+    });
+    hubStart(HUBS.meta, db);
+    listen(db.collection("qa"), q => {
+      S.qaAll = q.docs.map(d => Object.assign({}, d.data(), { _id: d.id }));
+      filterRows();
+      renderQA();
+    });
+    listen(db.collection("views"), q => {
+      S.viewsAll = q.docs.map(d => Object.assign({}, d.data(), { _id: d.id }));
+      filterRows();
+      S.viewsIn = true;
+      renderViews();
+    });
+    listen(db.collection("notes"), q => {
+      renderNotes(q.docs.map(d => d.data()));
+    });
+    refreshOn("status", s => {
+      S.refresh = s.exists ? s.data() : null;
+      renderRefresh();
+      renderUpdates();
+      renderSchedule();
+      refreshChatLines();
+      chromeRunLines();
+      runsInPlace();
+    });
+    refreshOn("schedule", s => {
+      S.sched = s.exists ? s.data() : null;
+      renderSchedule();
+      refreshChatLines();
+      runsInPlace();
+    });
+    refreshOn("skipped", s => {
+      S.skipped = s.exists ? s.data() : null;
+      refreshChatLines();
+      renderSchedule();
+      runsInPlace();
+    });
     /* F52: the run history (Settings › For all chats › Runs, and the chat's run line) */
-    db.doc("refresh/runs").onSnapshot(
-      s => {
-        S.runs = s.exists ? s.data() : null;
-        renderSchedule();
-        runsInPlace();
-      },
-      () => {},
-    );
+    refreshOn("runs", s => {
+      S.runs = s.exists ? s.data() : null;
+      renderSchedule();
+      runsInPlace();
+    });
+    hubStart(HUBS.refresh, db);
     /* B99: the log of Mark caught up clicks (meta/marks), from every device */
-    db.doc("meta/marks").onSnapshot(
-      s => marksShown(s.exists ? s.data() : null),
-      () => {},
-    );
+    metaOn("marks", s => marksShown(s.exists ? s.data() : null));
     /* F1 stage C: the summary across chats, written by Claude at the end of a run over every chat */
-    db.doc("allchats/summary").onSnapshot(
-      s => {
-        S.allSum = s.exists ? s.data() : null;
-        renderAll();
-      },
-      () => {},
-    );
+    listen(db.doc("allchats/summary"), s => {
+      S.allSum = s.exists ? s.data() : null;
+      renderAll();
+    });
     subscribeChat();
   })();
 

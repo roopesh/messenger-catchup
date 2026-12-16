@@ -12,7 +12,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
-| B124 | P3 | bug | The page passes claude.ai's 64-listener cap at about eight chats, and a refused listener is silent (#248) |
 | B129 | P3 | bug | A photo group stored as "<Name> sent N photos": the label isn't cleared like "N images attached" (#254) |
 | B130 | P1 | bug | A large capture paste is silently ignored: no toast, `lastImport` unchanged (#255); decided (B): say why, and hand large captures over in parts |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
@@ -38,11 +37,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Expected:** a scheduled fresh-session run can save documents to files (bootstrap, RUN folders, `--runs`), or the skill has a fallback when `out_dir` is missing (for example writing each returned document to the expected path itself); at the least the run flags the problem prominently, not only `refresh/status` set to error.
 - **Decided (owner, Dec 11): A, report it to Anthropic**; the report was sent on Dec 11. Scheduled runs are going again since Dec 12 on a `send_later` chain (about every 57 minutes). Open until Anthropic answers or a fix lands.
 - **Workaround:** refresh in an interactive session.
-
-### B124 · P3 · The page passes claude.ai's 64-listener cap at about eight chats (#248)
-- **Seen:** found with F54 on the bench: five chats held 42 listeners, and All chats reading every chat at once opened 23 more, so the group's comments listener was refused with `resource_exhausted`, which the page ignores. v1.92.0 runs those reads four at a time (the first load peaks near 47).
-- **Left:** the page holds 22 listeners plus 4 per chat when idle (42 at five chats), and 25 plus 5 per chat at its busiest moment, when All chats first loads. So the busiest moment passes 64 near eight chats, and idle use near eleven. Nothing breaks at five. A refused listener is ignored, so part of a chat would just stop updating. Since v1.94.0 (B133) a live group not on screen always holds its comments listener (one per such group). See LEARNINGS › Testing.
-- **Decided (owner, Dec 15): A, plan it as its own item:** one shared listener for all the meta documents plus one for the refresh documents (q1 B), a notice-bar message plus a Live connections line in Settings (q2 A), built on its own (q3 A). The plan is being updated for q1 B.
 
 ### B129 · P3 · A photo group stored as "<Name> sent N photos" (#254)
 - **Tier:** Big (helper release, then a one-time clean-up write to the owner's page). **Decided (owner): fold into the next helper release**, with the one-time clean-up of the stored rows (own go).

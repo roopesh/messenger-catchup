@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.95.0] - 2026-12-15
+**The page stays inside claude.ai's 64 live connections, and a refused one says so** (B124 #248). MINOR. Page 11.9; helper unchanged (5.6). Built from `main` at v1.94.2, before PR #262 (B130, B129: page 11.9, helper 5.7, app 1.95.0) merged: whichever merges second renumbers (app, page and the STATUS release line).
+
+### Fixed
+- **B124 (#248), a chat costs 2 live listeners on All chats instead of 4, the page 6 at boot instead of 10, and a listener claude.ai refuses shows a notice.** The page read every `meta/*` and `refresh/*` document with a listener of its own: 5 chats held 43 live listeners at rest and 12 would have held 71, so the 65th, which claude.ai refuses with `resource_exhausted` (silently: the page ignored the error), left part of a chat not updating. Now:
+  - **Two shared listeners (hubs)**, one on the `meta` collection and one on `refresh`, feed every `meta/*` document the page shows (`meta/chat`, each chat's `meta/chat-KEY`, `meta/needs(-KEY)`, `meta/read(-KEY)`, `meta/marks`) and the four `refresh/*` ones (`status`, `schedule`, `skipped`, `runs`) to the same handlers as before, calling a document's handlers only when that document changed (the runtime keeps an unchanged document the same object, so that is one `===`; a changed one is compared as JSON). A hub also hears the import's heartbeat, a snapshot every 10 s during photo storing, and passes nothing on for it (nothing redraws). A snapshot from the cache never reports a document as deleted.
+  - **At rest the page holds 17 + 2 per chat (+ one per live group not on screen, or per chat with Done marks) live listeners** (+ 2 for a group on screen); All chats' first load opens up to 4 more for a moment. Twelve chats peak near 49 of the 64 (41 at rest); the worst case fits about 14 chats.
+  - **Every listener goes through one function, `listen()`**, which counts the live ones. When claude.ai refuses one, a notice says "Part of this page isn't updating: claude.ai allows 64 live connections per page and refused N (…). Reload the tab; if this comes back, ask Claude to report it." Its Dismiss is for this tab only (nothing is stored).
+  - **Settings › For all chats › Live connections** shows how many of the 64 the page holds and the most at once, any refused (and which), any stopped by another error, and what each shared listener heard (updates, passed on, rechecked).
+- No database layout change, nothing a run writes changes, no run text or helper change.
+
+### Tests
+- New sections `listenCap` (twelve chats: 41 live at rest, peak 49, none refused; `main`: 66 refused), `listenWarn` (the notice, Dismiss for this tab, the Settings lines, one `.onSnapshot(` in `page.html`), `hubs` (each document reaches only its own handlers; late registration; a cached first snapshot; a handler that throws) and `hubBeat` (ten heartbeats: 10 updates heard, 0 passed on; with `freshDocs`, 40 JSON rechecks, 0 passed on).
+- The stand-in: refs carry `path`; an unchanged document keeps its object across snapshots (`opts.freshDocs` turns that off); collection snapshots carry `metadata`; new `opts.snapOmit`, `opts.cacheFirst`. `multiChat` DM9 and `caughtUp` follow (`c:meta` instead of `d:meta/chat-cam`; `snapOmit` instead of `snapFail` on `meta/marks`).
+
 ## [1.94.2] - 2026-12-15
 **B126 GT12 no longer clicks the Days tab while the page is still scrolling** (B136 #265). PATCH. Tests only; page 11.8 and helper 5.6 unchanged, nothing the runs write changes. **This release also carries v1.94.1's change (B131, below), which was never tagged:** `main`'s CI run for v1.94.1 failed on this test on its first attempt, and `tools/ci-green.sh` can never pass for that commit, so v1.94.2 is the first tagged release after v1.94.0.
 
