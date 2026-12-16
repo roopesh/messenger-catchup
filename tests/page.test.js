@@ -746,6 +746,35 @@ async function until(p, fn, arg, ms = 10000) {
     await sleep(100);
   }
 }
+/* Waits until the page has stopped scrolling: scrollY reads the same on three animation frames in a row, after two
+   frames for a scroll that a click only queues (a thread's or a citation's scroll starts in a requestAnimationFrame
+   and the smooth ones last a second or more). A click on the sticky nav while the page still moves lands on a moving
+   target (B136: B126 GT12 on main's CI). Returns false when the page never settles within ms. */
+const scrollSettled = (p, ms = 10000) =>
+  p.evaluate(
+    ms =>
+      new Promise(res => {
+        const t0 = performance.now();
+        let last = null;
+        let same = 0;
+        let frames = 0;
+        const tick = () => {
+          frames++;
+          same = scrollY === last ? same + 1 : 0;
+          last = scrollY;
+          if (frames > 2 && same >= 2) return res(true);
+          if (performance.now() - t0 > ms) return res(false);
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }),
+    ms,
+  );
+/* Clicks a nav tab once a scroll started by the click before it has finished (see scrollSettled) */
+async function tabAfterScroll(p, tab) {
+  ok(await scrollSettled(p), 'B136: the page stopped scrolling before the ' + tab + ' tab was clicked');
+  await p.click('nav a[data-tab="' + tab + '"]');
+}
 /* Paste like Claude does: a paste event on the page body (or another target). Returns the new refresh/lastImport once
    the import has finished (a record whose state isn't "uploading"), or null if the page ignored it. pasteFirst returns
    the first new record, whatever its state. */
@@ -17833,7 +17862,7 @@ async function multiChat() {
     "F1 CT4: All chats › Book #3 switches to Book Club and opens its #3, not another chat's",
   );
   // DM10, PG4: in Book Club, Mark caught up writes only meta/chat-book; other chats' windows stay
-  await p.click('nav a[data-tab="summary"]');
+  await tabAfterScroll(p, 'summary');
   let w0 = await mcNWrites(p);
   await p.click('#caught');
   await until(p, () => __rt.get('meta/chat-book').caughtUpI === 5 && __rt.get('meta/marks'));
@@ -19721,7 +19750,7 @@ async function multiChatAsk() {
     "F1 CT4: an answer's Cam #2 switches to Camera Club and opens its #2",
   );
   // single chat unchanged: Camera Club's Ask asks about Camera Club alone, as before, and lists only its own questions
-  await p.click('nav a[data-tab="ask"]');
+  await tabAfterScroll(p, 'ask');
   const one = {
     h: await mcText(p, '#v-ask .sec-head h2'),
     chat: !(await p.$eval('#chat', e => e.hidden)),
@@ -20508,6 +20537,7 @@ async function groupsImport() {
       gear: (document.querySelector('#v-all .chatcard[data-chat="gear"] .chatnums') || {}).textContent || '',
       tot: (document.querySelector('#v-all [aria-label="Show"]') || {}).textContent || '',
     }));
+  ok(await scrollSettled(p), 'B136: the page stopped scrolling before the group filter was clicked');
   await p.click('#v-all [data-show="groups"]');
   const a1 = await allOf();
   await p.evaluate(() => {
@@ -21762,7 +21792,7 @@ async function groupsAsk() {
   );
   const gearList = await mcText(p, '#qa-list');
   await mcPick(p, 'all');
-  await p.click('nav a[data-tab="ask"]');
+  await tabAfterScroll(p, 'ask');
   const allList = await mcText(p, '#qa-list');
   ok(
     !/Who has a tent\?/.test(gearList) && /across 3 chats and 1 group \(Trail, Cam, Book, Gear\)/.test(allList),
@@ -22186,7 +22216,7 @@ async function groupsStats() {
   await p.setViewportSize({ width: 390, height: 844 });
   const wide = {};
   for (const t of ['days', 'stats']) {
-    await p.click('nav a[data-tab="' + t + '"]');
+    await tabAfterScroll(p, t);
     await until(
       p,
       t =>
@@ -22539,7 +22569,7 @@ async function groupsLinked() {
   ok(!!opened, 'G2-05: "Probably: Gear #p2" under the chat message opens Gear Swap\'s Posts at #p2');
   await mcPick(p, 'cam');
   await until(p, () => CUR.key === 'cam' && S.msgs.length === 10);
-  await p.click('nav a[data-tab="stats"]');
+  await tabAfterScroll(p, 'stats');
   await gsCustom(p, '2026-11-17', '2026-11-21');
   const ready = () =>
     until(
@@ -25785,7 +25815,15 @@ async function groupThreads() {
     'B126 GT4: a legacy post and its renumbered twin need you for the same comments ' + JSON.stringify(same),
   );
   /* GT12: a group's By day lists a day's comments in reading order too */
-  await p.click('nav a[data-tab="days"]');
+  await tabAfterScroll(p, 'days');
+  const inDays = await until(p, () => location.hash === '#days' && !document.getElementById('v-days').hidden);
+  ok(
+    !!inDays,
+    'B126 GT12: the Days tab was shown with #days as the hash ' +
+      JSON.stringify(
+        await p.evaluate(() => ({ hash: location.hash, hidden: document.getElementById('v-days').hidden })),
+      ),
+  );
   const day = await until(p, () => {
     const a = document.querySelector('#days-list article[data-day="2026-12-13"]');
     return a

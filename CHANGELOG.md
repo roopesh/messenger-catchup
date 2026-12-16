@@ -2,6 +2,15 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.94.2] - 2026-12-15
+**B126 GT12 no longer clicks the Days tab while the page is still scrolling** (B136 #265). PATCH. Tests only; page 11.8 and helper 5.6 unchanged, nothing the runs write changes. **This release also carries v1.94.1's change (B131, below), which was never tagged:** `main`'s CI run for v1.94.1 failed on this test on its first attempt, and `tools/ci-green.sh` can never pass for that commit, so v1.94.2 is the first tagged release after v1.94.0.
+
+### Fixed
+- **B136 (#265), the page tests wait for a scroll to finish before the next click** (`tests/page.test.js`). `main`'s CI run 49692462644 (v1.94.1, attempt 1) failed `B126 GT12: a group's By day lists a legacy post's comments of the day in reading order null`: GT12 clicks the Days tab right after GT3's citation click, which opens a thread and smooth-scrolls to it (`page.html` `gThread` `show`, a `requestAnimationFrame` then `scrollIntoView({behavior: "smooth"})`), so the click landed on a moving sticky nav. The section took 13.6 s on `main` against 2.5 s on the PR's own run, so the 10 s `until` ran out. That the click missed is inferred from those timings and the `null` result: it could not be reproduced locally (24 parallel runs, CPU throttle up to 40x).
+  - New helper `scrollSettled(p)`: true when `scrollY` reads the same on three animation frames in a row (after two frames, for a scroll a click only queues). New `tabAfterScroll(p, tab)` waits with it, then clicks the nav tab.
+  - GT12 now waits for the scroll, clicks Days, then asserts as its own check that the Days view is shown with `#days` as the hash, and only then reads the article.
+  - Every other test built the same way gets the same wait: a nav tab (or the All chats filter) clicked after a citation click that scrolls (`multiChat` CT4 to Summary, `multiChatAsk` the Cam #2 citation to Ask, `groupsImport` G1-20's citation to the All chats Show filter, `groupsAsk` G2-01's citation to Ask, `groupsStats` the By day citation to Days and Stats, `groupsLinked` G2-05 to Stats).
+
 ## [1.94.1] - 2026-12-15
 **The bench waits on the next scheduled run's time, not the clock** (B131 #257). PATCH. Tooling only; page 11.8 and helper 5.6 unchanged, nothing the runs write changes.
 
