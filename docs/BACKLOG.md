@@ -15,7 +15,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | B124 | P3 | bug | The page passes claude.ai's 64-listener cap at about eight chats, and a refused listener is silent (#248) |
 | B129 | P3 | bug | A photo group stored as "<Name> sent N photos": the label isn't cleared like "N images attached" (#254) |
 | B130 | P1 | bug | A large capture paste is silently ignored: no toast, `lastImport` unchanged (#255); decided (B): say why, and hand large captures over in parts |
-| B131 | P3 | tooling | The bench check's :20 to :52 clock window doesn't keep a bench clear of the scheduled runs, which are chained about 57 minutes apart, not on the clock; decided (D): wait on the next run's time instead (#257) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -55,11 +54,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Seen (scheduled refresh, page 11.6, helper 5.6):** COPY CAPTURE reported `COPIED 561241 chars` and later `COPIED 670276 chars`, but five pastes across two captures, a reloaded tab and a new tab gave no toast and `refresh/lastImport` never changed. A 2,232-char and a 3,115-char capture in the same run imported at once. The previous hour's run imported that chat normally. The chat was left unimported; the next run rescans it.
 - **Likely area:** the page's `paste` listener returns silently when the clipboard text doesn't start with `{"kind":"mc-capture"`; either the clipboard didn't hold the large capture or the paste never reached the page.
 - **Asks (issue):** say something on any paste the page ignores (length and start); the helper reads the clipboard back after `writeText` and reports COPY FAILED on a length mismatch; a fallback for large captures (split, or another handover).
-
-### B131 · P3 · The bench's :20 to :52 window rule (#257)
-- **Tier:** Small (`.claude/agents/mc-test.md` and the wait in `.claude/workflows/mc-build-item.js`).
-- **Why:** `mc-test.md` runs the bench only between :20 and :52 of the owner's local hour, a rule made for scheduled runs thought to start on the clock. The runs are chained about 57 minutes apart, so their start drifts about 3 minutes earlier each hour and a run can fall inside the window; the `refresh/status` check, not the window, keeps a bench clear of a run. Split from #249 (point 3), whose other points shipped in v1.92.1.
-- **Decided (owner, Dec 15): D.** Start a bench when no run is going and `refresh/schedule.nextAt` is far enough away for the whole bench; otherwise wait for the run to end. The clock window goes. Measure how long a bench takes first. Not taken: A, keep the window; B, narrow it to fit the runs' measured length; C, drop it and skip only while `refresh/status` says a run is going.
 
 ## Risks
 

@@ -2,6 +2,15 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.94.1] - 2026-12-15
+**The bench waits on the next scheduled run's time, not the clock** (B131 #257). PATCH. Tooling only; page 11.8 and helper 5.6 unchanged, nothing the runs write changes.
+
+### Changed
+- **B131 (#257), the bench's slot is the next run's time** (`.claude/agents/mc-test.md`, `.claude/agents/mc-verify.md`, `.claude/workflows/mc-build-item.js`). The :20 to :52 (:51 in the workflow) clock window is gone: the hourly scheduled refresh is a chain of follow-ups, each armed about 57 minutes after the last, so run starts drift about 3 minutes earlier each hour (Dec 14 starts: 5:23, 6:20, 7:16 PM) and no clock minute keeps a bench clear of one. A bench (or any other check in the checks Chrome that a refresh also uses) now starts only when `refresh/status.state` isn't `running` and `refresh/schedule.nextAt` exists, is in the future and is at least 12 minutes away (benches took 2.6, 3.9 and 3.6 minutes on Dec 15, and the B130 paste probe about 3, so 12 minutes is a margin of more than 3x). The workflow's wait agents read both documents from the owner's page themselves (ArtifactData `get`, read only, never a write); the script judges the readings (`benchClear`) and never starts the bench on a reading older than the agent's sleep. Each agent that finds the slot closed sleeps 270 seconds; after 14 waits (about 63 minutes, as before) it returns `bench-deferred` for the main session to resume. The bench agent reads both once more as its first step and defers if the slot has closed.
+
+### Tests
+- `test_the_bench_counts_only_with_outcomes_and_the_workflow_waits_for_the_next_run` replaces the clock-window checks: `benchClear` is run on cases (exactly 12 minutes, under 12, past, missing, running), and the wait's bound, its read-only wording and the absence of the old window text in the workflow and the two agent roles are checked.
+
 ## [1.94.0] - 2026-12-15
 **A busy group paste can be retried, and a group's Needs you is one list everywhere** (B132 #259, B133 #260). MINOR. Page 11.8; helper unchanged (5.6).
 

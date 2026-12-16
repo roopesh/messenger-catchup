@@ -3563,10 +3563,10 @@ class TestAgentTooling(unittest.TestCase):
         self.assertIn("goRef", read("CLAUDE.md"))
         self.assertIn(".claude/skills/mc/SKILL.md", read("CLAUDE.md"))
 
-    def test_the_bench_counts_only_with_outcomes_and_the_workflow_waits_for_the_window(self):
+    def test_the_bench_counts_only_with_outcomes_and_the_workflow_waits_for_the_next_run(self):
         """B125 (#249): a bench result counts only if it reports S1 to S9 outcomes (a deferral stays open and the bench
-        runs again even when the push touched no page file), and the workflow itself, not an agent turn, waits for the
-        :20 to :51 window before it starts the bench agent."""
+        runs again even when the push touched no page file), and the workflow itself, not an agent turn, waits until no run is
+        going and refresh/schedule.nextAt is at least 12 minutes away (B131, #257) before it starts the bench agent."""
         js = read(".claude", "workflows", "mc-build-item.js")
         fn = re.search(r"^const benchCounts = .*$", js, re.M)
         self.assertTrue(fn, "benchCounts")
@@ -3589,13 +3589,47 @@ class TestAgentTooling(unittest.TestCase):
         self.assertLess(wait, js.index('label: "bench-" + round'))
         self.assertIn('status: "bench-deferred"', js)
         self.assertNotIn("Monitor tool", js)
-        # the wait command runs in a shell: out of the window it ends after its bounded number of sleeps
-        cmd = re.search(r'^const WAIT_CMD = (".*")$', js, re.M)
-        self.assertTrue(cmd, "WAIT_CMD")
-        shell_cmd = json.loads(cmd.group(1))
-        self.assertIn("date +%M", shell_cmd)
-        self.assertIn("-ge 20 -a $m -le 51", shell_cmd)
-        self.assertNotIn("timeout", shell_cmd, "macOS has no timeout")
+        # B131: the rule is the next run's time, not the clock; the script judges the readings itself
+        rule = re.search(r"^const benchClear = .*$", js, re.M)
+        self.assertTrue(rule, "benchClear")
+        base = "2026-12-15T20:00:00Z"
+        rows = [
+            ["done", "2026-12-15T20:12:00Z", True],
+            ["done", "2026-12-15T20:30:00Z", True],
+            ["done", "2026-12-15T20:11:59Z", False],
+            ["done", "2026-12-15T19:59:00Z", False],
+            ["done", "", False],
+            ["done", None, False],
+            ["running", "2026-12-15T21:00:00Z", False],
+            ["", "2026-12-15T21:00:00Z", True],
+        ]
+        script = rule.group(0).replace(
+            "const ", "var ", 1
+        ) + "\nconsole.log(JSON.stringify(%s.map(r => benchClear(r[0], r[1], %s))))" % (
+            json.dumps(rows),
+            json.dumps(base),
+        )
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(out), [r[2] for r in rows])
+        self.assertRegex(js, r">= 12 \* 60000")
+        self.assertRegex(
+            js, r"w\.slept === false && benchClear\("
+        )  # a reading older than its sleep never starts the bench
+        self.assertNotIn("WAIT_CMD", js)
+        self.assertNotIn("date +%M", js)
+        self.assertNotIn("-le 51", js)
+        wait_fn = js[js.index("const waitForWindow") : js.index("const BENCH = ")]
+        self.assertIn("ownerPage", wait_fn)
+        self.assertIn("sleep 270", wait_fn)
+        self.assertIn("never any write", wait_fn)
+        self.assertIn("k < 14", wait_fn)
+        self.assertNotIn("timeout", re.sub(r"timeout 600000", "", wait_fn), "macOS has no timeout")
+        for role in ("mc-test", "mc-verify"):
+            text = read(".claude", "agents", role + ".md")
+            self.assertIn("refresh/schedule", text, role)
+            self.assertIn("12 minutes", text, role)
+            self.assertNotRegex(text, r":20\D{1,6}:5[12]", role)
+        self.assertNotRegex(js, r":20 to :5[12]")
         self.assertIn("S1 to S9", read(".claude", "agents", "mc-eval.md"))
         self.assertIn("S1, S2", read(".claude", "agents", "mc-test.md"))
 
