@@ -13754,7 +13754,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     for (const id of [...ids].sort()) {
       const g = await S.db.doc("photos/" + id).get();
       exists[id] = g.exists;
-      blocks[id] = g.exists ? g.data() : { start: +id.slice(1), byK: {}, gifs: [] };
+      /* a copy: the runtime freezes what it hands back, and put() writes into the block (B134) */
+      blocks[id] = g.exists ? structuredClone(g.data()) : { start: +id.slice(1), byK: {}, gifs: [] };
       if (!blocks[id].byK) blocks[id].byK = {};
     }
     const M = mergePhotos(Object.assign({ index: idx }, blocks));
@@ -15546,7 +15547,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const v = { on, at: new Date().toISOString() };
     try {
       await S.rawDb.doc("meta/chat").update({ photoPack: v });
-      if (S.meta) S.meta.photoPack = v;
+      if (S.meta) S.meta = Object.assign({}, S.meta, { photoPack: v });
     } catch (x) {
       cb.checked = !on;
       PK.note = "Couldn't save the switch (" + ((x && x.code) || "error") + "); try again.";
@@ -15748,7 +15749,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         );
     }
     const mg = await S.db.doc("meta/chat").get();
-    const meta = mg.exists ? (CUR.home ? mg.data() : Object.assign(pagePart(S.page), mg.data())) : null;
+    /* a copy that can be changed: writeOwed sets photosOwed on it, and the runtime freezes what it hands back (B134) */
+    const meta = mg.exists ? Object.assign(CUR.home ? {} : pagePart(S.page), mg.data()) : null;
     if (!meta) return done("The page's data isn't loaded yet; try again in a moment.");
     const top = await newestChunk();
     let lastI = meta.lastI;

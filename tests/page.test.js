@@ -84,6 +84,18 @@ function runtime(seed) {
     fails = [],
     vers = new Map();
   const clone = o => (o == null ? o : JSON.parse(JSON.stringify(o)));
+  /* The real runtime freezes what it hands back (db.d.ts, contract 0.2.99: "Delivered snapshots and their data() are
+     frozen ... don't mutate ... clone a body before editing it"), and the page's script isn't in strict mode, so a
+     write into one fails silently on claude.ai (B134: a photos part's slots never reached the page's own view). The
+     stand-in freezes each read the same way, so such a write shows as a failing test. */
+  const freeze = o => {
+    if (o != null && typeof o === 'object' && !Object.isFrozen(o)) {
+      Object.freeze(o);
+      Object.values(o).forEach(freeze);
+    }
+    return o;
+  };
+  const fclone = o => freeze(clone(o));
   /* The real limits (runtime contract 0.2.92 and the ArtifactData tool): a document holds at most 262,144 bytes of
      JSON; a batch (Claude's writes) takes 1-50 writes, each document once, at most 1 MiB, every existing document pinned
      with the version last read, all or nothing. */
@@ -119,7 +131,7 @@ function runtime(seed) {
   };
   const docSnap = p => {
     const v = store.get(p);
-    return { exists: v !== undefined, id: p.split('/').pop(), data: () => clone(v) };
+    return { exists: v !== undefined, id: p.split('/').pop(), data: () => fclone(v) };
   };
   /* opts.getPage n: a get() of a photos collection (photos, or an added chat's KEY_photos) holds at most n documents, in id order,
      as a runtime that lists in pages would; opts.snapPage n: so does its listener's snapshot (other collections are
@@ -129,7 +141,7 @@ function runtime(seed) {
       .filter(k => k.split('/')[0] === c && k.split('/').length === 2)
       .sort()
       .slice(0, (/(^|_)photos$/.test(c) && cap) || Infinity)
-      .map(k => ({ id: k.split('/')[1], data: () => clone(store.get(k)) })),
+      .map(k => ({ id: k.split('/')[1], data: () => fclone(store.get(k)) })),
   });
   const colGets = []; /* each collection get(), by collection */
   const notify = p =>
@@ -20977,6 +20989,46 @@ async function captureParts() {
   );
   ok(f.errors.length === 0, 'PP7: no page errors ' + JSON.stringify(f.errors));
   await f.context().close();
+  /* PP8 (B134, #263): photos/b0 already exists when part 1 comes (the bench's shape), so the page changes a block the
+     runtime gave it. The real runtime freezes what it hands back and the stand-in does too: a block the page wrote into
+     kept the owed slot and its try out of the page's own view (no tries, nothing in later, photosOwed unwritten) */
+  const pg = await openR2();
+  await paste(pg, JSON.stringify(cap(range(0, 9), { photos: [PH(5, 0)] })));
+  ok(
+    (await photoState(pg)).stored(5).length === 1 && !!(await get(pg, 'photos/b0')),
+    'PP8: photos/b0 exists before part 1 with #5 stored',
+  );
+  r = await paste(pg, JSON.stringify(partCap(range(10, 12), [PH(11, 0)], { later: [{ i: 12, k: 0 }], part: [1, 2] })));
+  let sg = await photoState(pg);
+  const blkG = (await get(pg, 'photos/b0')) || {};
+  ok(
+    r &&
+      r.state === 'done' &&
+      JSON.stringify(r.later) === '[{"i":12,"k":0}]' &&
+      r.msg.includes('1 photo comes in the next part (#12).') &&
+      sg.stored(11).length === 1 &&
+      sg.byK['12'] &&
+      sg.byK['12']['0'] === null &&
+      JSON.stringify((blkG.tries || {})['12']) === '{"0":{"n":1,"run":"run:r1"}}' &&
+      (await get(pg, 'meta/chat')).photosOwed.n === 1,
+    "PP8: part 1 over an existing b0 stores #11's photo, owes #12's with one try, lists it in later and writes photosOwed n 1 (" +
+      JSON.stringify({ later: r && r.later, byK12: sg.byK['12'], tries: (blkG.tries || {})['12'], msg: r && r.msg }) +
+      ')',
+  );
+  r = await paste(pg, JSON.stringify(partCap([mk(12)], [PH(12, 0)], { part: [2, 2] })));
+  sg = await photoState(pg);
+  ok(
+    r &&
+      r.state === 'done' &&
+      sg.stored(12).length === 1 &&
+      (await get(pg, 'meta/chat')).photosOwed === null &&
+      JSON.stringify(r.owed || []) === '[]',
+    "PP8: part 2 stores #12's photo, photosOwed is null and owed is empty (" +
+      JSON.stringify({ owed: r && r.owed, photosOwed: (await get(pg, 'meta/chat')).photosOwed }) +
+      ')',
+  );
+  ok(pg.errors.length === 0, 'PP8: no page errors ' + JSON.stringify(pg.errors));
+  await pg.context().close();
 }
 /* B104 (#207, helper 5.5): Messenger's own text for an attachment ("One image attached") isn't what the person wrote.
    The import stores no text for it, and the page reads rows stored before (helper 5.4 and older kept it) as having none:
