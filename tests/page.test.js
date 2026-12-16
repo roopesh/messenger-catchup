@@ -84,6 +84,18 @@ function runtime(seed) {
     fails = [],
     vers = new Map();
   const clone = o => (o == null ? o : JSON.parse(JSON.stringify(o)));
+  /* The real runtime freezes what it hands back (db.d.ts, contract 0.2.99: "Delivered snapshots and their data() are
+     frozen ... don't mutate ... clone a body before editing it"), and the page's script isn't in strict mode, so a
+     write into one fails silently on claude.ai (B134: a photos part's slots never reached the page's own view). The
+     stand-in freezes each read the same way, so such a write shows as a failing test. */
+  const freeze = o => {
+    if (o != null && typeof o === 'object' && !Object.isFrozen(o)) {
+      Object.freeze(o);
+      Object.values(o).forEach(freeze);
+    }
+    return o;
+  };
+  const fclone = o => freeze(clone(o));
   /* The real limits (runtime contract 0.2.92 and the ArtifactData tool): a document holds at most 262,144 bytes of
      JSON; a batch (Claude's writes) takes 1-50 writes, each document once, at most 1 MiB, every existing document pinned
      with the version last read, all or nothing. */
@@ -119,7 +131,7 @@ function runtime(seed) {
   };
   const docSnap = p => {
     const v = store.get(p);
-    return { exists: v !== undefined, id: p.split('/').pop(), data: () => clone(v) };
+    return { exists: v !== undefined, id: p.split('/').pop(), data: () => fclone(v) };
   };
   /* opts.getPage n: a get() of a photos collection (photos, or an added chat's KEY_photos) holds at most n documents, in id order,
      as a runtime that lists in pages would; opts.snapPage n: so does its listener's snapshot (other collections are
@@ -129,7 +141,7 @@ function runtime(seed) {
       .filter(k => k.split('/')[0] === c && k.split('/').length === 2)
       .sort()
       .slice(0, (/(^|_)photos$/.test(c) && cap) || Infinity)
-      .map(k => ({ id: k.split('/')[1], data: () => clone(store.get(k)) })),
+      .map(k => ({ id: k.split('/')[1], data: () => fclone(store.get(k)) })),
   });
   const colGets = []; /* each collection get(), by collection */
   const notify = p =>
@@ -20737,6 +20749,287 @@ async function lateReactions() {
   ok(p.errors.length === 0, 'B69: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
+/* ---------- B130 (#255, page 11.9): a paste the page ignores says so; a capture handed over in parts ----------
+   pasteRaw dispatches the paste event itself, with text or with none (an empty clipboard), and waits for the page's
+   own answer (its toast), never a timer. */
+async function pasteRaw(p, text, sel = 'body') {
+  await p.evaluate(
+    ([t, s]) => {
+      const dt = new DataTransfer();
+      if (t != null) dt.setData('text/plain', t);
+      window.__pasteSeen = false;
+      document.addEventListener('paste', () => (window.__pasteSeen = true), { once: true });
+      document
+        .querySelector(s)
+        .dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    },
+    [text, sel],
+  );
+  return until(p, () => window.__pasteSeen === true || null);
+}
+const lastPaste = p => get(p, 'refresh/lastPaste');
+async function ignoredPaste() {
+  const p = await openR2();
+  const li0 = JSON.stringify(await get(p, 'refresh/lastImport'));
+  const T1 = 'hello bench b130';
+  await pasteRaw(p, T1);
+  const lp = await until(p, () => __rt.get('refresh/lastPaste'));
+  const tx = await toastText(p);
+  ok(
+    tx === "Not imported: the clipboard isn't a catch-up capture (16 characters, starting “hello bench b130”).",
+    'PB1: a text paste outside a text box toasts its length and start (' + JSON.stringify(tx) + ')',
+  );
+  ok(
+    lp &&
+      lp.src === 'paste' &&
+      lp.state === 'ignored' &&
+      lp.len === 16 &&
+      lp.kind === null &&
+      /^\d{4}-\d\d-\d\dT/.test(lp.at) &&
+      JSON.stringify(Object.keys(lp).sort()) === '["at","kind","len","src","state"]' &&
+      !JSON.stringify(lp).includes('bench') &&
+      JSON.stringify(await get(p, 'refresh/lastImport')) === li0,
+    'PB1: refresh/lastPaste {src, state:"ignored", len:16, kind:null} plus at, no text; lastImport unchanged (' +
+      JSON.stringify(lp) +
+      ')',
+  );
+  /* an empty clipboard */
+  await p.evaluate(() => __rt.store.delete('refresh/lastPaste'));
+  await pasteRaw(p, null);
+  const lp2 = await until(p, () => __rt.get('refresh/lastPaste'));
+  ok(
+    (await toastText(p)) === 'Not imported: the paste held no text (an empty clipboard, or an image or file).' &&
+      lp2 &&
+      lp2.len === 0 &&
+      lp2.kind === null,
+    'PB2: a paste with no text toasts "the paste held no text" and records len 0 (' + JSON.stringify(lp2) + ')',
+  );
+  /* JSON of another kind */
+  await p.evaluate(() => __rt.store.delete('refresh/lastPaste'));
+  await pasteRaw(p, '{"kind":"probe","x":1}');
+  const lp3 = await until(p, () => __rt.get('refresh/lastPaste'));
+  ok(
+    lp3 &&
+      lp3.len === 22 &&
+      lp3.kind === 'probe' &&
+      (await toastText(p)).startsWith("Not imported: the clipboard isn't a catch-up capture (22 characters"),
+    'PB3: another kind of JSON is named in lastPaste.kind and the toast starts with its length (' +
+      JSON.stringify(lp3) +
+      ')',
+  );
+  /* a long text: the first 40 characters, whitespace collapsed, then an ellipsis */
+  await p.evaluate(() => __rt.store.delete('refresh/lastPaste'));
+  const long = 'Line one\n\n   line   two   goes   on   and   on   for   quite   a   while   longer   than   forty';
+  await pasteRaw(p, long);
+  const lp4 = await until(p, () => __rt.get('refresh/lastPaste'));
+  const one = long.replace(/\s+/g, ' ').trim();
+  ok(
+    lp4 &&
+      lp4.len === long.length &&
+      (await toastText(p)) ===
+        "Not imported: the clipboard isn't a catch-up capture (" +
+          long.length +
+          ' characters, starting “' +
+          one.slice(0, 40) +
+          '…”).',
+    'PB5: a long paste shows its first 40 characters (whitespace collapsed) and an ellipsis (' +
+      JSON.stringify(await toastText(p)) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'PB: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  /* guard: a paste in a text box is not touched, and a capture paste writes lastImport, not lastPaste */
+  const q = await openR2();
+  await q.evaluate(() => (document.getElementById('toast') || { remove() {} }).remove());
+  await pasteRaw(q, 'hello bench b130', '#ask-in');
+  ok(
+    (await get(q, 'refresh/lastPaste')) === null &&
+      (await q.evaluate(() => !document.getElementById('toast'))) &&
+      !(await q.evaluate(() => __rt.writes.some(w => w.p === 'refresh/lastPaste'))),
+    'PB4: the same text pasted into the Ask text box: no toast, no refresh/lastPaste write',
+  );
+  const r = await paste(q, JSON.stringify(cap(range(0, 9))));
+  ok(
+    r && r.state === 'done' && !(await q.evaluate(() => __rt.writes.some(w => w.p === 'refresh/lastPaste'))),
+    'PB4: a real capture paste writes lastImport and no lastPaste (' + JSON.stringify(r && r.msg) + ')',
+  );
+  ok(q.errors.length === 0, 'PB4: no page errors ' + JSON.stringify(q.errors));
+  await q.context().close();
+}
+/* a capture in two parts: part 1 has the messages and one photo and lists the other photo in phlater; part 2 has that photo */
+const partCap = (msgs, photos, o = {}) =>
+  Object.assign(
+    cap(msgs, { photos }),
+    { run: 'r1' },
+    o.later ? { phlater: o.later } : {},
+    o.part ? { part: o.part } : {},
+  );
+const owedKeys = st => st.owed.join();
+async function captureParts() {
+  const p = await openR2();
+  let r = await paste(p, JSON.stringify(cap(range(0, 9))));
+  ok(r && r.state === 'done', 'PP: the first capture imports ' + JSON.stringify(r && r.msg));
+  const part1 = JSON.stringify(partCap(range(10, 12), [PH(11, 0)], { later: [{ i: 12, k: 0 }], part: [1, 2] }));
+  r = await paste(p, part1);
+  let st = await photoState(p);
+  const blk = (await get(p, 'photos/b0')) || {};
+  ok(
+    r &&
+      r.state === 'done' &&
+      JSON.stringify(r.part) === '[1,2]' &&
+      r.fresh === 3 &&
+      r.msg.startsWith('Part 1 of 2: IMPORT OK: 3 new messages, #10–#12') &&
+      r.msg.includes('1 photo stored.') &&
+      r.msg.includes('1 photo comes in the next part (#12).'),
+    'PP1: part 1 is done, logged as part [1,2], and says "Part 1 of 2: IMPORT OK: 3 new messages", "1 photo stored." and "1 photo comes in the next part (#12)." (' +
+      JSON.stringify(r && { state: r.state, part: r.part, msg: r.msg }) +
+      ')',
+  );
+  ok(
+    st.stored(11).length === 1 &&
+      st.byK['12'] &&
+      st.byK['12']['0'] === null &&
+      JSON.stringify((blk.tries || {})['12']) === '{"0":{"n":1,"run":"run:r1"}}' &&
+      !(r.retry || []).some(x => x.i === 12) &&
+      (await get(p, 'meta/chat')).photosOwed.n === 1,
+    "PP1: #11's photo is stored, #12's is owed (null) with one try for this run, not in retry, and photosOwed.n is 1 (" +
+      JSON.stringify({ byK12: st.byK['12'], tries: (blk.tries || {})['12'], retry: r.retry }) +
+      ')',
+  );
+  /* the same part again in the same run: no second try */
+  r = await paste(p, part1);
+  const blkB = (await get(p, 'photos/b0')) || {};
+  ok(
+    JSON.stringify((blkB.tries || {})['12']) === '{"0":{"n":1,"run":"run:r1"}}',
+    'PP3: part 1 pasted again in the same run counts no second try (' + JSON.stringify((blkB.tries || {})['12']) + ')',
+  );
+  r = await paste(p, JSON.stringify(partCap([mk(12)], [PH(12, 0)], { part: [2, 2] })));
+  st = await photoState(p);
+  ok(
+    r &&
+      r.state === 'done' &&
+      JSON.stringify(r.part) === '[2,2]' &&
+      r.fresh === 0 &&
+      r.msg.startsWith('Part 2 of 2: Nothing new: everything in this capture is already stored.') &&
+      r.msg.includes('1 photo stored.') &&
+      st.stored(12).length === 1 &&
+      (await get(p, 'meta/chat')).photosOwed === null,
+    'PP2: part 2 says "Part 2 of 2: Nothing new" and "1 photo stored.", #12\'s photo is stored and nothing is owed (' +
+      JSON.stringify(r && { state: r.state, part: r.part, msg: r.msg }) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'PP: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+  /* PP4: a part 2 that never comes: a later run's backfill capture brings the photo (the existing path) */
+  const q = await openR2();
+  await paste(q, JSON.stringify(cap(range(0, 9))));
+  await paste(q, part1);
+  const bf = Object.assign(cap([mk(12)], { photos: [PH(12, 0)] }), { run: 'r2' });
+  r = await paste(q, JSON.stringify(bf));
+  ok(
+    r && r.state === 'done' && (await photoState(q)).stored(12).length === 1,
+    "PP4: a part 2 that never came: the next run's backfill capture stores #12's photo (" +
+      JSON.stringify(r && r.msg) +
+      ')',
+  );
+  await q.context().close();
+  /* PP5: part 2 before part 1 is refused by the gap check, and says which part it was */
+  const g = await openR2();
+  await paste(g, JSON.stringify(cap(range(0, 9))));
+  r = await paste(g, JSON.stringify(partCap([mk(12)], [PH(12, 0)], { part: [2, 2] })));
+  ok(
+    r &&
+      r.state === 'refused' &&
+      JSON.stringify(r.part) === '[2,2]' &&
+      r.msg === 'Part 2 of 2: Gap: the capture starts at #12 but the store ends at #9. Nothing saved.',
+    'PP5: part 2 pasted before part 1 is refused, logged as part [2,2] (' + JSON.stringify(r && r.msg) + ')',
+  );
+  await g.context().close();
+  /* PP6 (guard): a capture with no part or phlater imports as before, with no "Part" in its message */
+  const h = await openR2();
+  await paste(h, JSON.stringify(cap(range(0, 9))));
+  r = await paste(h, JSON.stringify(partCap(range(10, 12), [PH(11, 0)])));
+  ok(
+    r && r.state === 'done' && !/^Part /.test(r.msg) && r.part === undefined && !(r.later || []).length,
+    'PP6: a capture without part or phlater imports as before (' + JSON.stringify(r && r.msg) + ')',
+  );
+  await h.context().close();
+  /* PP7: three parts, the store's end far past the later photos: part 2 doesn't give part 3's photo up as "gave-up" */
+  const f = await openR2();
+  await paste(f, JSON.stringify(cap(range(0, 9))));
+  const later3 = [
+    { i: 12, k: 0 },
+    { i: 13, k: 0 },
+  ];
+  r = await paste(f, JSON.stringify(partCap(range(10, 400), [PH(11, 0)], { later: later3, part: [1, 3] })));
+  ok(
+    r && r.state === 'done' && r.msg.includes('2 photos come in the next parts (#12, #13).'),
+    'PP7: part 1 of 3 over #10-#400 says "2 photos come in the next parts (#12, #13)." (' +
+      JSON.stringify(r && r.msg) +
+      ')',
+  );
+  r = await paste(f, JSON.stringify(partCap([mk(12)], [PH(12, 0)], { part: [2, 3] })));
+  let sf = await photoState(f);
+  ok(
+    r &&
+      r.state === 'done' &&
+      JSON.stringify(r.gaveUp) === '[]' &&
+      sf.byK['13'] &&
+      sf.byK['13']['0'] === null &&
+      sf.stored(12).length === 1,
+    "PP7: part 2 of 3 stores #12's photo and leaves #13's owed, not given up for being far behind the store's end (" +
+      JSON.stringify({ gaveUp: r && r.gaveUp, k13: sf.byK['13'] }) +
+      ')',
+  );
+  r = await paste(f, JSON.stringify(partCap([mk(13)], [PH(13, 0)], { part: [3, 3] })));
+  sf = await photoState(f);
+  ok(
+    r && r.state === 'done' && sf.stored(13).length === 1 && (await get(f, 'meta/chat')).photosOwed === null,
+    "PP7: part 3 of 3 stores #13's photo and nothing is owed (" + JSON.stringify(r && r.msg) + ')',
+  );
+  ok(f.errors.length === 0, 'PP7: no page errors ' + JSON.stringify(f.errors));
+  await f.context().close();
+  /* PP8 (B134, #263): photos/b0 already exists when part 1 comes (the bench's shape), so the page changes a block the
+     runtime gave it. The real runtime freezes what it hands back and the stand-in does too: a block the page wrote into
+     kept the owed slot and its try out of the page's own view (no tries, nothing in later, photosOwed unwritten) */
+  const pg = await openR2();
+  await paste(pg, JSON.stringify(cap(range(0, 9), { photos: [PH(5, 0)] })));
+  ok(
+    (await photoState(pg)).stored(5).length === 1 && !!(await get(pg, 'photos/b0')),
+    'PP8: photos/b0 exists before part 1 with #5 stored',
+  );
+  r = await paste(pg, JSON.stringify(partCap(range(10, 12), [PH(11, 0)], { later: [{ i: 12, k: 0 }], part: [1, 2] })));
+  let sg = await photoState(pg);
+  const blkG = (await get(pg, 'photos/b0')) || {};
+  ok(
+    r &&
+      r.state === 'done' &&
+      JSON.stringify(r.later) === '[{"i":12,"k":0}]' &&
+      r.msg.includes('1 photo comes in the next part (#12).') &&
+      sg.stored(11).length === 1 &&
+      sg.byK['12'] &&
+      sg.byK['12']['0'] === null &&
+      JSON.stringify((blkG.tries || {})['12']) === '{"0":{"n":1,"run":"run:r1"}}' &&
+      (await get(pg, 'meta/chat')).photosOwed.n === 1,
+    "PP8: part 1 over an existing b0 stores #11's photo, owes #12's with one try, lists it in later and writes photosOwed n 1 (" +
+      JSON.stringify({ later: r && r.later, byK12: sg.byK['12'], tries: (blkG.tries || {})['12'], msg: r && r.msg }) +
+      ')',
+  );
+  r = await paste(pg, JSON.stringify(partCap([mk(12)], [PH(12, 0)], { part: [2, 2] })));
+  sg = await photoState(pg);
+  ok(
+    r &&
+      r.state === 'done' &&
+      sg.stored(12).length === 1 &&
+      (await get(pg, 'meta/chat')).photosOwed === null &&
+      JSON.stringify(r.owed || []) === '[]',
+    "PP8: part 2 stores #12's photo, photosOwed is null and owed is empty (" +
+      JSON.stringify({ owed: r && r.owed, photosOwed: (await get(pg, 'meta/chat')).photosOwed }) +
+      ')',
+  );
+  ok(pg.errors.length === 0, 'PP8: no page errors ' + JSON.stringify(pg.errors));
+  await pg.context().close();
+}
 /* B104 (#207, helper 5.5): Messenger's own text for an attachment ("One image attached") isn't what the person wrote.
    The import stores no text for it, and the page reads rows stored before (helper 5.4 and older kept it) as having none:
    Messages, search, Reply here and the reaction row's snip, and the cross-chat loader. Only a row with an attachment. */
@@ -20781,7 +21074,67 @@ async function attachmentLabels() {
       ')',
   );
   ok(p.errors.length === 0, 'B104 import: no page errors ' + JSON.stringify(p.errors));
+  /* B129-P1 (#254, helper 5.7): "<Name> sent 4 photos" on a photo row, named as the row's own sender, is no text; a
+     text-only row that reads so, and one naming someone else, are stored as written */
+  r = await paste(
+    p,
+    JSON.stringify(
+      cap([
+        mk(15, { f: 'Ben', p: '9015', b: 'Ben sent 4 photos' }),
+        mk(16, { f: 'Dee', b: 'Dee sent 4 photos' }),
+        mk(17, { f: 'Ana', p: '9017', b: 'Ben sent 4 photos' }),
+      ]),
+    ),
+  );
+  const c1 = await get(p, 'chunks/c0000');
+  const row1 = i => c1.msgs.find(m => m.i === i) || {};
+  ok(
+    r &&
+      r.state === 'done' &&
+      row1(15).b === '' &&
+      row1(15).p === '9015' &&
+      row1(16).b === 'Dee sent 4 photos' &&
+      row1(17).b === 'Ben sent 4 photos',
+    'B129-P1: a photo row labelled "Ben sent 4 photos" by Ben is stored with no text, the photo id kept; a text-only "Dee sent 4 photos" and a photo row naming someone else are stored as written (' +
+      JSON.stringify([15, 16, 17].map(i => [i, row1(i).b, row1(i).p])) +
+      ')',
+  );
   await p.context().close();
+  /* a row stored earlier with the label reads as no text on the page, and the stored row isn't rewritten */
+  const seedB = SEED();
+  seedB['meta/chat'] = Object.assign({}, seedB['meta/chat'], { lastI: 17, anchorMids: ['mid.15', 'mid.16', 'mid.17'] });
+  seedB['chunks/c0000'] = {
+    start: 0,
+    msgs: range(0, 17, i =>
+      i === 15
+        ? mk(i, { f: 'Ben', p: '9015', b: 'Ben sent 4 photos' })
+        : i === 16
+          ? mk(i, { f: 'Dee', b: 'Dee sent 4 photos' })
+          : i === 17
+            ? mk(i, { f: 'Ana', p: '9017', b: 'Ben sent 4 photos' })
+            : mk(i),
+    ),
+  };
+  const q0 = await open(seedB);
+  await q0.evaluate(() => (location.hash = '#messages'));
+  await q0.click('#lay-flat');
+  await q0.waitForSelector('#m17');
+  const have0 = await q0.evaluate(() => [15, 16, 17].map(i => S.byI.get(i).b));
+  const shown0 = await q0.evaluate(() => [15, 16, 17].map(i => document.querySelector('#m' + i).textContent));
+  ok(
+    JSON.stringify(have0) === JSON.stringify(['', 'Dee sent 4 photos', 'Ben sent 4 photos']) &&
+      !/Ben sent 4 photos/.test(shown0[0]),
+    'B129-P1: stored rows holding the label read as no text (S.byI, and Messages shows none on #15), the text-only one as written in S.byI (' +
+      JSON.stringify(have0) +
+      JSON.stringify(shown0) +
+      ')',
+  );
+  ok(
+    (await get(q0, 'chunks/c0000')).msgs[15].b === 'Ben sent 4 photos',
+    'B129-P1: the stored row itself is not rewritten by the page',
+  );
+  ok(q0.errors.length === 0, 'B129 stored rows: no page errors ' + JSON.stringify(q0.errors));
+  await q0.context().close();
   /* rows already stored with the label (helper 5.4 and older): read as having none */
   const seed = SEED();
   seed['meta/chat'] = Object.assign({}, seed['meta/chat'], { lastI: 14, anchorMids: ['mid.12', 'mid.13', 'mid.14'] });
@@ -26542,6 +26895,8 @@ const SECTIONS = {
   reactions,
   lateReactions,
   attachmentLabels,
+  ignoredPaste,
+  captureParts,
   reactionDigest,
   reactionNotifs,
   unconfirmedReacts,

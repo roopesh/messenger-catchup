@@ -1511,7 +1511,27 @@ class TestScanArgs(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             catchup.scan_args(self.e.work, self.run_dir, helper, no_backfill)
         lines = buf.getvalue().splitlines()
-        return json.loads(lines[0]), lines[1:]
+        # B130: the last line is always the PARTS pointer (checked by its own test); the others test the note lines
+        self.parts_lines = [x for x in lines[1:] if x.startswith("PARTS: ")]
+        return json.loads(lines[0]), [x for x in lines[1:] if not x.startswith("PARTS: ")]
+
+    def test_b130_partmax_and_the_parts_line_come_with_every_scan(self):
+        """B130 (helper 5.7): scan-args always passes partMax, the part size in characters, and ends with one PARTS line
+        that points a run at the procedure, in the normal scan and in a backfill's."""
+        args, _ = self.scan()
+        self.assertEqual(args["partMax"], catchup.PART_MAX)
+        self.assertEqual(
+            self.parts_lines,
+            [
+                "PARTS: a capture over %d chars comes in parts (the button reads COPY PART k of n): step 4, "
+                "references/troubleshooting.md › Parts" % catchup.PART_MAX
+            ],
+        )
+        self.assertTrue(self.parts_lines[0].startswith("PARTS: a capture over 750000 chars"))
+        args, rest = self.scan(blocks={"b0": {"start": 0, "byK": {"6": {"0": None}}}})
+        self.assertTrue(any(x.startswith("BACKFILL") for x in rest), "the backfill note stays on its own line")
+        self.assertEqual(args["partMax"], catchup.PART_MAX)
+        self.assertEqual(len(self.parts_lines), 1)
 
     def test_no_photos_owed_scans_from_the_newest(self):
         args, rest = self.scan()
@@ -1526,6 +1546,7 @@ class TestScanArgs(unittest.TestCase):
                 "rxHave": {"mid.8": {}, "mid.7": {}},
                 "rxFrom": "last",
                 "names": [],
+                "partMax": catchup.PART_MAX,
             },
         )
         self.assertEqual(rest, [])
@@ -7349,6 +7370,33 @@ class TestAttachmentLabel(unittest.TestCase):
             with open(os.path.join(a, f), encoding="utf-8") as fh:
                 self.assertIn("/^" + pat + "$/", fh.read(), f)
         self.assertEqual(catchup.ATT_LABEL.pattern, pat)
+        # B129 (#254): "<Name> sent 4 photos" is the same in the three places
+        sent = r"(.+) sent \d+ photos"
+        for f in ("helper.user.js", "page.html"):
+            with open(os.path.join(a, f), encoding="utf-8") as fh:
+                self.assertIn("/^" + sent + "$/", fh.read(), f)
+        self.assertEqual(catchup.SENT_PH.pattern, sent)
+
+    def test_b129_a_photo_groups_sent_label_is_no_text_only_for_its_own_sender(self):
+        """B129 (#254): Messenger's "<Name> sent 4 photos" on a row with a photo, named as the row's own sender, is no
+        text; without a photo or attachment, or naming someone else, it stays as written"""
+        self.assertTrue(catchup._bare_att({"f": "Ben", "b": "Ben sent 4 photos", "p": "91"}))
+        self.assertTrue(catchup._bare_att({"f": "Ben", "b": "Ben  sent 12 photos\n", "a": "https://x.example/g"}))
+        self.assertFalse(catchup._bare_att({"f": "Ben", "b": "Ben sent 4 photos"}), "no photo or attachment")
+        self.assertFalse(catchup._bare_att({"f": "Ana", "b": "Ben sent 4 photos", "p": "91"}), "someone else's name")
+        self.assertFalse(catchup._bare_att({"f": "Ben", "b": "Ben sent 4 photos of the trip", "p": "91"}), "more text")
+        self.assertFalse(catchup._bare_att({"f": "Ben", "b": "Ben sent a photo", "p": "91"}), "not the plural label")
+        self.e.seed(
+            self.hist
+            + [
+                msg(6, "Ben", "Ben sent 4 photos", p="95"),
+                msg(7, "Dee", "Dee sent 4 photos"),
+                msg(8, "Ana", "Ben sent 4 photos", p="96"),
+            ]
+        )
+        al = r(os.path.join(self.e.work, "all.json"))
+        self.assertEqual(self.bs(al)[6:], ["", "Dee sent 4 photos", "Ben sent 4 photos"])
+        self.assertEqual(al[6]["p"], "95", "the photo stays")
 
 
 if __name__ == "__main__":
