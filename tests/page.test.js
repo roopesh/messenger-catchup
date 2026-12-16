@@ -26695,6 +26695,11 @@ async function listenCap() {
     __rt.peakListeners(),
   ]);
   console.log('NOTE B124 listenCap: 12 chats hold ' + live + ' live listeners at rest, the most at once ' + peak);
+  const pagePeak = await p.evaluate(() => LISTEN.peak);
+  ok(
+    pagePeak <= peak,
+    'B124: the page’s most at once never passes what the host held (' + pagePeak + ' vs ' + peak + ')',
+  );
   ok(
     live === 41 && page === live && refused === 0,
     'B124: at rest 12 chats hold 41 live listeners (6 + 11 + 2 × 12), and the page counts the same (' +
@@ -26751,6 +26756,14 @@ async function listenWarn() {
   );
   await mcSet(p, 'all');
   const live = await mcText(p, '#set-live');
+  const shownPeak = +/most at once: (\d+)/.exec(live)[1];
+  const [pagePeak, hostPeak] = await p.evaluate(() => [LISTEN.peak, __rt.peakListeners()]);
+  ok(
+    pagePeak <= 20 && shownPeak <= 20 && pagePeak <= hostPeak,
+    'B124: with 20 allowed, the most at once counts only listeners the host accepted, never the refused ones (' +
+      [pagePeak, shownPeak, hostPeak] +
+      ')',
+  );
   ok(
     /^\d+ of the 64 claude\.ai allows a page \(most at once: \d+\)\. Refused: \d+ \(/.test(live) &&
       +/Refused: (\d+)/.exec(live)[1] === n,

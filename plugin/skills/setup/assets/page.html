@@ -10622,7 +10622,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
      counts the live ones and, when one is refused, records it and shows a notice (listenNotices), so the page never
      keeps showing counts that no longer update without saying so. Settings › For all chats › Live connections shows the
      numbers. Nothing else calls onSnapshot. */
-  const LISTEN = { live: 0, peak: 0, refused: [], failed: 0 };
+  const LISTEN = { live: 0, open: 0, peak: 0, refused: [], failed: 0 };
   /* a short name for a notice: "Camera Club: summary" for cam_summary, the first chat's own collections by its name,
      anything else (meta, refresh, qa, allchats/summary) by its path */
   function listenWhat(path) {
@@ -10644,25 +10644,38 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   function listen(ref, next, err) {
     let gone = false;
     let counted = false;
+    let accepted = false;
     /* the listener ends once: unsubscribed, or dead after an error, whichever comes first */
     const drop = () => {
       if (gone) return;
       gone = true;
       if (counted) LISTEN.live--;
+      if (accepted) LISTEN.open--;
     };
-    const un = ref.onSnapshot(next, e => {
-      drop();
-      if (e && e.code === "resource_exhausted") {
-        LISTEN.refused.push({ what: listenWhat(ref && ref.path), at: Date.now() });
-        renderUpdates();
-      } else LISTEN.failed++;
-      if (err) err(e);
-    });
+    const un = ref.onSnapshot(
+      s => {
+        /* the host has accepted a listener once it delivers: the 65th gets its error after onSnapshot returned, so the
+           "most at once" figure counts only these and never passes the 64 the host allows */
+        if (!gone && !accepted) {
+          accepted = true;
+          LISTEN.open++;
+          LISTEN.peak = Math.max(LISTEN.peak, LISTEN.open);
+        }
+        next(s);
+      },
+      e => {
+        drop();
+        if (e && e.code === "resource_exhausted") {
+          LISTEN.refused.push({ what: listenWhat(ref && ref.path), at: Date.now() });
+          renderUpdates();
+        } else LISTEN.failed++;
+        if (err) err(e);
+      },
+    );
     /* an error that came before onSnapshot returned already ended it */
     if (!gone) {
       counted = true;
       LISTEN.live++;
-      LISTEN.peak = Math.max(LISTEN.peak, LISTEN.live);
     }
     return () => {
       drop();
