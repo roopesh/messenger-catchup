@@ -12,8 +12,11 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
-| B129 | P3 | bug | A photo group stored as "<Name> sent N photos": the label isn't cleared like "N images attached" (#254) |
-| B130 | P1 | bug | A large capture paste is silently ignored: no toast, `lastImport` unchanged (#255); decided (B): say why, and hand large captures over in parts |
+| B137 | P2 | bug | Selfcheck stops a run as "Messenger changed" when the last screens hold only photo replies (#268); decided (A): judge each reply by its own quote box |
+| B138 | P1 | bug | A Chrome whose helper is older than the skill's (5.2 against 5.6) runs old code: a 101-message scan failed on Dec 20 (#269) and 2 replies were refused on Dec 25 (#274); decided (A): inject the current helper when a Chrome's is older |
+| B139 | P3 | bug | "Just before" shows an unrelated message above a conversation the refresh deliberately started as a new topic (#270); decided (A): skip it only when the refresh chose a new topic |
+| B140 | P2 | bug | A scan stalls at the top (about 75 loaded, no spinner) while a wheel scroll still loads older messages (#272); awaiting the owner's pick |
+| B141 | P2 | bug | Typing in a reply box stalls on every key while photos pack in the same tab (#273); decided (C): the owner builds it themselves, Claude builds nothing |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -29,6 +32,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | F56 | P3 | feature | Scheduled runs don't record their token cost, so what they cost is a guess (#232) |
 | F59 | P2 | feature | Group post photos are only a count (`📷 4 photos`): their photos are never stored or shown (#236) |
 | F60 | P2 | feature | The `mc` board and triage verbs were report-only: "check the board" is now intake, triage and board updates, and triage does its own testing and ends in clear board cards (#240) |
+| F62 | P3 | feature | Mark read on the "Show the thread" line of Summary cards, and on the Needs you thread lines (#271); decided (B) |
 
 ## Bugs
 
@@ -38,16 +42,26 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Decided (owner, Dec 11): A, report it to Anthropic**; the report was sent on Dec 11. Scheduled runs are going again since Dec 12 on a `send_later` chain (about every 57 minutes). Open until Anthropic answers or a fix lands.
 - **Workaround:** refresh in an interactive session.
 
-### B129 · P3 · A photo group stored as "<Name> sent N photos" (#254)
-- **Tier:** Big (helper release, then a one-time clean-up write to the owner's page). **Decided (owner): fold into the next helper release**, with the one-time clean-up of the stored rows (own go).
-- **Seen (Dec 13):** a photo-only message stored with `b` = "<Sender> sent 4 photos" and `p` set, not an empty `b` like the other photo rows since the B104 clean-up. Helper 5.5's label pattern covers "One image attached" and "N images attached" only; older rows (Oct 30) have the same label, so it isn't a regression. The page shows the label text for those rows only.
-- **Fix:** add the "<Name> sent N photos" form to the helper's label check; clear the stored ones.
+### B137 · P2 · Selfcheck stops a run on photo replies (#268)
+- **Tier:** Big (helper release). **Decided (owner): A.** Judge each reply by its own quote box, so a photo reply (its quote box holds only an image) never counts as a missing "Original message:" quote.
+- **Seen (Dec 17, plugin 1.95.0, page 11.9, helper 5.6):** `selfcheck` on the main chat returned `ok:false, missing:["\"Original message:\" quotes"]` twice, which stops the run as "Messenger changed". Both replies on screen answered photos; a text reply a minute later made it `ok:true`. The case B91 (#171) was meant to fix.
 
-### B130 · P1 · A large capture paste is silently ignored (#255)
-- **Tier:** Big (page and helper). **Decided (owner, Dec 15): B.** The page says what it ignored whenever it ignores a paste (the clipboard text's length and start). The helper reads the clipboard back after copying and reports COPY FAILED on a length mismatch. A large capture can be handed over in parts. The cause is unproven, so the plan starts with a probe.
-- **Seen (scheduled refresh, page 11.6, helper 5.6):** COPY CAPTURE reported `COPIED 561241 chars` and later `COPIED 670276 chars`, but five pastes across two captures, a reloaded tab and a new tab gave no toast and `refresh/lastImport` never changed. A 2,232-char and a 3,115-char capture in the same run imported at once. The previous hour's run imported that chat normally. The chat was left unimported; the next run rescans it.
-- **Likely area:** the page's `paste` listener returns silently when the clipboard text doesn't start with `{"kind":"mc-capture"`; either the clipboard didn't hold the large capture or the paste never reached the page.
-- **Asks (issue):** say something on any paste the page ignores (length and start); the helper reads the clipboard back after `writeText` and reports COPY FAILED on a length mismatch; a fallback for large captures (split, or another handover).
+### B138 · P1 · A Chrome with an older helper runs old code (#269, #274)
+- **Tier:** Small for the build (refresh skill text and a test). **Decided (owner): A.** The owner updates the Chrome now (one click on the latest `helper.user.js`); the build makes a run that finds an installed helper older than the one the skill ships inject the current copy for that run.
+- **Seen:** since Dec 20 the runs use a second Chrome whose helper is 5.2 (latest 5.6), so it misses every fix since Nov 30. Dec 20 (#269): the main chat's 101-message scan failed (verify off, then stalled twice); `notifs` has no `seen`; the reactions digest form differs. Dec 25 (#274): `jump` opened Reply on another message, so two approved replies were refused with `wrong-reply-target` (the bar check caught it; nothing wrong was posted). Whether #274 happens on 5.6 is unproven.
+
+### B139 · P3 · "Just before" above a deliberate new topic (#270)
+- **Tier:** Big (page release plus the build step). **Decided (owner): A.** Skip "Just before" only when the refresh chose a new topic (an explicit `null` link), and keep it for the openers nobody reviewed, the case #174 was about.
+- **Seen:** a conversation card opens with the chat's previous message when the first message has no link and came within 5 minutes, even when the build set `links: {"<i>": null}` on purpose. It reads as broken threading.
+- **Fix idea (issue):** the build records the deliberate openers (for example `threading.roots`) and `justBefore()` skips them; page tests for both kinds of opener.
+
+### B140 · P2 · A scan stalls at the top while a wheel scroll still loads (#272)
+- **Tier:** Big (helper release). **Awaiting the owner's pick** on the board (recommended A: turn the wheel when the top goes quiet, then keep using it).
+- **Seen (Dec 24, helper 5.2):** `full` failed with `err:"stalled"` three runs in a row: about 75 messages loaded, 3 nudges, `stallAt {scrollTop:0, spinner:false}`, about 80 messages short of the stops. In the same tab a script turning the wheel up and calling `scrollBy(0,-800)` every 400 ms loaded about 390 older messages in 25 s. It began after a 25-minute history scroll in that Chrome. The helper in that Chrome was 5.2, so B138 comes first: whether the current helper stalls the same way is unproven.
+
+### B141 · P2 · Typing stalls while photos pack (#273)
+- **Tier:** none for Claude. **Decided (owner): C, and they build it themselves:** move the pack's JSON and photo work to a background worker. Claude builds nothing for this item.
+- **Seen (Dec 23, 1:58 PM, page 11.9):** every keystroke in a reply box stalled while the same tab packed photos (98 + 20, about 21 MB): `JSON.stringify` of the pack, `res.json()` of the read-back, `b64Bytes()` and `createImageBitmap`/canvas per preview, none of it yielding; nothing pauses packing while a reply box is focused.
 
 ## Risks
 
@@ -106,6 +120,10 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 - **What happened (Dec 11):** the owner asked to "check the board"; the `board` verb and the `mc-board` agent were report-only ("You never write anything; the caller applies fixes"), so the check produced findings and a question, not intake, triage and board updates. The `triage` verb stopped at a chat question and nothing said it does its own testing.
 - **Fix:** `board` runs `mc-board`, which applies its own board writes (pinned, read back from `items` and `decisions`), then triages every new or untiered open issue and unanswered note, then reports; `triage` runs the testing, experiments and prototypes itself and ends with each decision as a board card; `mc-board` writes only the board's collections, never the owner's page; CLAUDE.md states both rules.
 - **Left:** that a real "check the board" in the owner's session does all three. Verified: unproven: test planned.
+
+### F62 · P3 · Mark read on the "Show the thread" line (#271)
+- **Tier:** rides with a page release (Big). **Decided (owner): B.** Show **Mark read** on a Summary card's "Show the thread (N)" line (`readBtn(c.id, convTitle(c.id))`, shown when `canRead` or `isRead`, label in a span, clicking it neither opens nor closes the thread), and on the thread lines under Needs you (`needThread`).
+- **Note:** the button is live on the owner's page only as a hand edit of the page; a page release that doesn't carry it (page 12.0 does not) drops it at the next republish, so build this next.
 
 ### F1 · P3 · Several chats
 - **Decided Nov 22 (option A):** one page, Messenger Catch-up, holds several chats; the title is the picker and a fresh load opens on All chats; each chat has a fixed key and a tag the owner can rename; people stay separate per chat; the owner manages chats on the page. The prototype, the decisions and the 130-case test plan were reviewed by the owner before the build.
@@ -168,6 +186,7 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 
 ### L1 · P3 · Live checks still to do
 Gathered from finished items when they were removed (Nov 14). The item each came from is in brackets; CHANGELOG.md has its history.
+- **A paste the page ignores says so, the paste check and parts (B130 #255, B129 #254, B134 #263, v1.96.0, helper 5.7, page 12.0), on the owner's page once `meta/chat.pageVersion` is 12.0 and a Chrome reports helper 5.7:** every run's step 4 shows a paste in the Messenger tab and `#__copyst` "CHECKED n chars" before the page paste, and no run reports "Paste ignored: no toast" after a CHECKED (that would mean the Messenger tab's paste doesn't predict the page's: re-plan). `refresh/lastPaste` exists only after the page ignored a paste: its `len` and `kind` match what the run says it pasted. The first capture over 750000 characters (or one whose check failed and was split) shows one `lastImport` per part, with `part` `[k, n]` and a `msg` starting "Part k of n: "; its photos end stored, or owed with a reason in the report. Note "no large capture yet" here until one comes. The cause of the silent paste is still unproven (the probe on mock data, plan §0, found nothing failing: case D3): the first CHECKED-then-ignored paste, or the first COPY FAILED, names the side that fails. B129: the next photo group of 4 or more photos is stored with `b:""`, and no row stored after the update matches `<f> sent N photos`; the main session's one-time clean-up of the stored ones, read back, is on the board.
 - **The bench is not skipped on a deferral (B125 #249, v1.92.1), on the next big-path build:** a deferral or an out-of-window start returns `bench-deferred` and a resume runs the bench, instead of stalling the build or an evaluator RE-PLAN. Verified: the wait command's shell loop probed on macOS Dec 14; the rest unproven: test planned.
 - **Needs you settles itself, and the Dec 7 hand fixes folded in (B107 #210, F54 #213, B119 #233, F57 #234, F58 #235, B123 #246, v1.92.0, page 11.6), on the owner's page once `meta/chat.pageVersion` is 11.6 and a run has built:** the build output's `SETTLED` lines and `, N mention(s) settled` for the mentions the owner answered (reaction, reply or a later message; the first build after the release also settles old ones, in older summary blocks); the chat column, All chats' card and the Show row's total agree for each chat whichever chat is open; a group comment answered later in its thread is not in the group's Needs you or All chats' count; Mark read keeps the reader's place, the thread-end Mark read works, Conversations' Sort row and the photo swipe behave as they did by hand.
 - **Photos looked at again, and why (B112 #221, B110 #217, v1.91.1, helper 5.6, page 11.5), on the owner's page once a Chrome reports helper 5.6:** the next run whose capture looks again shows `looked again N (got M)` in its capture summary, and a photo it got is stored; the next photo the capture still can't get names its reason in the run's warning and report (`photo(s) not captured: #i (why)`); a `blob`, `other-host` or `no-match` reason gets filed as a new item (Messenger changed how it shows photos). The manual posting path (B110) has no live check: the owner's runs post with the helper (`helperPost`).
