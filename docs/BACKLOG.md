@@ -12,9 +12,9 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
-| B138 | P1 | bug | A Chrome whose helper is older than the skill's (5.2 against 5.6) runs old code: a 101-message scan failed on Dec 20 (#269) and 2 replies were refused on Dec 25 (#274); decided (A): inject the current helper when a Chrome's is older |
 | B140 | P2 | bug | A scan stalls at the top (about 75 loaded, no spinner) while a wheel scroll still loads older messages (#272); awaiting the owner's pick |
 | B141 | P2 | bug | Typing in a reply box stalls on every key while photos pack in the same tab (#273); decided (C): the owner builds it themselves, Claude builds nothing |
+| B142 | P3 | bug | The replies skill (and reply-check) keeps using an older installed helper: only a refresh injects the shipped one over it (#276) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -39,10 +39,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Decided (owner, Dec 11): A, report it to Anthropic**; the report was sent on Dec 11. Scheduled runs are going again since Dec 12 on a `send_later` chain (about every 57 minutes). Open until Anthropic answers or a fix lands.
 - **Workaround:** refresh in an interactive session.
 
-### B138 · P1 · A Chrome with an older helper runs old code (#269, #274)
-- **Tier:** Small for the build (refresh skill text and a test). **Decided (owner): A.** The owner updates the Chrome now (one click on the latest `helper.user.js`); the build makes a run that finds an installed helper older than the one the skill ships inject the current copy for that run.
-- **Seen:** since Dec 20 the runs use a second Chrome whose helper is 5.2 (latest 5.6), so it misses every fix since Nov 30. Dec 20 (#269): the main chat's 101-message scan failed (verify off, then stalled twice); `notifs` has no `seen`; the reactions digest form differs. Dec 25 (#274): `jump` opened Reply on another message, so two approved replies were refused with `wrong-reply-target` (the bar check caught it; nothing wrong was posted). Whether #274 happens on 5.6 is unproven.
-
 ### B140 · P2 · A scan stalls at the top while a wheel scroll still loads (#272)
 - **Tier:** Big (helper release). **Awaiting the owner's pick** on the board (recommended A: turn the wheel when the top goes quiet, then keep using it).
 - **Seen (Dec 24, helper 5.2):** `full` failed with `err:"stalled"` three runs in a row: about 75 messages loaded, 3 nudges, `stallAt {scrollTop:0, spinner:false}`, about 80 messages short of the stops. In the same tab a script turning the wheel up and calling `scrollBy(0,-800)` every 400 ms loaded about 390 older messages in 25 s. It began after a 25-minute history scroll in that Chrome. The helper in that Chrome was 5.2, so B138 comes first: whether the current helper stalls the same way is unproven.
@@ -50,6 +46,11 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 ### B141 · P2 · Typing stalls while photos pack (#273)
 - **Tier:** none for Claude. **Decided (owner): C, and they build it themselves:** move the pack's JSON and photo work to a background worker. Claude builds nothing for this item.
 - **Seen (Dec 23, 1:58 PM, page 11.9):** every keystroke in a reply box stalled while the same tab packed photos (98 + 20, about 21 MB): `JSON.stringify` of the pack, `res.json()` of the read-back, `b64Bytes()` and `createImageBitmap`/canvas per preview, none of it yielding; nothing pauses packing while a reply box is focused.
+
+### B142 · P3 · The replies skill keeps using an older installed helper (#276)
+- **Tier:** Small (skill text and a test). **Not decided yet.**
+- **Seen:** from v1.98.0 (B138) a refresh run checks the installed helper with `catchup.py helper-check` and injects the shipped copy over an older one. The replies skill has no `catchup.py`, so a reply run (and reply-check, which hands to it) still uses an older installed helper as is, with the same exposure as #274 (approved replies refused on a stale helper).
+- **Expected:** a reply run injects the shipped helper over an older installed one too, or says which Chrome to update. Fix idea: the compare as text in the replies `SKILL.md` (number by number against its own copy of `helper.user.js`), or a small script.
 
 ## Risks
 

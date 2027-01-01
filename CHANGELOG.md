@@ -2,6 +2,16 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.98.0] - 2026-12-31
+**A run injects the shipped helper over an older installed one** (B138 #269, #274). MINOR. Page 12.1 and helper 5.8 are unchanged.
+
+### Changed
+- **B138 (#269, #274), a refresh run no longer keeps using an installed helper that is older than the one the skill ships.** Step 2's helper check now runs `catchup.py helper-check V` (V is `data-mc-helper`, or `none`): `use` for an installed helper that is as new or newer, and `inject` (with a `line` for the report, for example "injected helper 5.8 over installed 5.2") for none, an older one, or a version that isn't `major.minor`. The versions compare number by number (5.10 is newer than 5.8, never as a decimal or a string). On `inject` the run injects the shipped copy by `references/helper.md` › Injecting, which now covers an older installed helper too (each step, never `full`: its reload brings the installed copy back). The Chrome's entry in `meta/chat.versions.browsers` keeps the installed version, so the page still shows which Chrome is behind. Why: a Chrome stuck on 5.2 failed 14 scheduled runs in a row on Dec 20 (#269) and refused two approved replies on Dec 25 (#274); its Tampermonkey never took the update. The reference copy in the replies skill is synced (`npm run sync`); the replies skill itself still uses an older installed helper (B142, #276).
+
+### Added
+- `catchup.py helper-check` and its tests (`TestHelperCheck`): an older, equal, newer, missing and unreadable version, the number-by-number compare, and the command line.
+- `tests/sim.js` case B138: the real 5.2 file of v1.80.0 installed, the shipped helper injected over it answers `ping` and `selfcheck` alone (one answer each), scans, and after a reload the installed copy returns and the steps inject again. `tests/test_tools.py` checks the SKILL.md step and the helper.md text.
+
 ## [1.97.0] - 2026-12-31
 **Mark read on the thread lines, no "Just before" over a deliberate new topic, and selfcheck judges each reply by its own quote box** (F62 #271, B139 #270, B137 #268). MINOR. Page 12.1, helper 5.8.
 

@@ -45,7 +45,7 @@ You can ask in plain words; each also runs as a slash command.
 - Missed runs are skipped; the next run catches up.
 
 ## Optional helper (recommended)
-The helper (`helper.user.js`) is a userscript for Tampermonkey or Violentmonkey. It makes refreshes faster and cheaper, and makes "Reply in Messenger" links land on the exact message. Without it, Claude injects the same code on each run, except that GIFs are then kept as links rather than stored.
+The helper (`helper.user.js`) is a userscript for Tampermonkey or Violentmonkey. It makes refreshes faster and cheaper, and makes "Reply in Messenger" links land on the exact message. Without it, Claude injects the same code on each run, except that GIFs are then kept as links rather than stored. A refresh also injects the current copy when the installed one is older than the plugin's (a Chrome whose userscript manager never updated it), and says so in its report.
 
 Install it from [https://github.com/roopesh/messenger-catchup/releases/latest/download/helper.user.js](https://github.com/roopesh/messenger-catchup/releases/latest/download/helper.user.js) (the extension opens its install page). Installed copies update themselves from this repo's latest release, and the page tells you when a Chrome's helper is behind, naming that Chrome.
 - It runs on facebook.com's **messages**, **groups** and **notifications** pages with your session, so you're trusting this repo's releases. Only the owner can publish them, and `main` is branch-protected.

@@ -47,6 +47,11 @@
                                      longest first, at most 20, [] when none, for the reader. partMax (B130, helper
                                      5.7): the part size, PART_MAX, always; a last line "PARTS: …" says a capture longer
                                      than it comes in parts (references/troubleshooting.md › Parts).
+  catchup.py helper-check VERSION     Step 2 (B138, #269, #274): VERSION is the installed helper's data-mc-helper ("none" when
+                                     there is none). Prints {"action":"use"|"inject","installed","shipped"} and, for inject, the
+                                     "line" the run report shows ("injected helper 5.8 over installed 5.2"). Inject when none is
+                                     installed or its version is older than the skill's (number by number; one not read as
+                                     major.minor counts as older); use it when equal or newer. references/helper.md › Versions.
   catchup.py rx-sync WORK RUNDIR     B95: after a reactions-only import that changed stored messages, bring WORK's copy
                                      of their reactions up to the chunks in RUNDIR (the ones the toast names).
   catchup.py restore-summary WORK RUNDIR BACKUPDIR [DECISIONS] [--dry-run] [--backup=NAME]
@@ -2298,6 +2303,42 @@ def _older(v, than):  # version strings, number by number ("4.10" isn't used: mi
     return tuple(int(x) for x in v.split(".")) < tuple(int(x) for x in than.split("."))
 
 
+HELPER_VERSION_RE = re.compile(r"\d+\.\d+")
+
+
+def helper_check(installed):
+    """B138 (#269, #274): a run uses the installed helper only when it is as new as the copy this skill ships. An older
+    one (Dec 20: 14 runs in a row failed on a Chrome stuck on 5.2) is replaced for the run by injecting the shipped copy
+    (references/helper.md › Injecting); with none installed it is injected too. The versions compare number by number
+    (_older), so 5.10 is newer than 5.8, and one that is not major.minor can't be trusted and is replaced too."""
+    hv = None
+    try:
+        with open(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "helper.user.js"), encoding="utf-8"
+        ) as f:
+            hv = re.search(r"@version\s+(\S+)", f.read())
+    except OSError:
+        pass
+    if not hv:
+        sys.exit(
+            "catchup.py helper-check: the helper's @version not found; run it from the refresh skill's scripts folder"
+        )
+    shipped = hv.group(1)
+    installed = (installed or "").strip()
+    if installed.lower() in ("", "none", "null", "undefined"):
+        out = {"action": "inject", "installed": "none", "shipped": shipped}
+        out["line"] = "injected helper %s (none installed)" % shipped
+    elif not HELPER_VERSION_RE.fullmatch(installed):
+        out = {"action": "inject", "installed": installed, "shipped": shipped}
+        out["line"] = "injected helper %s over installed %s (version unreadable)" % (shipped, installed)
+    elif _older(installed, shipped):
+        out = {"action": "inject", "installed": installed, "shipped": shipped}
+        out["line"] = "injected helper %s over installed %s" % (shipped, installed)
+    else:
+        out = {"action": "use", "installed": installed, "shipped": shipped}
+    print(json.dumps(out))
+
+
 # B130 (#255): the part size, in characters, `scan-args` hands the helper (partMax): a capture longer than this comes over
 # in parts. The probe of Dec 2026 (docs/LEARNINGS.md) and #255 comment 3 (parts up to 750K pasted, a 547K one-GIF part
 # too); references/first-run.md names the same number for a first capture. A part over it with more than one photo splits.
@@ -4303,6 +4344,10 @@ if __name__ == "__main__":
         if len(a) != 3 or len(sys.argv) - 2 - len(a) > 1:
             sys.exit(__doc__)
         scan_args(a[0].rstrip("/"), a[1].rstrip("/"), a[2], "--no-backfill" in sys.argv)
+    elif cmd == "helper-check":
+        if len(sys.argv) != 3:
+            sys.exit(__doc__)
+        helper_check(sys.argv[2])
     elif cmd == "rx-sync":
         rx_sync(sys.argv[2].rstrip("/"), sys.argv[3].rstrip("/"))
     elif cmd == "restore-summary":

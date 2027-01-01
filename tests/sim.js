@@ -680,6 +680,70 @@ sim('B: helper injected', async b => {
   SHARED.cap3 = cap3; /* main writes tests/out/sim_caps.json [cap1, cap2, cap3] */
   await ctxB.close();
 });
+/* B138 (#269, #274): a run injects the shipped helper over an older installed one (catchup.py helper-check says when). The
+   installed copy here is the real 5.2 file of v1.80.0, the one a Chrome that never updated kept running: the injected
+   copy must take over the bridge, answer every command alone (one answer each) and run a scan, and the steps run as
+   references/helper.md › Injecting has them (a reload brings the installed 5.2 back, so each step injects again). */
+sim('B138: the shipped helper injected over the real 5.2 installed', { s: 15 }, async b => {
+  let old;
+  try {
+    old = require('child_process').execFileSync(
+      'git',
+      ['show', 'v1.80.0:plugin/skills/refresh/assets/helper.user.js'],
+      { cwd: D, encoding: 'utf8', maxBuffer: 1 << 26 },
+    );
+  } catch (e) {
+    old = '';
+  }
+  ok(/@version\s+5\.2\b/.test(old), 'B138: the 5.2 file of v1.80.0 is readable (git tag v1.80.0; CI fetches the tags)');
+  if (!old) return;
+  const ctx = await b.newContext({ viewport: { width: 900, height: 800 } });
+  await ctx.clock.install({ time: NOW });
+  await ctx.addInitScript('document.addEventListener("DOMContentLoaded",function(){' + old + '\n});');
+  const p = await ctx.newPage();
+  await p.goto(URL);
+  await p.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    localStorage.setItem('mock_total', '127');
+  });
+  await p.reload();
+  await p.waitForTimeout(800);
+  ok(
+    (await p.evaluate(() => document.documentElement.dataset.mcHelper)) === '5.2',
+    'B138: the installed copy reports 5.2',
+  );
+  await countRegs(p);
+  await p.evaluate(HELPER);
+  let r = await bridge(p, 'ping', {});
+  await p.waitForTimeout(300);
+  let st = await p.evaluate(() => [window.__resWrites, document.documentElement.dataset.mcHelper]);
+  ok(
+    r && r.v === HV && st[0] === 2 && st[1] === HV,
+    'B138: ' + HV + ' injected over 5.2 answers ping alone, one answer (' + JSON.stringify([r, st]) + ')',
+  );
+  r = await bridge(p, 'selfcheck', {});
+  await p.waitForTimeout(300);
+  st = await p.evaluate(() => window.__resWrites);
+  ok(r && r.ok === true && st === 4, 'B138: selfcheck answers once, ok (' + JSON.stringify([r && r.ok, st]) + ')');
+  r = await bridge(p, 'scan', { stops: ['mid.$mock124', 'mid.$mock123', 'mid.$mock122'] });
+  ok(
+    r && r.win === 2 && !r.err,
+    'B138: the injected scan over 5.2 found the 2 newer messages (' + JSON.stringify(r) + ')',
+  );
+  await p.reload();
+  await p.waitForTimeout(800);
+  ok(
+    (await p.evaluate(() => document.documentElement.dataset.mcHelper)) === '5.2',
+    'B138: after a reload the installed 5.2 is back (each injected step injects again)',
+  );
+  await p.evaluate(HELPER);
+  const v = await bridge(p, 'verify', {});
+  ok(v && v.ok && v.gap === 0 && v.prefixSame, 'B138: verify through the re-injected copy is ok');
+  const c = await bridge(p, 'capture', { base: 54 });
+  ok(/^count 2 /.test(c), 'B138: capture ' + c);
+  await ctx.close();
+});
 // ---------- D: photo replies whose parents are far up the chat (not loaded; Messenger takes seconds to bring them) ----------
 sim('D: far-up photo-reply parents', { s: 30 }, async b => {
   const ctxD = await newCtx(b, true);
