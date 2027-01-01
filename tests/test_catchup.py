@@ -713,7 +713,10 @@ class TestOpensMidThought(unittest.TestCase):
             'two-burner one?. If it picks up from #1, set "links" {"2": [1, "i"]}',
             out,
         )
-        self.assertIn('A new topic: leave it ("2": null in links says so)', out)
+        self.assertIn(
+            'A new topic: set "links" {"2": null}, restore WORK and build again: the page then shows nothing above it',
+            out,
+        )
         self.assertNotIn("WARN #1", out)  # #0 is 10 minutes before #1
         self.assertNotIn("2", r(os.path.join(self.e.work, "base", "threading.json"))["links"])
 
@@ -732,6 +735,78 @@ class TestOpensMidThought(unittest.TestCase):
     def test_null_link_confirms_a_new_topic(self):
         out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": None}})
         self.assertNotIn("opens hike", out)
+        self.assertEqual(self.roots(), [2])  # B139: the page then shows no "Just before" over it
+
+    def roots(self):
+        return r(os.path.join(self.e.work, "base", "threading.json")).get("roots")
+
+    def test_unreviewed_opener_is_not_a_root(self):
+        """B139: a first message nobody gave a link or a null keeps "Just before" on the page: no roots."""
+        self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)])
+        self.assertIsNone(self.roots())
+
+    def test_only_a_null_link_is_a_root_a_real_link_is_not(self):
+        self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": [1, "i"]}})
+        self.assertIsNone(self.roots())
+
+    def test_a_null_for_a_later_message_of_a_conversation_is_recorded_too(self):
+        """The page only uses a root that opens its conversation, and a later move can make one, so every null counts."""
+        self.build(
+            [msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11), msg(3, "Cy", "c", mi=12)],
+            {"links": {"2": None, "3": None}},
+            join={"sale": [1, 3], "hike": [2]},
+        )
+        self.assertEqual(self.roots(), [2, 3])
+
+    def relink(self, spec):
+        run = self.e.run([msg(3, "Cy", "c", mi=40)])
+        self.e.listing(run)
+        p = os.path.join(self.t.name, "rl.json")
+        w(p, spec)
+        return quiet(catchup.relink, self.e.work, run, p)
+
+    def test_relink_null_records_a_root_for_an_opener_built_before(self):
+        """B139: an opener built with a guessed link (or none) becomes a deliberate new topic by relink null."""
+        self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": [1, "i"]}})
+        self.assertIsNone(self.roots())
+        self.relink({"relink": {"2": None}})
+        t = r(os.path.join(self.e.work, "base", "threading.json"))
+        self.assertEqual(t.get("roots"), [2])
+        self.assertNotIn("2", t["links"])
+
+    def test_relink_to_a_parent_clears_the_root(self):
+        self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": None}})
+        self.assertEqual(self.roots(), [2])
+        self.relink({"relink": {"2": [1, "i"]}})
+        self.assertIsNone(self.roots())  # no empty list left behind
+        self.assertEqual(r(os.path.join(self.e.work, "base", "threading.json"))["links"]["2"], [1, "i"])
+
+    def test_a_relink_of_another_message_leaves_the_roots_alone(self):
+        self.build(
+            [msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)],
+            {"links": {"2": None}},
+            join={"sale": [1], "hike": [2]},
+        )
+        self.relink({"relink": {"1": [0, "i"]}})
+        self.assertEqual(self.roots(), [2])
+
+    def test_rollback_trims_roots_above_the_message(self):
+        th = {"convs": [], "links": {"3": [1, "r"], "9": [4, "r"]}, "to": 12, "roots": [2, 5, 11]}
+        self.assertEqual(catchup._rollback(th, 5)["roots"], [2, 5])
+        th = {"convs": [], "links": {}, "to": 12}
+        self.assertNotIn("roots", catchup._rollback(th, 5))
+
+    def test_root_helper_keeps_them_sorted_unique_and_never_leaves_an_empty_list(self):
+        t = {}
+        catchup._root(t, 7, True)
+        catchup._root(t, 3, True)
+        catchup._root(t, 7, True)
+        self.assertEqual(t["roots"], [3, 7])
+        catchup._root(t, 3, False)
+        catchup._root(t, 7, False)
+        self.assertNotIn("roots", t)
+        catchup._root(t, 9, False)
+        self.assertNotIn("roots", t)
 
     def test_set_link_is_quoted_above(self):
         out = self.build([msg(1, "Ben", "a", mi=10), msg(2, "Ana", "b", mi=11)], {"links": {"2": [1, "i"]}})
@@ -2237,6 +2312,25 @@ class TestLayout(unittest.TestCase):
                 self.assertEqual(catchup.merge_summary(by("summary")), sm)
                 for c in ("threading", "summary"):
                     self.assertEqual(sorted(by(c)), sorted(docs[c + "/current"]["blocks"] + ["current"]))
+
+    def test_roots_survive_the_layout_and_a_bootstrap_and_the_next_build(self):
+        """B139: threading's `roots` sits in threading/current: split and merge give it back, a bootstrap reads it into
+        base/threading.json, and a later build keeps it."""
+        msgs, th, sm = synth.chat(2600, seed=41)
+        th["roots"] = [3, 1234, 2590]
+        docs = catchup.layout_docs(catchup._canon_threading(copy.deepcopy(th)), copy.deepcopy(sm), 0)
+        self.assertEqual(docs["threading/current"]["roots"], [3, 1234, 2590])
+        by = {p.split("/")[1]: d for p, d in docs.items() if p.startswith("threading/")}
+        self.assertEqual(catchup.merge_threading(by)["roots"], [3, 1234, 2590])
+        live = Live(self.d, msgs, th, sm, "new")
+        live.bootstrap()
+        self.assertEqual(r(os.path.join(live.work, "base", "threading.json"))["roots"], [3, 1234, 2590])
+        new = synth.more(2600, 20)
+        run = live.run(new)
+        busy = max(live.db.merged()[0]["convs"], key=lambda c: max(c["members"]))
+        live.build(run, {"join": {busy["id"]: [m["i"] for m in new]}})
+        live.write(run)
+        self.assertEqual(live.db.merged()[0]["roots"], [3, 1234, 2590])
 
     def test_an_ordinary_build_rewrites_only_the_newest_block(self):
         msgs, th, sm = synth.chat(2500, seed=19)

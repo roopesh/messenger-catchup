@@ -1389,8 +1389,10 @@ sim('E: reworded reply lines', async b => {
   await ctx.close();
 });
 /* B91 (#171): replies to a photo or GIF carry no "Original message:" quote. With replies on screen and no quote,
-   selfcheck looks up to 2 screens further before reporting the quote missing, and puts the list back. */
-sim('E: selfcheck looks further for a quote (B91)', { s: 20 }, async b => {
+   selfcheck looks up to 2 screens further before reporting the quote missing, and puts the list back. B137 (#268, helper
+   5.8): each reply is judged by its own "Go to replied message" link: one that holds only a picture is a photo reply and
+   isn't expected to carry a quote, so the quote is looked for only when text replies show none. */
+sim('E: selfcheck looks further for a quote (B91, B137)', { s: 20 }, async b => {
   const { ctx, p } = await fresh(b);
   /* what the chat holds now: reply links, quotes, messages loaded, and the list's distance from its bottom */
   const dom = () =>
@@ -1419,7 +1421,8 @@ sim('E: selfcheck looks further for a quote (B91)', { s: 20 }, async b => {
         r.ok === want.ok &&
         quoteMissing === !want.ok &&
         r.counts.further === want.further &&
-        d1.n > d0.n &&
+        (want.further ? d1.n > d0.n : d1.n === d0.n) &&
+        r.counts.photoReplies === (want.photo === 'all' ? d0.replies : want.photo) &&
         Math.abs(d1.fromBottom - d0.fromBottom) <= 2,
       'E: ' +
         label +
@@ -1434,23 +1437,28 @@ sim('E: selfcheck looks further for a quote (B91)', { s: 20 }, async b => {
   };
   await run(
     { first: '12', mediareply: '100' },
-    'every reply on screen replies to a photo or GIF, a quoted reply one screen up: selfcheck ok after 1 screen, scrolled back',
-    { ok: true, further: 1 },
+    'every reply on screen replies to a photo or GIF: selfcheck ok, nothing scrolled (a quoted reply one screen up is not needed)',
+    { ok: true, further: 0, photo: 'all' },
   );
   await run(
     { first: '19', mediareply: '100' },
-    'a quoted reply two screens up: selfcheck ok after 2 screens, scrolled back',
-    { ok: true, further: 2 },
+    'photo replies on screen, a quoted reply two screens up: selfcheck ok, nothing scrolled',
+    { ok: true, further: 0, photo: 'all' },
   );
   await run(
     { first: '12', mediareply: '0' },
-    'no quote anywhere: selfcheck still reports the quotes missing after 2 screens, scrolled back',
-    { ok: false, further: 2 },
+    'every reply is a photo reply and no quote anywhere: selfcheck ok, nothing scrolled',
+    { ok: true, further: 0, photo: 'all' },
   );
   await run(
     { first: '12', mediareply: '88' },
-    'the nearest quote further than 2 screens up: selfcheck still reports the quotes missing',
-    { ok: false, further: 2 },
+    'the nearest quote further than 2 screens up, every reply on screen a photo reply: selfcheck ok (the false stop of #268)',
+    { ok: true, further: 0, photo: 'all' },
+  );
+  await run(
+    { first: '12', mediareply: '0', mediatext: '1' },
+    'text replies that lost their quote: selfcheck still reports the quotes missing after 2 screens, scrolled back',
+    { ok: false, further: 2, photo: 0 },
   );
   await ctx.close();
 });

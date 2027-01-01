@@ -103,7 +103,7 @@
    "104-0,100-0" (those photos, message-photo, never load: their img has no src, as a lazy image off screen),
    mock_skeleton="104-0" (those photo links hold no img yet, only a placeholder box), mock_sharedaid (every photo of a
    message links to the same attachment id), mock_gif="105,110" (those messages are a GIF only: an img "GIF Image" from
-   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out), mock_gifsearch="114" (a GIF picked from Messenger's GIF search, #172: in a media link, its title as alt text, with a 216x108 GIPHY image on static.xx.fbcdn.net). mock_mediareply=N (replies from message N on show no "Original message:" quote, as replies to a photo or GIF do: #171), mock_first=N (the newest N messages load first, not 25).
+   cdn.fbsbx.com, as Messenger shows one, with no photo link: F39; mock_lazy="110-0" leaves its src out), mock_gifsearch="114" (a GIF picked from Messenger's GIF search, #172: in a media link, its title as alt text, with a 216x108 GIPHY image on static.xx.fbcdn.net). mock_mediareply=N (replies from message N on show no "Original message:" quote, as replies to a photo or GIF do: #171; their "Go to replied message" link holds the parent's picture and no text, as live, B137; mock_mediatext=1 keeps the old drawing, with no picture: text replies that lost their quote), mock_first=N (the newest N messages load first, not 25).
    B103-B108 (helper 5.5): mock_barimage (the reply bar's second line for a photo-only message is "Image", as Messenger
    shows it, not "Photo"), mock_photoonly="105" (those messages are photo-only, like #100), mock_srbar (a 1x1 px
    screen-reader live region after the reply bar holds the last "Replying to <name>" and stays after Cancel: the stale
@@ -655,6 +655,15 @@
           const g = document.createElement("div");
           g.setAttribute("aria-label", "Go to replied message");
           g.textContent = o.to ? "" : "↩";
+          /* mock_mediareply: the link holds the parent photo as a picture and no text, as live (B137, #268) */
+          if (MODE("mediareply") != null && o.i >= +MODE("mediareply") && !MODE("mediatext")) {
+            g.textContent = "";
+            const pi = document.createElement("img");
+            pi.alt = "";
+            pi.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'/%3E";
+            pi.style.cssText = "width:40px;height:40px;display:block";
+            g.append(pi);
+          }
           g.onclick = () => {
             const find = () => document.querySelector('[data-message-id="' + CSS.escape(p.id) + '"]');
             if (find()) return find().focus();

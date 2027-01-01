@@ -1420,6 +1420,15 @@ def _deal_edit(d, e, pool, cid):
     _check_deal(d, pool)
 
 
+def _root(t, i, on):  # B139: threading "roots", the messages whose link was set to null on purpose (a new topic)
+    r = set(t.get("roots", []))
+    (r.add if on else r.discard)(i)
+    if r:
+        t["roots"] = sorted(r)
+    else:
+        t.pop("roots", None)
+
+
 def _relink(t, sp, stored, base):  # correct the link on messages an earlier build already threaded; -> their numbers
     done = []
     for k, L in sp.get("relink", {}).items():
@@ -1434,10 +1443,12 @@ def _relink(t, sp, stored, base):  # correct the link on messages an earlier bui
         if L is None:
             if t["links"].pop(str(i), None) is not None:
                 print("UNLINK", i)
+            _root(t, i, True)
             continue
         assert len(L) == 2 and L[1] in LINK_TYPES, ("link type must be one of %s" % "/".join(LINK_TYPES), i, L)
         assert L[0] in stored and L[0] < i, ("relink parent must be an earlier stored message", i, L)
         t["links"][str(i)] = L
+        _root(t, i, False)
         print("RELINK %d -> %d %s" % (i, L[0], L[1]))
         done.append(i)
     return done
@@ -1465,7 +1476,7 @@ def _near_warn(i, m, P, cid, pc):  # B93: #i opens cid unlinked; the chat's prev
         print(
             "WARN #%d opens %s with no link, %d min after #%d in %s | %s: %s  <=  %s: %s. If it picks up from #%d, set "
             '"links" {"%d": [%d, "i"]} ("c" for the same person), restore WORK and build again: the page then quotes #%d above it. '
-            'A new topic: leave it ("%d": null in links says so)'
+            'A new topic: set "links" {"%d": null}, restore WORK and build again: the page then shows nothing above it'
             % (i, cid, gap, P["i"], pc, m["f"][:12], _short(m), P["f"][:12], _short(P), P["i"], i, P["i"], P["i"], i)
         )
 
@@ -2445,6 +2456,8 @@ def _rollback(th, toi):  # threading back to #toi: later links and memberships c
     gone = {c["id"] for c in th["convs"] if c["members"] and min(c["members"]) > toi}
     th["convs"] = [dict(c, members=[i for i in c["members"] if i <= toi]) for c in th["convs"] if c["id"] not in gone]
     th["links"] = {k: v for k, v in th["links"].items() if int(k) <= toi}
+    if "roots" in th:
+        th["roots"] = [i for i in th["roots"] if i <= toi]
     th["to"] = toi
     return th
 
@@ -2744,6 +2757,8 @@ def build(work, run, specp):
                     print("ROOT %d (over 3 h since the conversation's previous message) | %s" % (i, _short(m)))
         cv["members"].append(i)
         cv["members"].sort()
+        if str(i) in LS and LS[str(i)] is None:
+            _root(t, i, True)  # B139: a new topic on purpose, so the page shows no "Just before" over it
         if L:
             t["links"][str(i)] = L
             pc = joined.get(L[0]) or next((c["id"] for c in t["convs"] if L[0] in c["members"]), None)

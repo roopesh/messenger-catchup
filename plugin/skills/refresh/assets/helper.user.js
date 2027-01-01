@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.7
+// @version      5.8
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.7';
+  window.__mcHelper = '5.8';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.7');
+  root.setAttribute('data-mc-helper', '5.8');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -495,7 +495,8 @@
     return w;
   }
   /* Replies to a photo or GIF carry no "Original message:" quote, so a screen whose replies are all of that kind shows
-     none (#171). Looks up to `screens` screens further up the chat (older messages load as it goes) for a message with
+     none (#171; 5.8, #268: mcSelfcheck now judges each reply by its own link and only looks here for replies that should
+     have one). Looks up to `screens` screens further up the chat (older messages load as it goes) for a message with
      a quote, then puts the list back where it was, counted from the bottom as older messages load above. Returns how
      many screens it looked and whether it found one. */
   async function quoteFurther(log, s, screens) {
@@ -518,7 +519,9 @@
   }
   /* selfcheck: read-only. Confirms that each part of Messenger's page the reader relies on is present in the open chat,
      so a markup change reads "Messenger changed: <what>" instead of failing somewhere inside a scan. Immediate, except
-     when replies show but no quote does: then it looks up to 2 screens further and scrolls back (5.2, #171).
+     when text replies show but no quote does: then it looks up to 2 screens further and scrolls back (5.2, #171). A
+     reply whose "Go to replied message" link holds only a picture (its parent is a photo or GIF) carries no quote and
+     isn't expected to (5.8, #268).
      missing = the reader can't work; warn = it works with less (no full names, guessed dates) or may read wrong. */
   async function mcSelfcheck() {
     const missing = [];
@@ -539,8 +542,15 @@
     const replyLines = texts.filter(t => / replied to /.test(t.split('\n')[0])).length;
     const replyLinks = msgs.filter(e => e.querySelector('[aria-label="Go to replied message"]')).length;
     if (replyLines && !replyLinks) missing.push('"Go to replied message" links');
+    /* B137 (#268): a reply to a photo or GIF shows its parent as a picture inside "Go to replied message" and no quote,
+       so only replies whose link holds no picture are expected to carry "Original message:" */
+    const mediaReply = e => {
+      const g = e.querySelector('[aria-label="Go to replied message"]');
+      return !!g && !!g.querySelector('img,video') && !(g.innerText || '').trim();
+    };
+    const textReplies = msgs.filter(e => e.querySelector('[aria-label="Go to replied message"]') && !mediaReply(e));
     let further = 0;
-    if (replyLinks && !texts.some(t => t.includes('Original message:'))) {
+    if (textReplies.length && !textReplies.some(e => (e.innerText || '').includes('Original message:'))) {
       const q = S ? await quoteFurther(log, S.el, 2) : { looked: 0, found: false };
       further = q.looked;
       if (!q.found) missing.push('"Original message:" quotes');
@@ -583,6 +593,7 @@
         labeled: labels.length,
         named,
         replies: replyLinks,
+        photoReplies: replyLinks - textReplies.length,
         further,
         scroller: S ? S.path : null,
       },
@@ -4126,7 +4137,7 @@
     groupCapture: a => mcGroupCapture(a),
     parts: a => mcParts(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.7' }),
+    ping: () => ({ v: '5.8' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which
