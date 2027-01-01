@@ -662,6 +662,9 @@ class TestPhotos(unittest.TestCase):
     def test_every_state_and_stop_the_page_writes_has_a_rule(self):
         imp = self.page[self.page.index("async function planPhotos(") : self.page.index("/* Status line: refreshes")]
         imp = "\n".join(x for x in imp.splitlines() if 'doc("outbox/"' not in x)  # #168's settle writes outbox rows
+        # B130: refresh/lastPaste's state "ignored" is no import's: it has no photos or rules to wait by
+        imp = re.sub(r"function ignoredPaste\(.*?\n  }\n", "", imp, flags=re.S)
+        self.assertNotIn("ignoredPaste(txt) {", imp)
         states = set(re.findall(r'R\.state = (?:[\w.]+ \? )?"(\w+)"(?: : "(\w+)")?', imp))
         states = {s for pair in states for s in pair if s} | set(re.findall(r'state: "(\w+)"', imp))
         self.assertEqual(states, {"uploading", "done", "partial", "refused", "failed"})
@@ -869,7 +872,9 @@ class TestPhotos(unittest.TestCase):
         self.assertIn("follow Waiting even if the summary shows `photos 0`", backfill)
         helper = in_skill("assets", "helper.user.js")
         self.assertIn("skip: a.skip || null", helper)
-        self.assertIn("mcCapture(p.base, { skip: p.skip, run: p.run, names: p.names || [] })", helper)
+        self.assertIn(
+            "mcCapture(p.base, { skip: p.skip, run: p.run, names: p.names || [], partMax: p.partMax })", helper
+        )
         self.assertIn("sk.some(x => x === j || (t.aid && x === t.aid))", helper)
         db = in_skill("references", "database.md")
         for s in ("`aids`", "`tries`", "`retry` `[{i,k,n}]`"):
@@ -1665,7 +1670,8 @@ class TestSkillRoom(unittest.TestCase):
         for must in ('"Messenger changed: " and the `missing` items', "names the page language, say that instead"):
             self.assertIn(must, line)
         step4 = re.search(r"^4\. Import by paste:.*?(?=^5\. )", self.skill, re.M | re.S).group(0)
-        self.assertIn("(COPY FAILED: `references/troubleshooting.md` › Import toasts)", step4)
+        self.assertIn('go on when `#__copyst` starts "CHECKED"', step4)
+        self.assertIn("`references/troubleshooting.md` › Import toasts", step4)
         self.assertIn("allow clipboard access for facebook.com", section(self.trouble, "Import toasts"))
 
     def test_catchup_checks_are_listed_where_a_failure_sends_claude(self):
@@ -1775,6 +1781,18 @@ class TestSetupSkill(unittest.TestCase):
         first = in_skill("references", "first-run.md")
         for must in ("first:{count:N}", "meta/chat.firstCount", "catchup.py bootstrap WORK seed", 'markerMode:"time"'):
             self.assertIn(must, first)
+
+    def test_b130_parts_are_named_where_a_run_reads_them(self):
+        """B130 (helper 5.7): a first capture is passed catchup.py's partMax; a part has its procedure in
+        troubleshooting.md; SKILL.md's step 4 waits for CHECKED (the size cap above holds)"""
+        pm = int(re.search(r"^PART_MAX = (\d+)", in_skill("scripts", "catchup.py"), re.M).group(1))
+        self.assertIn("`partMax: %d`" % pm, in_skill("references", "first-run.md"))
+        self.assertRegex(in_skill("references", "troubleshooting.md"), r"(?m)^## Parts\b")
+        self.assertIn('starts "CHECKED"', in_skill("SKILL.md"))
+        self.assertIn("references/troubleshooting.md › Parts", in_skill("scripts", "catchup.py"))
+        self.assertIn("parts{split:true}", in_skill("references", "troubleshooting.md"))
+        self.assertIn("`parts{}`", in_skill("references", "helper.md"))
+        self.assertIn("`refresh/lastPaste`", in_skill("references", "database.md"))
 
     def test_setup_seeds_what_refresh_and_a_later_setup_need(self):
         """The first capture's size must survive a retry in another session; kind and pageVersion let setup find the

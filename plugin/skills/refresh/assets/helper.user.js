@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.6
+// @version      5.7
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.6';
+  window.__mcHelper = '5.7';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.6');
+  root.setAttribute('data-mc-helper', '5.7');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -70,10 +70,16 @@
      ATT_LABEL is a whole bare label (the reader never stores one as text; the page and catchup.py use the same
      pattern for rows stored before 5.5). ATT_SNIP is the start of a queued reply's snip, which the page may have cut to
      120 characters. ATT_WORD is the reply bar's second line for an attachment ("Image" live). Keep the three
-     patterns in step with the page's ATT_LABEL and catchup.py's ATT_LABEL. */
+     patterns in step with the page's ATT_LABEL and catchup.py's ATT_LABEL. B129 (5.7): a photo group's label is
+     "<Name> sent 4 photos", with the sender's own name: SENT_PH is its pattern (the page's and catchup.py's SENT_PH are
+     the same) and attLabel(text, who) takes it only for that sender; ATT_SNIP takes it too, so a reply queued on such a
+     row before 5.7 still counts as a photo reply. */
   const ATT_LABEL =
     /^(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached(?:, titled .*)?$/;
-  const ATT_SNIP = /^(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached\b/;
+  const ATT_SNIP =
+    /^(?:(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached\b|.+ sent \d+ photos$)/;
+  const SENT_PH = /^(.+) sent \d+ photos$/;
+  const attLabel = (s, who) => ATT_LABEL.test(s) || (x => !!x && x[1] === who)(SENT_PH.exec(s));
   const ATT_WORD = /^(?:(?:One|\d+) )?(?:images?|photos?|GIFs?|videos?|stickers?|files?|attachments?)$/i;
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   /* B67: Messenger's who-reacted dialog ("Message reactions"), shared by the scan and react (B79): found by its own
@@ -1728,16 +1734,16 @@
            for the reply quote below, which looks the label up in the quoted text. Only for a message that has an
            attachment (hasAtt): a text-only message whose sender typed "3 photos attached" stays as written. */
         const hasAtt = !!a || m.links.some(l => /messenger_media/.test(l)) || m.ph.srcs.length || m.ph.gif || m.vid;
-        const lt = hasAtt && ATT_LABEL.test(N(lb)) ? '' : lb;
+        const lt = hasAtt && attLabel(N(lb), from) ? '' : lb;
         const bl = bt.split('\n');
-        if (hasAtt && bl.length > 1 && ATT_LABEL.test(N(bl[0]))) bt = bl.slice(1).join('\n').trim();
+        if (hasAtt && bl.length > 1 && attLabel(N(bl[0]), from)) bt = bl.slice(1).join('\n').trim();
         let b;
         if (a && !lt) b = '';
         else if (lt && N(bt).indexOf(N(lt)) === 0) b = bt;
         else if (lt) b = lt;
         else b = bt;
         if (a && lt && N(b) !== N(lt)) b = lt;
-        if (hasAtt && ATT_LABEL.test(N(b))) b = '';
+        if (hasAtt && attLabel(N(b), from)) b = '';
         {
           const del = lines
             .map(x => x.trim())
@@ -2010,6 +2016,17 @@
       if (threadId()) cap.thread = threadId(); /* the page imports it only into this chat (F1) */
       const text = JSON.stringify(cap);
       window.__capText = text;
+      /* B130 (5.7): a capture longer than OPT.partMax (the run passes it from catchup.py scan-args) is handed over in
+         parts: part 1 has every message and the reactions, the later parts their photos and just the messages those
+         belong to. Without partMax, or when it fits, the text is exactly what 5.6 made. */
+      const pm = OPT && Number.isInteger(OPT.partMax) && OPT.partMax >= 1000 ? OPT.partMax : 0;
+      let groups = [photos];
+      let texts = [text];
+      if (pm && text.length > pm && photos.length) {
+        const sp = await capGroups(cap, pm);
+        groups = sp.groups;
+        texts = sp.texts;
+      }
       /* B112 (5.6): the photos not captured, each with its reason, for the summary and the run's warning */
       const phList = phfail
         .filter(f => !/^gif: /.test(f.e))
@@ -2017,30 +2034,13 @@
         .join(', ');
       const phN = phfail.filter(f => !/^gif: /.test(f.e)).length;
       window.__capWarn = phN ? phN + ' photo(s) not captured: ' + phList : '';
-      document.body.innerHTML = '';
-      const bt = document.createElement('button');
-      bt.id = '__copy';
-      bt.textContent = 'COPY CAPTURE';
-      bt.style.cssText =
-        'position:fixed;left:16px;top:16px;width:260px;height:56px;font:700 18px system-ui;z-index:2147483647;background:#0a7;color:#fff;border:0;border-radius:8px';
-      const st = document.createElement('div');
-      st.id = '__copyst';
-      st.style.cssText = 'position:fixed;left:300px;top:30px;font:16px system-ui;z-index:2147483647';
-      bt.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(text);
-          st.textContent = 'COPIED ' + text.length + ' chars';
-        } catch (e) {
-          st.textContent = 'COPY FAILED: ' + e;
-        }
-      };
       const art = document.createElement('article');
       art.style.marginTop = '90px';
       const pre = document.createElement('pre');
       pre.style.whiteSpace = 'pre-wrap';
       pre.textContent = msgsTxt;
       art.append(pre);
-      document.body.append(bt, st, art);
+      capPage(texts, art, { cap, groups, pm });
       return (
         'count ' +
         out.length +
@@ -2059,7 +2059,8 @@
         (gifFailed.length ? ' FAILED ' + gifFailed.map(f => '#' + f.i + ' (' + f.e + ')').join(', ') : '') +
         ' you ' +
         out.filter(o => o.f === 'You').map(o => o.i) +
-        (guessed.length ? ' DATES-GUESSED ' + guessed : '')
+        (guessed.length ? ' DATES-GUESSED ' + guessed : '') +
+        (texts.length > 1 ? ' parts ' + texts.length : '')
       );
     })();
   }
@@ -2753,7 +2754,7 @@
         warn: r.warn || [],
       };
       try {
-        o.capture = await mcCapture(a.base, { run: a.run, names: scanOpt(a).names });
+        o.capture = await mcCapture(a.base, { run: a.run, names: scanOpt(a).names, partMax: a.partMax });
       } catch (e) {
         o.err = String(e);
       }
@@ -2776,6 +2777,7 @@
         topMs: a.topMs,
         skip: a.skip || null,
         names: scanOpt(a).names,
+        partMax: a.partMax || null,
         t0: Date.now(),
         thread: threadId(),
       }),
@@ -2813,7 +2815,7 @@
       out.verify = v;
       if (v.ok) {
         out.stage = 'captured';
-        out.capture = await mcCapture(p.base, { skip: p.skip, run: p.run, names: p.names || [] });
+        out.capture = await mcCapture(p.base, { skip: p.skip, run: p.run, names: p.names || [], partMax: p.partMax });
         /* B112 (5.6): the capture looked again at the photos the scan saw unloaded, so the scan's warning gives way to
            the capture's own: the photos it still couldn't get, each with why */
         out.warn = out.warn.filter(w => !/^\d+ photo link\(s\) with no Facebook image/.test(w));
@@ -3828,6 +3830,253 @@
   /* groupCapture{run, group}: the run's buffer as one capture for the page, {kind:"mc-gcapture", v, group, run, posts,
      comments, notifs (this group's), sha}, behind the same COPY CAPTURE button as a chat capture; the buffer is then
      cleared. Answers with the counts and the capture's length. */
+  /* B130 (5.7): the capture page, for a chat's capture and a group's. One button (#__copy, COPY CAPTURE, or COPY PART k
+     of n when the capture comes in parts) writes the current part to the clipboard; the run then pastes once here, in
+     the Messenger tab, and #__copyst reads CHECKED when what arrived is exactly what was copied, COPY FAILED when it
+     isn't. No paste event at all leaves "COPIED …: paste here to check", which the run treats as not checked. Only then
+     does it paste on the catch-up page. window.__capText stays the whole, unsplit capture. */
+  function capPage(texts, extra, meta) {
+    const P = (window.__capParts = { texts, cur: 0, meta });
+    window.__capWant = null;
+    document.body.innerHTML = '';
+    const bt = document.createElement('button');
+    bt.id = '__copy';
+    bt.style.cssText =
+      'position:fixed;left:16px;top:16px;width:260px;height:56px;font:700 18px system-ui;z-index:2147483647;background:#0a7;color:#fff;border:0;border-radius:8px';
+    const st = document.createElement('div');
+    st.id = '__copyst';
+    st.style.cssText = 'position:fixed;left:300px;top:30px;font:16px system-ui;z-index:2147483647';
+    P.relabel = () => {
+      bt.textContent = P.texts.length > 1 ? 'COPY PART ' + (P.cur + 1) + ' of ' + P.texts.length : 'COPY CAPTURE';
+    };
+    P.relabel();
+    bt.onclick = async () => {
+      const j = P.cur;
+      const text = P.texts[j];
+      window.__capWant = null;
+      try {
+        await navigator.clipboard.writeText(text);
+        window.__capWant = { j, text };
+        st.textContent =
+          'COPIED ' +
+          text.length +
+          ' chars' +
+          (P.texts.length > 1 ? ' (part ' + (j + 1) + ' of ' + P.texts.length + ')' : '') +
+          ': paste here to check';
+      } catch (e) {
+        st.textContent = 'COPY FAILED: ' + e;
+      }
+    };
+    document.body.append(bt, st);
+    if (extra) document.body.append(extra);
+    if (!window.__capChk) {
+      window.__capChk = true;
+      window.addEventListener(
+        'paste',
+        e => {
+          const Q = window.__capParts;
+          const w = window.__capWant;
+          if (!Q || !w) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const got = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+          const n = Q.texts.length;
+          const k = w.j + 1;
+          const sfx = n > 1 ? ' (part ' + k + ' of ' + n + ')' : '';
+          const out = document.getElementById('__copyst');
+          if (!out) return;
+          if (got === w.text) {
+            window.__capWant = null;
+            Q.cur = Math.min(w.j + 1, n - 1);
+            Q.relabel();
+            out.textContent =
+              'CHECKED ' +
+              w.text.length +
+              ' chars' +
+              (n === 1
+                ? ''
+                : k < n
+                  ? ' (part ' + k + ' of ' + n + '): paste it on the page, then click COPY PART ' + (k + 1) + ' of ' + n
+                  : ' (part ' + n + ' of ' + n + ', the last)');
+          } else {
+            out.textContent =
+              'COPY FAILED: the paste check got ' +
+              (got.length === w.text.length
+                ? 'different text of the same length'
+                : got.length + ' of ' + w.text.length + ' chars') +
+              sfx;
+          }
+        },
+        true,
+      );
+    }
+  }
+  /* a photo's place in a capture, as part 1's phlater lists it */
+  const capRef = ph => (ph.aid ? { i: ph.i, k: ph.k, aid: ph.aid } : { i: ph.i, k: ph.k });
+  /* the part texts for photo groups (groups[0] is part 1's). One group is the capture as it is. Part 1 is the capture
+     with its group's photos and phlater, the later photos' places; a later part has just the messages from its first
+     photo's to its last photo's (consecutive numbers, all stored once part 1 is in), no reactions and no phlater. */
+  async function capBuild(cap, groups) {
+    const n = groups.length;
+    if (n === 1) return [JSON.stringify(cap)];
+    const later = [];
+    groups.slice(1).forEach(g => g.forEach(ph => later.push(capRef(ph))));
+    const out = [
+      JSON.stringify(
+        Object.assign({}, cap, {
+          photos: groups[0],
+          phsha: await gSha(JSON.stringify(groups[0])),
+          phlater: later,
+          part: [1, n],
+        }),
+      ),
+    ];
+    for (let j = 1; j < n; j++) {
+      const g = groups[j];
+      const lo = Math.min.apply(
+        null,
+        g.map(x => x.i),
+      );
+      const hi = Math.max.apply(
+        null,
+        g.map(x => x.i),
+      );
+      const ms = cap.msgs.filter(m => m.i >= lo && m.i <= hi);
+      const o = {
+        kind: 'mc-capture',
+        base: cap.base,
+        anchor: cap.anchor,
+        count: ms.length,
+        sha: await gSha(JSON.stringify(ms)),
+        msgs: ms,
+        gifs: [],
+        photos: g,
+        phsha: await gSha(JSON.stringify(g)),
+        phfail: cap.phfail,
+        phskip: cap.phskip,
+        part: [j + 1, n],
+      };
+      if (cap.run) o.run = cap.run;
+      if (cap.thread) o.thread = cap.thread;
+      out.push(JSON.stringify(o));
+    }
+    return out;
+  }
+  /* the groups for a capture longer than pm: filled in order by an estimate of each part's size, then every part is
+     built and measured, and one over pm (with more than one photo, or part 1 with any) hands its last photo on */
+  async function capGroups(cap, pm) {
+    const ph = cap.photos;
+    const len = ph.map(x => JSON.stringify(x).length + 1);
+    const i0 = cap.msgs.length ? cap.msgs[0].i : 0;
+    const pre = [0];
+    cap.msgs.forEach(m => pre.push(pre[pre.length - 1] + JSON.stringify(m).length + 1));
+    const rl = (a, b) => {
+      const x = Math.max(0, Math.min(cap.msgs.length, a - i0));
+      const y = Math.max(0, Math.min(cap.msgs.length, b - i0 + 1));
+      return y > x ? pre[y] - pre[x] : 0;
+    };
+    const h = '0'.repeat(64);
+    const ov1 = JSON.stringify(
+      Object.assign({}, cap, { photos: [], phsha: h, phlater: ph.map(capRef), part: [99, 99] }),
+    ).length;
+    const ovL = JSON.stringify({
+      kind: 'mc-capture',
+      base: cap.base,
+      anchor: cap.anchor,
+      count: 99999,
+      sha: h,
+      msgs: [],
+      gifs: [],
+      photos: [],
+      phsha: h,
+      phfail: cap.phfail,
+      phskip: cap.phskip,
+      part: [99, 99],
+      run: cap.run,
+      thread: cap.thread,
+    }).length;
+    const groups = [[]];
+    let size = ov1;
+    let hiI = -1;
+    ph.forEach((p, x) => {
+      let g = groups[groups.length - 1];
+      const first = groups.length === 1;
+      let add = first ? len[x] : g.length ? len[x] + rl(hiI + 1, p.i) : ovL + rl(p.i, p.i) + len[x];
+      if (size + add > pm && (first || g.length)) {
+        groups.push([]);
+        g = groups[groups.length - 1];
+        size = 0;
+        add = ovL + rl(p.i, p.i) + len[x];
+      }
+      g.push(p);
+      size += add;
+      hiI = p.i;
+    });
+    for (;;) {
+      const texts = await capBuild(cap, groups);
+      const j = texts.findIndex((t, k) => t.length > pm && groups[k].length > (k ? 1 : 0));
+      if (j < 0) return { groups, texts };
+      const mv = groups[j].pop();
+      if (j + 1 < groups.length) groups[j + 1].unshift(mv);
+      else groups.push([mv]);
+    }
+  }
+  /* B130 (5.7): the bridge's parts command, on the capture page's parts. {} reads the state; {part:k} points the button
+     at an earlier part (to copy it again); {split:true} splits the current part (part 1 gives up its photos, which
+     become parts of their own right after it; a later part with two photos or more becomes two); {skip:true} passes a
+     later part that holds one photo. A part is split when its paste check keeps failing: one bad photo then costs just
+     that photo. */
+  async function mcParts(a) {
+    a = a || {};
+    const P = window.__capParts;
+    if (!P) return { err: 'no-capture' };
+    const M = P.meta;
+    const groups = () => (M ? M.groups : [[]]);
+    const state = extra =>
+      Object.assign(
+        {
+          part: P.cur + 1,
+          n: P.texts.length,
+          parts: P.texts.map((t, j) => ({
+            part: j + 1,
+            len: t.length,
+            photos: (groups()[j] || []).map(x => '#' + x.i + '/' + x.k),
+          })),
+        },
+        extra || {},
+      );
+    const st = document.getElementById('__copyst');
+    if (a.part != null) {
+      if (!Number.isInteger(a.part) || a.part < 1 || a.part > P.texts.length)
+        return { err: 'bad-args', detail: 'part ' + a.part };
+      P.cur = a.part - 1;
+      window.__capWant = null;
+      P.relabel();
+    }
+    let extra = null;
+    if (a.split) {
+      const g = groups()[P.cur] || [];
+      if (!M || (!g.length && P.cur === 0)) return { err: 'single', detail: 'part 1 holds no photos' };
+      if (P.cur > 0 && g.length === 1)
+        return { err: 'single', detail: 'part ' + (P.cur + 1) + ' holds one photo: skip it' };
+      const half = Math.ceil(g.length / 2);
+      const parts = g.length === 1 ? [g] : [g.slice(0, half), g.slice(half)];
+      M.groups.splice(P.cur, 1, ...(P.cur === 0 ? [[]].concat(parts) : parts));
+      P.texts = await capBuild(M.cap, M.groups);
+      window.__capWant = null;
+      P.relabel();
+      if (st) st.textContent = 'SPLIT: ' + P.texts.length + ' parts; copy part ' + (P.cur + 1);
+    } else if (a.skip) {
+      const g = groups()[P.cur] || [];
+      if (!M || P.cur === 0 || g.length !== 1)
+        return { err: 'bad-args', detail: 'skip passes a later part with one photo' };
+      extra = { skipped: '#' + g[0].i + '/' + g[0].k };
+      P.cur = Math.min(P.cur + 1, P.texts.length - 1);
+      window.__capWant = null;
+      P.relabel();
+    }
+    return state(extra);
+  }
   async function mcGroupCapture(a) {
     a = a || {};
     if (!a.run || !a.group) return { err: 'bad-args', detail: 'groupCapture needs run and group' };
@@ -3843,24 +4092,7 @@
     const text = JSON.stringify(cap);
     window.__capText = text;
     gDel(gKey(a.run));
-    document.body.innerHTML = '';
-    const bt = document.createElement('button');
-    bt.id = '__copy';
-    bt.textContent = 'COPY CAPTURE';
-    bt.style.cssText =
-      'position:fixed;left:16px;top:16px;width:260px;height:56px;font:700 18px system-ui;z-index:2147483647;background:#0a7;color:#fff;border:0;border-radius:8px';
-    const st = document.createElement('div');
-    st.id = '__copyst';
-    st.style.cssText = 'position:fixed;left:300px;top:30px;font:16px system-ui;z-index:2147483647';
-    bt.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(text);
-        st.textContent = 'COPIED ' + text.length + ' chars';
-      } catch (e) {
-        st.textContent = 'COPY FAILED: ' + e;
-      }
-    };
-    document.body.append(bt, st);
+    capPage([text], null, null);
     return {
       posts: posts.length,
       comments: Object.values(b.comments).reduce((n, l) => n + l.length, 0),
@@ -3892,8 +4124,9 @@
     groupPost: a => mcGroupPost(a),
     notifs: a => mcNotifs(a),
     groupCapture: a => mcGroupCapture(a),
+    parts: a => mcParts(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.6' }),
+    ping: () => ({ v: '5.7' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which

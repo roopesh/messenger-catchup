@@ -44,7 +44,9 @@
                                      rxHave (B95: WORK's stored x/xw for each rxIds message, none for rxWant's) and
                                      rxFrom "last" when there's no catch-up marker. names (B105, helper 5.5): the
                                      chat's stored shown names that contain ": " (a nickname like "Cy: Night Owl"),
-                                     longest first, at most 20, [] when none, for the reader.
+                                     longest first, at most 20, [] when none, for the reader. partMax (B130, helper
+                                     5.7): the part size, PART_MAX, always; a last line "PARTS: …" says a capture longer
+                                     than it comes in parts (references/troubleshooting.md › Parts).
   catchup.py rx-sync WORK RUNDIR     B95: after a reactions-only import that changed stored messages, bring WORK's copy
                                      of their reactions up to the chunks in RUNDIR (the ones the toast names).
   catchup.py restore-summary WORK RUNDIR BACKUPDIR [DECISIONS] [--dry-run] [--backup=NAME]
@@ -2078,14 +2080,21 @@ def _no_rx(m):
 # titled Happy Dance GIF") isn't what the person wrote. Helper 5.5 stores no text for it; a row stored before (helper 5.4
 # and older kept it as the message's text) is read as having none. Only a row that has an attachment (p, a photo id, or
 # a): a text-only message that reads "3 photos attached" stays as written. The same pattern is in the helper and the page.
+# B129 (#254, helper 5.7): Messenger's label for a photo group, "<Name> sent 4 photos", is read the same way when the name
+# is the row's own sender (SENT_PH is the helper's and the page's too).
 ATT_LABEL = re.compile(
     r"(One|\d+) (images?|photos?|videos?|GIFs?|stickers?|files?|attachments?) attached(?:, titled .*)?"
 )
+SENT_PH = re.compile(r"(.+) sent \d+ photos")
 
 
 def _bare_att(m):
     b = m.get("b")
-    return bool(m.get("p") or m.get("a")) and isinstance(b, str) and bool(ATT_LABEL.fullmatch(" ".join(b.split())))
+    if not (m.get("p") or m.get("a")) or not isinstance(b, str):
+        return False
+    t = " ".join(b.split())
+    s = SENT_PH.fullmatch(t)
+    return bool(ATT_LABEL.fullmatch(t)) or bool(s and s.group(1) == m.get("f"))
 
 
 def _clean(m):
@@ -2278,6 +2287,12 @@ def _older(v, than):  # version strings, number by number ("4.10" isn't used: mi
     return tuple(int(x) for x in v.split(".")) < tuple(int(x) for x in than.split("."))
 
 
+# B130 (#255): the part size, in characters, `scan-args` hands the helper (partMax): a capture longer than this comes over
+# in parts. The probe of Dec 2026 (docs/LEARNINGS.md) and #255 comment 3 (parts up to 750K pasted, a 547K one-GIF part
+# too); references/first-run.md names the same number for a first capture. A part over it with more than one photo splits.
+PART_MAX = 750000
+
+
 def scan_args(work, run, helper, no_backfill=False):
     """`catchup.py scan-args`: every argument step 3's `full` takes from the database (#144). RUNDIR holds meta/chat and
     the photos blocks covering max(lastI - BACKFILL_BEHIND, 3) to lastI (it names any missing; one the page hasn't
@@ -2388,10 +2403,15 @@ def scan_args(work, run, helper, no_backfill=False):
     # B105 (#208, helper 5.5): the chat's shown names that hold ": " (a nickname like "Cy: Night Owl"), longest first, for the
     # reader: a message with no name line of its own can't say where its name ends. Always printed, [] when none.
     out["names"] = _colon_names(work)
+    out["partMax"] = PART_MAX  # B130 (helper 5.7): a capture longer than this comes in parts
     out.update(recheck(work, last, meta.get("caughtUpI"), meta.get("lastFromI"), meta.get("rxSum"), meta.get("rxWant")))
     print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
     if note:
         print(note)
+    print(
+        "PARTS: a capture over %d chars comes in parts (the button reads COPY PART k of n): step 4, "
+        "references/troubleshooting.md › Parts" % PART_MAX
+    )
 
 
 NAMES_MAX = 20  # the shown names scan-args hands the reader (B105)
