@@ -708,13 +708,30 @@ sim('B138: the shipped helper injected over the real 5.2 installed', { s: 15 }, 
     localStorage.setItem('mock_total', '127');
   });
   await p.reload();
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => document.documentElement.dataset.mcHelper === '5.2', null, { timeout: 10000 });
+  const installed = await p.evaluate(() => document.documentElement.dataset.mcHelper);
+  ok(installed === '5.2', 'B138: the installed copy reports 5.2');
+  /* the run's decision: catchup.py helper-check says inject (and the report line), a same-version helper is used */
+  const hcheck = v =>
+    JSON.parse(
+      require('child_process').execFileSync(
+        'python3',
+        [D + 'plugin/skills/refresh/scripts/catchup.py', 'helper-check', v],
+        { cwd: D, encoding: 'utf8' },
+      ),
+    );
+  let hc = hcheck(installed);
   ok(
-    (await p.evaluate(() => document.documentElement.dataset.mcHelper)) === '5.2',
-    'B138: the installed copy reports 5.2',
+    hc.action === 'inject' && hc.line === 'injected helper ' + HV + ' over installed 5.2',
+    'B138: helper-check 5.2 says inject, with the report line (' + JSON.stringify(hc) + ')',
+  );
+  const same = hcheck(HV);
+  ok(
+    same.action === 'use' && !('line' in same),
+    'B138: helper-check ' + HV + ' says use, no line (' + JSON.stringify(same) + ')',
   );
   await countRegs(p);
-  await p.evaluate(HELPER);
+  if (hc.action === 'inject') await p.evaluate(HELPER);
   let r = await bridge(p, 'ping', {});
   await p.waitForTimeout(300);
   let st = await p.evaluate(() => [window.__resWrites, document.documentElement.dataset.mcHelper]);
@@ -732,12 +749,13 @@ sim('B138: the shipped helper injected over the real 5.2 installed', { s: 15 }, 
     'B138: the injected scan over 5.2 found the 2 newer messages (' + JSON.stringify(r) + ')',
   );
   await p.reload();
-  await p.waitForTimeout(800);
+  await p.waitForFunction(() => document.documentElement.dataset.mcHelper === '5.2', null, { timeout: 10000 });
   ok(
     (await p.evaluate(() => document.documentElement.dataset.mcHelper)) === '5.2',
     'B138: after a reload the installed 5.2 is back (each injected step injects again)',
   );
-  await p.evaluate(HELPER);
+  hc = hcheck('5.2');
+  if (hc.action === 'inject') await p.evaluate(HELPER);
   const v = await bridge(p, 'verify', {});
   ok(v && v.ok && v.gap === 0 && v.prefixSame, 'B138: verify through the re-injected copy is ok');
   const c = await bridge(p, 'capture', { base: 54 });

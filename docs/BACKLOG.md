@@ -15,6 +15,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | B140 | P2 | bug | A scan stalls at the top (about 75 loaded, no spinner) while a wheel scroll still loads older messages (#272); awaiting the owner's pick |
 | B141 | P2 | bug | Typing in a reply box stalls on every key while photos pack in the same tab (#273); decided (C): the owner builds it themselves, Claude builds nothing |
 | B142 | P3 | bug | The replies skill (and reply-check) keeps using an older installed helper: only a refresh injects the shipped one over it (#276) |
+| B143 | P3 | bug | Sim cases wait a fixed time after a load, then assert the helper is running (HP2, A and others): a timing dependency to make deterministic (#278) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -51,6 +52,11 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Tier:** Small (skill text and a test). **Not decided yet.**
 - **Seen:** from v1.98.0 (B138) a refresh run checks the installed helper with `catchup.py helper-check` and injects the shipped copy over an older one. The replies skill has no `catchup.py`, so a reply run (and reply-check, which hands to it) still uses an older installed helper as is, with the same exposure as #274 (approved replies refused on a stale helper).
 - **Expected:** a reply run injects the shipped helper over an older installed one too, or says which Chrome to update. Fix idea: the compare as text in the replies `SKILL.md` (number by number against its own copy of `helper.user.js`), or a small script.
+
+### B143 · P3 · Sim cases wait a fixed time, then assert (#278)
+- **Tier:** Small (tests only). **Not decided yet.**
+- **Seen (Dec 31, B138 fix round):** `tests/sim.js` case `HP2: an injected helper takes over from an older one` does `await p.waitForTimeout(600)` and then asserts `data-mc-helper === '2.1'`; case `A` waits 800 ms after a load and asserts `data-mc-helper`. A wait-then-assert on a fixed time is a timing dependency, a bug in the test (CLAUDE.md: A failing test is never ignored).
+- **Expected:** each waits for its condition (`p.waitForFunction(() => document.documentElement.dataset.mcHelper === …, null, { timeout: 10000 })`) and then asserts; every sim case built the same way is fixed with it. The short waits that prove something does not happen stay.
 
 ## Risks
 
