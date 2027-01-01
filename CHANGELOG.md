@@ -2,6 +2,21 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.99.0] - 2027-01-01
+**A scan and the verify turn the mouse wheel when Messenger answers only that** (B140 #272). MINOR. Page 12.2 (only the generated helper version and jump bookmarklet), helper 5.9.
+
+### Fixed
+- **B140 (#272), a scan, the verify after the reload, `people` and a jump stall at the top of what has loaded in a chat whose history answers only wheel input.** Live (helper 5.2, Dec 24 to Jan 1): `full` failed with `err:"stalled"` at about 75 to 135 messages loaded, `stallAt {scrollTop:0, spinner:false}`, after 1 to 3 nudges, while a script turning the wheel (`deltaY -800` plus `scrollBy(0,-800)`) loaded hundreds of older messages in the same tab; since Dec 31 the verify after the reload stalled the same way (windows of 100 to 180), and a wheel pre-scroll stopped helping above about 130 messages. Helper 5.9 sends a wheel turn (a `WheelEvent` with `deltaY -800`, with the page's window as `view` when the helper's sandbox allows it, plus `scrollBy(0,-800)`) when the list goes quiet at the top (every 2nd quiet step: nothing new, no movement, no spinner) and with each scan nudge. Once a turn has brought older messages, it keeps turning the wheel every 0.7 s while the list is within 3 screens of the top, for the rest of that command. It is in `mcScan` (the main loop, the recheck step, the reactions read again by id), `mcVerify` (both passes share one state), `mcPeople` and `mcJump` (its own inline copy, so the jump bookmarklet stays self-contained). The scan, verify and people results carry `wheel: {on, turns}`. A chat whose top loads by scrolling never turns wheel mode on. Not changed: groups, `quoteFurther`, `bring`, `capture`, the scan's stall, top and nudge rules, and the run's steps (`SKILL.md`, `catchup.py`).
+- **The release alone does not put 5.9 on the owner's run Chrome.** Its installed helper is still 5.2 (Tampermonkey has not taken an update), and a run reaches 5.9 only by an update or by injecting the shipped copy (B138's `helper-check`, which scheduled runs skip today: #279). The live check stays open in BACKLOG L1.
+
+### Tests
+- `tests/mock/messenger.html`: `mock_stall=wheel` (older history loads only on a wheel turn up at the top; no spinner; scrolling by script asks for nothing).
+- `tests/sim.js`, five `B140:` cases: a scan over a wheel-only top, rechecks included (79 new, gap 0, 20 reactions read again); the verify after the reload (60, gap 0, prefix the same); `full` through scan, reload, verify and capture on 180 messages (a window of 173); `people` (in Tampermonkey's sandbox mode) and a jump up a wheel-only chat; and a control: a normal chat scans the same and the wheel mode stays off. All five fail on helper 5.8.
+- `tests/test_tools.py`: `references/helper.md` › Scan results names `wheel` and "helper 5.9, B140".
+
+### Docs
+- `docs/STATUS.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` (B140), `plugin/skills/refresh/references/helper.md` (the `wheel` field, Versions), `docs/BACKLOG.md` (B140 removed; an L1 live check), `docs/plans/B140.md`.
+
 ## [1.98.0] - 2026-12-31
 **A run injects the shipped helper over an older installed one** (B138 #269, #274). MINOR. Page 12.1 and helper 5.8 are unchanged.
 
