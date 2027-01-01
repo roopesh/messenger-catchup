@@ -1608,7 +1608,7 @@ async function pipeline() {
   if (n62 && n62.conv) {
     /* a redraw (new data, a tab click) rebuilds Summary off the page: the hosts it registers still close each other */
     await p.evaluate(() => renderSummary());
-    await p.click('#v-summary article.cv[data-conv="' + n62.conv + '"] details.thr > summary');
+    await p.click('#v-summary article.cv[data-conv="' + n62.conv + '"] details.thr > summary > .thr-lab');
     ok(
       await until(
         p,
@@ -1632,7 +1632,7 @@ async function pipeline() {
   const two62 = await p.$$eval('#v-summary .item.mention', its =>
     its
       .filter(d => /two places/.test(d.textContent))
-      .flatMap(d => [...d.querySelectorAll('details.thr > summary')].map(x => x.textContent)),
+      .flatMap(d => [...d.querySelectorAll('details.thr > summary > .thr-lab')].map(x => x.textContent)),
   );
   const t62 = await p.evaluate(() => S.summary.convs.slice(0, 2).map(c => convTitle(c.id)));
   ok(
@@ -2351,10 +2351,11 @@ async function texts(p) {
   t.summary = await p.$eval('#v-summary', e => e.innerText);
   sig.summaryCards = await p.$eval('#v-summary', e => {
     /* .thr-close: new in v1.27.0; Needs you threads new and the card heads' reply row gone in v1.51.0 (B62); Mark read
-       under each card's title and Mark caught up at the bottom new in v1.82.0 (F50); the Sort row new in v1.92.0 (F58) */
+       under each card's title and Mark caught up at the bottom new in v1.82.0 (F50); the Sort row new in v1.92.0 (F58);
+       Mark read on the "Show the thread" line new in v1.97.0 (F62) */
     const hid = [
       ...e.querySelectorAll(
-        '.msgs, .ctx, .thr-close, .item.mention details.thr, .cv-head .cv-act, .rd-row, .caught-bot, .seg.sort',
+        '.msgs, .ctx, .thr-close, .item.mention details.thr, .cv-head .cv-act, .rd-row, .caught-bot, .seg.sort, details.thr > summary button.mread',
       ),
     ];
     hid.forEach(x => (x.style.display = 'none'));
@@ -3293,7 +3294,7 @@ async function messagesView() {
       PACK_TEXT && !!(await p.$('#v-summary article.cv[data-conv="lend"] .ctx .pics img')),
     "B40: the summary's card shows the context block too, text and photo",
   );
-  await p.click('#v-summary article.cv[data-conv="packs"] details.thr > summary');
+  await p.click('#v-summary article.cv[data-conv="packs"] details.thr > summary > .thr-lab');
   await p.waitForTimeout(200);
   const thr = await p.evaluate(() => {
     const t = document.querySelector('#v-summary article.cv[data-conv="packs"] details.thr');
@@ -3325,7 +3326,7 @@ async function messagesView() {
   ok(
     await p.$eval(
       '#v-summary article.cv[data-conv="packs"] details.thr',
-      d => !d.open && d.querySelector('summary').textContent.startsWith('Show the thread'),
+      d => !d.open && d.querySelector('summary > .thr-lab').textContent.startsWith('Show the thread'),
     ),
     'TH2: "Close the thread" closes it, and the top control reads "Show the thread" again',
   );
@@ -3344,10 +3345,10 @@ async function messagesView() {
       };
     });
   const closed0 = await where();
-  await p.click(LEND + ' details.thr > summary');
+  await p.click(LEND + ' details.thr > summary > .thr-lab');
   await p.waitForTimeout(150);
   const opened = await where();
-  await p.click(LEND + ' details.thr > summary');
+  await p.click(LEND + ' details.thr > summary > .thr-lab');
   await p.waitForTimeout(150);
   const closed1 = await where();
   ok(
@@ -3369,7 +3370,7 @@ async function messagesView() {
   /* TH5: closing a thread taller than the screen from its end brings the card back, not wherever the next cards slid to */
   await p.setViewportSize({ width: 900, height: 420 });
   const PK = '#v-summary article.cv[data-conv="packs"]';
-  await p.click(PK + ' details.thr > summary');
+  await p.click(PK + ' details.thr > summary > .thr-lab');
   await p.waitForTimeout(150);
   await p.$eval(PK + ' button.thr-close', b => b.scrollIntoView({ block: 'end' }));
   await p.waitForTimeout(100);
@@ -3378,7 +3379,7 @@ async function messagesView() {
   const back = await p.evaluate(sel => {
     const nav = document.querySelector('nav.tabs').getBoundingClientRect().bottom;
     const a = document.querySelector(sel).getBoundingClientRect();
-    const s = document.querySelector(sel + ' details.thr > summary').getBoundingClientRect();
+    const s = document.querySelector(sel + ' details.thr > summary > .thr-lab').getBoundingClientRect();
     return {
       nav: Math.round(nav),
       top: Math.round(a.top),
@@ -3572,6 +3573,340 @@ async function messagesView() {
   });
   ok(!!at5, 'B93: its Show #5 opens #5 in its own conversation');
   ok(p.errors.length === 0, 'B93: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  /* B139 (#270): a message the build set to no link on purpose (threading.roots) opens a new topic: no "Just before"
+     over it, in Threaded and on the Summary cards; unreviewed openers keep it */
+  const b139Ctx = p =>
+    p.evaluate(() => ({
+      thread: Object.fromEntries(
+        [...document.querySelectorAll('#msgs details.conv')].map(d => {
+          const c = d.querySelector(':scope > .ctx');
+          return [d.dataset.conv, c ? c.querySelector('.lab').textContent : null];
+        }),
+      ),
+      cards: Object.fromEntries(
+        [...document.querySelectorAll('#v-summary article.cv')].map(a => {
+          const c = a.querySelector(':scope > .ctx');
+          return [a.dataset.conv, c ? c.querySelector('.lab').textContent : null];
+        }),
+      ),
+    }));
+  const rootPage = async roots => {
+    const q = await viewPage({
+      tweak: V => {
+        V.msgs[11].t = 'Fri 9:07 AM'; /* "Boots" (t2) starts at #12, 9:12: 5 minutes after #11 */
+        V.th.roots = roots;
+      },
+    });
+    await q.click('#lay-thread');
+    for (const c of ['t1', 't2']) await convSet(q, c, true);
+    await q.evaluate(() => renderSummary());
+    await until(q, () => document.querySelector('#v-summary article.cv[data-conv="t2"]'));
+    return q;
+  };
+  p = await rootPage([12]);
+  const r1 = await b139Ctx(p);
+  ok(
+    r1.thread.t2 === null && /^Just before, in “Trail conditions”/.test(r1.thread.t1 || ''),
+    'B139-1: Threaded shows no "Just before" over a conversation whose opener is in roots, and keeps it over an unreviewed one (' +
+      JSON.stringify(r1.thread) +
+      ')',
+  );
+  ok(
+    r1.cards.t2 === null && /^Just before, in “Trail conditions”/.test(r1.cards.t1 || ''),
+    'B139-2: the Summary cards do the same (' + JSON.stringify(r1.cards) + ')',
+  );
+  await p.context().close();
+  /* a root that isn't its conversation's first message changes nothing: "Boots" (#12, #13...) keeps its line */
+  p = await rootPage([13]);
+  const r3 = await b139Ctx(p);
+  ok(
+    /^Just before, in “Water filters”/.test(r3.thread.t2 || '') && /^Just before/.test(r3.cards.t2 || ''),
+    "B139-3: a root that is not the conversation's first message changes nothing (" + JSON.stringify(r3) + ')',
+  );
+  ok(p.errors.length === 0, 'B139: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+}
+
+/* F62 (#271): Mark read on the "Show the thread (N)" line of a Summary card, and on the thread lines under Needs you.
+   The label sits in span.thr-lab; a click on the button marks (or unmarks) the conversation and never opens or closes
+   the thread. No waitForTimeout: every wait is on a DOM or runtime condition. */
+async function threadLineRead() {
+  const ids = 'abcdefg'.split('');
+  const mem = Object.fromEntries(ids.map((id, k) => [id, range(k * 5, k * 5 + 4, i => i)]));
+  const seedPage = async (titles, mentions) => {
+    const p = await open(SEED());
+    await paste(p, JSON.stringify(cap(range(0, 34))));
+    await p.evaluate(
+      ([ids, mem, titles, mentions]) => {
+        __rt.write('threading/current', {
+          convs: ids.map(id => ({ id, title: titles[id], members: mem[id] })),
+          links: {},
+          to: 34,
+          note: '',
+        });
+        __rt.write('summary/current', {
+          version: 2,
+          convs: ids
+            .slice()
+            .reverse()
+            .map(id => ({
+              id,
+              tag: '',
+              synopsis: mem[id].map(i => ['Point about message ' + i + ' in topic ' + id, [i]]),
+              outcome: '',
+              key: [],
+            })),
+          open: [],
+          answered: [],
+          deals: [],
+          mentions,
+          toI: 34,
+          generatedAt: 'now',
+        });
+      },
+      [ids, mem, titles, mentions],
+    );
+    await p.click('nav a[data-tab="summary"]');
+    await until(
+      p,
+      () => !document.getElementById('v-summary').hidden && document.querySelector('#v-summary article.cv'),
+    );
+    return p;
+  };
+  const CARD = '#v-summary article.cv[data-conv="a"]';
+  const LINE = CARD + ' details.thr > summary';
+  const readOf = p => p.evaluate(() => __rt.get('meta/read') || {});
+  const topics = Object.fromEntries(ids.map(id => [id, 'Topic ' + id]));
+  let p = await seedPage(topics, []);
+  /* F62-1: the line holds its label in a span and a Mark read beside it; the button marks, the thread stays closed */
+  const line = await p.evaluate(sel => {
+    const s = document.querySelector(sel);
+    const b = s.querySelector(':scope > button.mread');
+    return {
+      lab: (s.querySelector(':scope > span.thr-lab') || {}).textContent,
+      btn: b && b.textContent,
+      aria: b && b.getAttribute('aria-label'),
+      after: !!b && !!(s.querySelector(':scope > span.thr-lab').compareDocumentPosition(b) & 4),
+    };
+  }, LINE);
+  ok(
+    line.lab === 'Show the thread (5)' && line.btn === 'Mark read' && line.aria === 'Mark read: Topic a' && line.after,
+    'F62-1: a Summary card\'s "Show the thread (5)" line has Mark read beside the label (' + JSON.stringify(line) + ')',
+  );
+  await p.click(LINE + ' > button.mread');
+  ok(
+    (await until(p, () => (__rt.get('meta/read') || {}).a === 4)) &&
+      (await until(p, () => document.querySelector('#v-summary details.readgrp article.cv[data-conv="a"]'))),
+    "F62-1: the line's Mark read writes meta/read.a = 4 and folds the card into Read (1)",
+  );
+  ok(
+    await p.evaluate(() => {
+      const t = document.querySelector('#v-summary article.cv[data-conv="a"] details.thr');
+      return !t.open && !S.openThr.has('a');
+    }),
+    'F62-1: the click did not open the thread',
+  );
+  await p.click('details.readgrp[data-read="sum"] > summary');
+  const RL = 'details.readgrp[data-read="sum"] article.cv[data-conv="a"] details.thr > summary';
+  const inRead = await until(
+    p,
+    sel => {
+      const b = document.querySelector(sel + ' > button.mread');
+      return b && { btn: b.textContent, lab: document.querySelector(sel + ' > .thr-lab').textContent };
+    },
+    RL,
+  );
+  ok(
+    inRead && inRead.btn === 'Mark unread' && inRead.lab === 'Show the thread (5)',
+    'F62-1: in Read (1) the line reads "Show the thread (5)" with Mark unread (' + JSON.stringify(inRead) + ')',
+  );
+  await p.click(RL + ' > button.mread');
+  ok(
+    (await until(p, () => (__rt.get('meta/read') || {}).a === undefined)) &&
+      (await until(p, () => document.querySelector('#v-summary article.cv[data-conv="a"]:not(.x)'))) &&
+      (await until(p, () => !document.querySelector('#v-summary details.readgrp article.cv[data-conv="a"]'))),
+    "F62-1: the line's Mark unread deletes meta/read.a and the card comes back",
+  );
+  ok(
+    await p.evaluate(() => {
+      const t = document.querySelector('#v-summary article.cv[data-conv="a"] details.thr');
+      return !t.open && !S.openThr.has('a');
+    }),
+    'F62-1: and its thread is still closed',
+  );
+  /* F62-2: the label still opens and closes the thread, and the button stays on the line both ways */
+  await p.click(LINE + ' > .thr-lab');
+  const opened = await until(
+    p,
+    sel => {
+      const t = document.querySelector(sel + ' details.thr[open]');
+      const l = t && t.querySelector(':scope > summary > .thr-lab').textContent;
+      return (
+        l === 'Hide the thread' &&
+        t.querySelector(':scope > .thr-end') && {
+          lab: t.querySelector(':scope > summary > .thr-lab').textContent,
+          btn: !!t.querySelector(':scope > summary > button.mread'),
+          endBtn: [...t.querySelectorAll(':scope > .thr-end button')].map(b => b.textContent).join('|'),
+        }
+      );
+    },
+    CARD,
+  );
+  ok(
+    opened && opened.lab === 'Hide the thread' && opened.btn && opened.endBtn === 'Close the thread|Mark read',
+    'F62-2: clicking the label opens the thread ("Hide the thread"), the line keeps its button, the end has its own ' +
+      JSON.stringify(opened),
+  );
+  await p.click(LINE + ' > .thr-lab');
+  const shut = await until(
+    p,
+    sel => {
+      const t = document.querySelector(sel + ' details.thr:not([open])');
+      const l = t && t.querySelector(':scope > summary > .thr-lab').textContent;
+      return l === 'Show the thread (5)' ? l : null;
+    },
+    CARD,
+  );
+  ok(shut === 'Show the thread (5)', 'F62-2: clicking the label again closes it and restores "Show the thread (5)"');
+  /* F62-3: from the keyboard, Enter on the button marks and the thread stays closed */
+  await p.focus(LINE + ' > button.mread');
+  await p.keyboard.press('Enter');
+  ok(
+    (await until(p, () => (__rt.get('meta/read') || {}).a === 4)) &&
+      (await p.evaluate(() => !S.openThr.has('a'))) &&
+      !(await p.$(CARD + ' details.thr[open]')),
+    "F62-3: Enter on the line's Mark read marks the conversation and leaves the thread closed",
+  );
+  ok(p.errors.length === 0, 'F62: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  /* F62-4: the thread lines under Needs you have it too, named when an item cites two conversations */
+  p = await seedPage(topics, [
+    { note: 'Ping about b', refs: [[7]] },
+    { note: 'Two places', refs: [[12], [17]] },
+  ]);
+  const NEED = '#v-summary .item.mention';
+  const needs = await p.$$eval(NEED, its =>
+    its.map(d => ({
+      note: d.textContent.slice(0, 20),
+      lines: [...d.querySelectorAll('details.thr > summary')].map(s => ({
+        lab: (s.querySelector(':scope > span.thr-lab') || {}).textContent,
+        btn: (s.querySelector(':scope > button.mread') || {}).textContent,
+      })),
+    })),
+  );
+  ok(
+    needs.length === 2 &&
+      needs[0].lines.length === 1 &&
+      needs[0].lines[0].lab === 'Show the thread (5)' &&
+      needs[0].lines[0].btn === 'Mark read' &&
+      needs[1].lines.length === 2 &&
+      needs[1].lines.every(l => /^Show the thread: Topic [cd] \(5\)$/.test(l.lab) && l.btn === 'Mark read'),
+    'F62-4: each thread line under Needs you has a Mark read, named lines included (' + JSON.stringify(needs) + ')',
+  );
+  const N1 = NEED + ':nth-of-type(1) details.thr > summary';
+  await p.click(NEED + ' details.thr > summary > button.mread');
+  ok(
+    await until(p, () => (__rt.get('meta/read') || {}).b === 9),
+    "F62-4: a Needs you line's Mark read writes meta/read.b",
+  );
+  const after = await until(p, () => {
+    const s = document.querySelector('#v-summary .item.mention details.thr > summary');
+    const b = s && s.querySelector(':scope > button.mread');
+    return (
+      b &&
+      b.textContent === 'Mark unread' && {
+        open: s.parentElement.open,
+        lab: s.querySelector(':scope > .thr-lab').textContent,
+        items: document.querySelectorAll('#v-summary .item.mention').length,
+      }
+    );
+  });
+  ok(
+    after && !after.open && after.lab === 'Show the thread (5)' && after.items === 2,
+    'F62-4: the item stays under Needs you, its line stays closed and now reads Mark unread (' +
+      JSON.stringify(after) +
+      ')',
+  );
+  await p.click(NEED + ' details.thr > summary > button.mread');
+  ok(
+    await until(p, () => (__rt.get('meta/read') || {}).b === undefined),
+    "F62-4: the Needs you line's Mark unread deletes meta/read.b",
+  );
+  /* opening a Needs you thread by its label still works, with its button kept */
+  await p.click(NEED + ' details.thr > summary > .thr-lab');
+  const nOpen = await until(p, () => {
+    const t = document.querySelector('#v-summary .item.mention details.thr[open]');
+    const l = t && t.querySelector(':scope > summary > .thr-lab').textContent;
+    return l === 'Hide the thread' && { lab: l, btn: !!t.querySelector(':scope > summary > button.mread') };
+  });
+  ok(
+    nOpen && nOpen.lab === 'Hide the thread' && nOpen.btn,
+    'F62-4: a Needs you thread still opens by its label and keeps its button (' + JSON.stringify(nOpen) + ')',
+  );
+  ok(p.errors.length === 0, 'F62-4: no page errors ' + JSON.stringify(p.errors));
+  await p.context().close();
+
+  /* F62-5: the line offers Mark read by the same rule as the card's head: wherever the head has one, the line has one,
+     and wherever it doesn't, neither does the line (a marker part way through the chat, and a marked card) */
+  p = await seedPage(topics, []);
+  await p.evaluate(() => __rt.write('meta/chat', Object.assign({}, __rt.get('meta/chat'), { caughtUpI: 17 })));
+  const same = await until(p, () => {
+    const cards = [...document.querySelectorAll('#v-summary article.cv')];
+    return (
+      S.meta.caughtUpI === 17 &&
+      cards.length && {
+        cards: cards.map(c => c.dataset.conv).join(''),
+        differ: cards
+          .filter(
+            c =>
+              !!c.querySelector(':scope > .cv-head button.mread') !==
+              !!c.querySelector('details.thr > summary > button.mread'),
+          )
+          .map(c => c.dataset.conv),
+        heads: cards.filter(c => c.querySelector(':scope > .cv-head button.mread')).length,
+      }
+    );
+  });
+  ok(
+    same && same.differ.length === 0 && same.heads > 0,
+    'F62-5: the line has Mark read exactly where the card head has it, with the catch-up marker at #17 (' +
+      JSON.stringify(same) +
+      ')',
+  );
+  await p.evaluate(() => __rt.write('meta/chat', Object.assign({}, __rt.get('meta/chat'), { caughtUpI: 34 })));
+  const none = await until(
+    p,
+    () => S.meta.caughtUpI === 34 && document.querySelectorAll('#v-summary article.cv').length === 0,
+  );
+  ok(
+    none && !(await p.$('#v-summary details.thr > summary > button.mread')),
+    'F62-5: with the marker at the newest message there is no thread line, and no stray Mark read',
+  );
+  await p.context().close();
+
+  /* F62-6: a named Needs you line with a long title at 390 px: nothing scrolls sideways, the button is in view */
+  const long = Object.fromEntries(
+    ids.map(id => [id, 'A very long conversation title about ' + id + ' that would not fit on one phone line at all']),
+  );
+  p = await seedPage(long, [{ note: 'Two places', refs: [[12], [17]] }]);
+  await p.setViewportSize({ width: 390, height: 800 });
+  const narrow = await until(p, () => {
+    const b = document.querySelector('#v-summary .item.mention details.thr > summary > button.mread');
+    if (!b) return null;
+    const r = b.getBoundingClientRect();
+    const e = document.scrollingElement;
+    return { sw: e.scrollWidth, cw: e.clientWidth, left: Math.round(r.left), right: Math.round(r.right) };
+  });
+  ok(
+    narrow && narrow.sw <= narrow.cw && narrow.left >= 0 && narrow.right <= narrow.cw,
+    'F62-6: at 390 px a long named Needs you line wraps, its Mark read is in view, nothing scrolls sideways (' +
+      JSON.stringify(narrow) +
+      ')',
+  );
+  ok(p.errors.length === 0, 'F62-6: no page errors ' + JSON.stringify(p.errors));
   await p.context().close();
 }
 
@@ -12330,7 +12665,7 @@ async function crossReply() {
     location.hash = '#summary';
   });
   await p.waitForTimeout(200);
-  await p.click('#v-summary article.cv[data-conv="t5"] details.thr > summary');
+  await p.click('#v-summary article.cv[data-conv="t5"] details.thr > summary > .thr-lab');
   await p.waitForTimeout(200);
   ok(
     (await p
@@ -25268,7 +25603,7 @@ async function markReadKeep() {
 
   // B123 (#246): the opened thread ends with Close the thread and its own Mark read, which marks it like the one on top
   p = await seedPage();
-  await p.click('#v-summary article.cv[data-conv="a"] details.thr > summary');
+  await p.click('#v-summary article.cv[data-conv="a"] details.thr > summary > .thr-lab');
   await until(p, () => document.querySelector('#v-summary article.cv[data-conv="a"] details.thr[open] .thr-end'));
   const end = await p.evaluate(() => {
     const t = document.querySelector('#v-summary article.cv[data-conv="a"] details.thr');
@@ -25289,7 +25624,7 @@ async function markReadKeep() {
     "B123: the thread's own Mark read marks the conversation read (meta/read.a = 4) and folds it into Read (1)",
   );
   await p.click('details.readgrp[data-read="sum"] > summary');
-  await p.click('details.readgrp[data-read="sum"] article.cv[data-conv="a"] details.thr > summary');
+  await p.click('details.readgrp[data-read="sum"] article.cv[data-conv="a"] details.thr > summary > .thr-lab');
   const back = await until(p, () => {
     const b = document.querySelector(
       'details.readgrp[data-read="sum"] article.cv[data-conv="a"] details.thr > .thr-end button.mread',
@@ -27362,6 +27697,7 @@ const SECTIONS = {
   caughtUp,
   markRead,
   markReadKeep,
+  threadLineRead,
   photoSwipe,
   sumSort,
   oneCount,

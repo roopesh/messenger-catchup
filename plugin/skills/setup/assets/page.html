@@ -1864,7 +1864,12 @@
     color: var(--accent);
     font-weight: 600;
     font-size: 0.92rem;
-    width: max-content;
+    width: fit-content;
+    max-width: 100%;
+  }
+  details.thr > summary button.mread {
+    margin-left: 10px;
+    vertical-align: 1px;
   }
   details.thr > summary::-webkit-details-marker {
     display: none;
@@ -3728,7 +3733,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "12.0";
+  const PAGE_VERSION = "12.1";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -6410,7 +6415,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   }
   /* B93: the chat's message just before a conversation's first message, when that message has no link and came at
      most NEAR_MS after it, from another conversation (or none): a conversation built before the build flagged these
-     can start mid-thought. Shown fainter than a real link, as "Just before". */
+     can start mid-thought. Shown fainter than a real link, as "Just before". Not for a message in threading.roots
+     (B139, #270): the build set its link to null on purpose, a new topic, so ctxLine skips this for it. */
   const NEAR_MS = 5 * 60e3;
   function justBefore(mem) {
     const m0 = S.byI.get(mem[0]);
@@ -6426,7 +6432,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const lk = ((S.threading || {}).links || {})[mem[0]];
     const linked = lk && lk[0] != null;
     const reply = !linked && m0 && m0.r && (m0.q || m0.pl || m0.pmid);
-    const near = !linked && !reply ? justBefore(mem) : null;
+    /* B139 (#270): a message the build set to no link on purpose opens a new topic: nothing is shown above it */
+    const root = ((S.threading || {}).roots || []).includes(mem[0]);
+    const near = !linked && !reply && !root ? justBefore(mem) : null;
     if (linked ? mem.includes(lk[0]) : !reply && !near) return null;
     const p = linked ? S.byI.get(lk[0]) : near;
     const box = el("div", near ? "ctx near" : "ctx");
@@ -6620,7 +6628,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     /* an item whose messages are in several conversations names each thread */
     const label = "Show the thread" + (named ? ": " + convTitle(conv) : "") + " (" + mem.length + ")";
     const thr = el("details", "thr");
-    const ts = el("summary", null, label);
+    /* F62: the label sits in a span, so the Mark read beside it survives the label changing with the open state */
+    const ts = el("summary");
+    const tl = el("span", "thr-lab", label);
+    ts.append(tl);
+    if (canRead(conv) || isRead(conv)) ts.append(readBtn(conv, convTitle(conv)));
     thr.append(ts);
     let built = null;
     const key = "n:" + conv;
@@ -6644,10 +6656,10 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         build();
         thrOnly(conv, thr);
         S.openThr.add(key);
-        ts.textContent = "Hide the thread" + (named ? ": " + convTitle(conv) : "");
+        tl.textContent = "Hide the thread" + (named ? ": " + convTitle(conv) : "");
       } else {
         S.openThr.delete(key);
-        ts.textContent = label;
+        tl.textContent = label;
       }
     });
     if (S.openThr.has(key)) thr.open = true;
@@ -6715,7 +6727,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     if (cx) d.append(cx, cxHome);
     /* thread (built lazily): it opens in place at full length, with a second close control at its end */
     const thr = el("details", "thr");
-    const ts = el("summary", null, "Show the thread (" + mem.length + ")");
+    /* F62: the label sits in a span, with Mark read beside it (a click on the button marks, it doesn't fold the thread) */
+    const ts = el("summary");
+    const tl = el("span", "thr-lab", "Show the thread (" + mem.length + ")");
+    ts.append(tl);
+    if (canRead(c.id) || isRead(c.id)) ts.append(readBtn(c.id, convTitle(c.id)));
     thr.append(ts);
     let built = null;
     let closing = false;
@@ -6752,11 +6768,11 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         if (cx) built.before(cx);
         thrOnly(c.id, thr);
         S.openThr.add(c.id);
-        ts.textContent = "Hide the thread";
+        tl.textContent = "Hide the thread";
       } else {
         if (cx) cxHome.before(cx);
         S.openThr.delete(c.id);
-        ts.textContent = "Show the thread (" + mem.length + ")";
+        tl.textContent = "Show the thread (" + mem.length + ")";
         if (closing) backToCard();
       }
       closing = false;
@@ -16350,7 +16366,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
   /* the helper this page shipped with: npm run sync writes it from assets/helper.user.js's @version. A Chrome is
      behind when its helper is older than this or than versions.helper, whichever is higher: versions.helper is
      written by Claude, and a stale one (v1.35.0 refreshes wrote 2.1 while shipping 2.3) hid every notice. */
-  const HELPER_VERSION = "5.7";
+  const HELPER_VERSION = "5.8";
   const VERSIONS_FRESH_DAYS = 30; /* a Chrome not used for a refresh in 30 days is left out */
   const NO_NAME = "Chrome"; /* the key a run writes when list_connected_browsers gives no name: any of the named ones */
   const INSTALL_DOCS = "https://github.com/roopesh/messenger-catchup#install";
