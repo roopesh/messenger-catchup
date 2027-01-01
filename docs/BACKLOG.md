@@ -12,9 +12,10 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
-| B138 | P1 | bug | A Chrome whose helper is older than the skill's (5.2 against 5.6) runs old code: a 101-message scan failed on Dec 20 (#269) and 2 replies were refused on Dec 25 (#274); decided (A): inject the current helper when a Chrome's is older |
 | B140 | P2 | bug | A scan stalls at the top (about 75 loaded, no spinner) while a wheel scroll still loads older messages (#272); awaiting the owner's pick |
 | B141 | P2 | bug | Typing in a reply box stalls on every key while photos pack in the same tab (#273); decided (C): the owner builds it themselves, Claude builds nothing |
+| B142 | P3 | bug | The replies skill (and reply-check) keeps using an older installed helper: only a refresh injects the shipped one over it (#276) |
+| B143 | P3 | bug | Sim cases wait a fixed time after a load, then assert the helper is running (HP2, A and others): a timing dependency to make deterministic (#278) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -39,10 +40,6 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Decided (owner, Dec 11): A, report it to Anthropic**; the report was sent on Dec 11. Scheduled runs are going again since Dec 12 on a `send_later` chain (about every 57 minutes). Open until Anthropic answers or a fix lands.
 - **Workaround:** refresh in an interactive session.
 
-### B138 · P1 · A Chrome with an older helper runs old code (#269, #274)
-- **Tier:** Small for the build (refresh skill text and a test). **Decided (owner): A.** The owner updates the Chrome now (one click on the latest `helper.user.js`); the build makes a run that finds an installed helper older than the one the skill ships inject the current copy for that run.
-- **Seen:** since Dec 20 the runs use a second Chrome whose helper is 5.2 (latest 5.6), so it misses every fix since Nov 30. Dec 20 (#269): the main chat's 101-message scan failed (verify off, then stalled twice); `notifs` has no `seen`; the reactions digest form differs. Dec 25 (#274): `jump` opened Reply on another message, so two approved replies were refused with `wrong-reply-target` (the bar check caught it; nothing wrong was posted). Whether #274 happens on 5.6 is unproven.
-
 ### B140 · P2 · A scan stalls at the top while a wheel scroll still loads (#272)
 - **Tier:** Big (helper release). **Awaiting the owner's pick** on the board (recommended A: turn the wheel when the top goes quiet, then keep using it).
 - **Seen (Dec 24, helper 5.2):** `full` failed with `err:"stalled"` three runs in a row: about 75 messages loaded, 3 nudges, `stallAt {scrollTop:0, spinner:false}`, about 80 messages short of the stops. In the same tab a script turning the wheel up and calling `scrollBy(0,-800)` every 400 ms loaded about 390 older messages in 25 s. It began after a 25-minute history scroll in that Chrome. The helper in that Chrome was 5.2, so B138 comes first: whether the current helper stalls the same way is unproven.
@@ -50,6 +47,16 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 ### B141 · P2 · Typing stalls while photos pack (#273)
 - **Tier:** none for Claude. **Decided (owner): C, and they build it themselves:** move the pack's JSON and photo work to a background worker. Claude builds nothing for this item.
 - **Seen (Dec 23, 1:58 PM, page 11.9):** every keystroke in a reply box stalled while the same tab packed photos (98 + 20, about 21 MB): `JSON.stringify` of the pack, `res.json()` of the read-back, `b64Bytes()` and `createImageBitmap`/canvas per preview, none of it yielding; nothing pauses packing while a reply box is focused.
+
+### B142 · P3 · The replies skill keeps using an older installed helper (#276)
+- **Tier:** Small (skill text and a test). **Not decided yet.**
+- **Seen:** from v1.98.0 (B138) a refresh run checks the installed helper with `catchup.py helper-check` and injects the shipped copy over an older one. The replies skill has no `catchup.py`, so a reply run (and reply-check, which hands to it) still uses an older installed helper as is, with the same exposure as #274 (approved replies refused on a stale helper).
+- **Expected:** a reply run injects the shipped helper over an older installed one too, or says which Chrome to update. Fix idea: the compare as text in the replies `SKILL.md` (number by number against its own copy of `helper.user.js`), or a small script.
+
+### B143 · P3 · Sim cases wait a fixed time, then assert (#278)
+- **Tier:** Small (tests only). **Not decided yet.**
+- **Seen (Dec 31, B138 fix round):** `tests/sim.js` case `HP2: an injected helper takes over from an older one` does `await p.waitForTimeout(600)` and then asserts `data-mc-helper === '2.1'`; case `A` waits 800 ms after a load and asserts `data-mc-helper`. A wait-then-assert on a fixed time is a timing dependency, a bug in the test (CLAUDE.md: A failing test is never ignored).
+- **Expected:** each waits for its condition (`p.waitForFunction(() => document.documentElement.dataset.mcHelper === …, null, { timeout: 10000 })`) and then asserts; every sim case built the same way is fixed with it. The short waits that prove something does not happen stay.
 
 ## Risks
 
@@ -170,6 +177,7 @@ What's left of R13 (closed in v1.35.1): the owner's decided option E + S (Nov 21
 
 ### L1 · P3 · Live checks still to do
 Gathered from finished items when they were removed (Nov 14). The item each came from is in brackets; CHANGELOG.md has its history.
+- **A run injects the shipped helper over an older installed one (B138 #269, #274, v1.98.0), on the owner's run Chrome while its installed helper is still 5.2:** the next run there shows the report line "injected helper 5.8 over installed 5.2", a passing `selfcheck` (run through the injected copy), its approved queued replies posting, and the scan succeeding; `meta/chat.versions.browsers` keeps the installed version (5.2) and reads 5.8 only once the owner updates that Chrome's helper (board question B138-q1). Read only: never write the owner's page.
 - **The selfcheck rule, "Just before" over a new topic and Mark read on the thread lines (B137 #268, B139 #270, F62 #271, v1.97.0, helper 5.8, page 12.1), on the owner's page once `meta/chat.pageVersion` is 12.1 and a Chrome reports helper 5.8:** B137: a run whose last screens hold only photo replies passes selfcheck, and the run report shows `counts.photoReplies`; a Chrome still on an older helper (B138) keeps stopping, which is not this item failing. B139: the next deliberate new topic (a `null` in a run's `links`) appears in `threading/current.roots` and its conversation shows no "Just before" on Summary; an unreviewed opener elsewhere may still show one. F62: each Summary card's "Show the thread (N)" line and each Needs you thread line has Mark read (Mark unread in Read (N)), back on the page after the hand edit 12.0 dropped, a look only (a click writes the owner's `meta/read`).
 - **A paste the page ignores says so, the paste check and parts (B130 #255, B129 #254, B134 #263, v1.96.0, helper 5.7, page 12.0), on the owner's page once `meta/chat.pageVersion` is 12.0 and a Chrome reports helper 5.7:** every run's step 4 shows a paste in the Messenger tab and `#__copyst` "CHECKED n chars" before the page paste, and no run reports "Paste ignored: no toast" after a CHECKED (that would mean the Messenger tab's paste doesn't predict the page's: re-plan). `refresh/lastPaste` exists only after the page ignored a paste: its `len` and `kind` match what the run says it pasted. The first capture over 750000 characters (or one whose check failed and was split) shows one `lastImport` per part, with `part` `[k, n]` and a `msg` starting "Part k of n: "; its photos end stored, or owed with a reason in the report. Note "no large capture yet" here until one comes. The cause of the silent paste is still unproven (the probe on mock data, plan §0, found nothing failing: case D3): the first CHECKED-then-ignored paste, or the first COPY FAILED, names the side that fails. B129: the next photo group of 4 or more photos is stored with `b:""`, and no row stored after the update matches `<f> sent N photos`; the main session's one-time clean-up of the stored ones, read back, is on the board.
 - **The bench is not skipped on a deferral (B125 #249, v1.92.1), on the next big-path build:** a deferral or an out-of-window start returns `bench-deferred` and a resume runs the bench, instead of stalling the build or an evaluator RE-PLAN. Verified: the wait command's shell loop probed on macOS Dec 14; the rest unproven: test planned.

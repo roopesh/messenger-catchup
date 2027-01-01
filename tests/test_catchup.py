@@ -5973,6 +5973,79 @@ class TestCaptions(unittest.TestCase):
         self.assertIn("captions todo: 1 of 5 stored photos without a caption, oldest first (#0 to #0)", p.stdout)
 
 
+class TestHelperCheck(unittest.TestCase):
+    """B138 (#269, #274): `catchup.py helper-check V` says whether a run uses the installed helper or injects the copy
+    the skill ships. Older installed (or none): inject, with the one line the run report shows."""
+
+    def shipped(self):
+        with open(os.path.join(ROOT, "plugin", "skills", "refresh", "assets", "helper.user.js"), encoding="utf-8") as f:
+            return re.search(r"@version\s+(\S+)", f.read()).group(1)
+
+    def check(self, installed):
+        return json.loads(quiet(catchup.helper_check, installed))
+
+    def older(self):
+        """A version below the shipped one, with one-digit minors (5.8 -> 5.2, 5.0 -> 4.9)."""
+        a, b = (int(x) for x in self.shipped().split("."))
+        return "%d.%d" % (a, b - 6) if b >= 6 else "%d.%d" % (a - 1, b + 3)
+
+    def test_an_older_installed_helper_is_replaced_by_the_shipped_one_for_the_run(self):
+        hv = self.shipped()
+        for old in (self.older(), "5.2", "2.4", "1.5"):
+            out = self.check(old)
+            self.assertEqual(out["action"], "inject", old)
+            self.assertEqual(out["installed"], old)
+            self.assertEqual(out["shipped"], hv)
+            self.assertEqual(out["line"], "injected helper %s over installed %s" % (hv, old))
+
+    def test_the_same_or_a_newer_installed_helper_is_used_as_is(self):
+        hv = self.shipped()
+        a, b = (int(x) for x in hv.split("."))
+        for same_or_newer in (hv, "%d.%d" % (a, b + 1), "%d.0" % (a + 1), "9.9"):
+            out = self.check(same_or_newer)
+            self.assertEqual(out["action"], "use", same_or_newer)
+            self.assertEqual(out["installed"], same_or_newer)
+            self.assertNotIn("line", out)
+
+    def test_versions_compare_number_by_number_never_as_decimals_or_strings(self):
+        hv = self.shipped()
+        a, b = (int(x) for x in hv.split("."))
+        # 5.10 is newer than 5.8 by number (it read as equal to 5.1 as a decimal, and older as a string)
+        self.assertEqual(self.check("%d.10" % a)["action"], "use")
+        self.assertEqual(self.check("%d.1" % a)["action"], "inject")
+        # 10.0 is newer than 9.9 (a string compare says older)
+        self.assertEqual(catchup._older("9.9", "10.0"), True)
+        self.assertEqual(catchup._older("10.0", "9.9"), False)
+        self.assertEqual(catchup._older("5.10", "5.8"), False)
+        self.assertEqual(catchup._older("5.8", "5.10"), True)
+
+    def test_no_helper_installed_injects_and_says_none_was_installed(self):
+        hv = self.shipped()
+        for none in ("none", "", "null", "undefined"):
+            out = self.check(none)
+            self.assertEqual(out["action"], "inject", none)
+            self.assertEqual(out["installed"], "none")
+            self.assertEqual(out["line"], "injected helper %s (none installed)" % hv)
+
+    def test_a_version_it_cannot_read_is_replaced_not_trusted(self):
+        hv = self.shipped()
+        for odd in ("five", "5", "5.x", "5.8-beta"):
+            out = self.check(odd)
+            self.assertEqual(out["action"], "inject", odd)
+            self.assertEqual(out["line"], "injected helper %s over installed %s (version unreadable)" % (hv, odd))
+
+    def test_cli(self):
+        import subprocess
+
+        py = os.path.join(ROOT, "plugin", "skills", "refresh", "scripts", "catchup.py")
+        p = subprocess.run([sys.executable, py, "helper-check", "5.2"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(p.stdout)["line"], "injected helper %s over installed 5.2" % self.shipped())
+        p = subprocess.run([sys.executable, py, "helper-check"], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("helper-check", p.stderr)
+
+
 class TestCli(unittest.TestCase):
     def test_usage_on_unknown_command(self):
         import subprocess

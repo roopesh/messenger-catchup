@@ -434,6 +434,7 @@ class TestSkillReferences(unittest.TestCase):
                 "check-day-summaries",
                 "day-summaries",
                 "days",
+                "helper-check",
                 "relink",
                 "restore",
                 "restore-summary",
@@ -1016,6 +1017,46 @@ class TestUpdateNotice(unittest.TestCase):
         docs = re.search(r'const INSTALL_DOCS = "([^"]+)";', self.page).group(1)
         self.assertTrue(docs.endswith("#install"), docs)
         self.assertRegex(read("README.md"), r"(?m)^## Install$")
+
+    def test_a_run_injects_the_shipped_helper_over_an_older_installed_one(self):
+        """B138 (#269, #274): an installed helper older than the shipped one is not used: `catchup.py helper-check`
+        decides, the run injects, and says so in the report (a Chrome whose helper never updated failed scans and
+        refused approved replies for days)."""
+        skill = in_skill("SKILL.md")
+        bullet = re.search(r"^- Before every run, read .*$", skill, re.M)
+        self.assertIsNotNone(bullet, "SKILL.md's helper check step")
+        for must in (
+            "helper-check V",
+            "`use` = use it",
+            "`inject` = inject by `references/helper.md` › Injecting",
+            "`line`",
+        ):
+            self.assertIn(must, bullet.group(0))
+        self.assertNotIn("don't inject", skill)
+        self.assertNotIn("keep using it", skill, "SKILL.md no longer keeps an older installed helper")
+        helper = in_skill("references", "helper.md")
+        versions = re.search(r"^## Versions.*?(?=^## )", helper, re.M | re.S).group(0)
+        for must in (
+            "python3 catchup.py helper-check V",
+            "injects the shipped copy",
+            "5.10 is newer than 5.8",
+            "an equal or newer installed helper is used as it is",
+            "injected helper 5.8 over installed 5.2",
+        ):
+            self.assertIn(must, versions)
+        self.assertNotIn("keep using it", versions)
+        self.assertIn("record the installed version, not the injected one", helper)
+        self.assertRegex(helper, r"## Injecting \(no helper installed, or an older one\)")
+        self.assertIn("(on `inject`, in the injected copy)", skill, "step 2: selfcheck runs in the injected copy")
+        self.assertNotIn("inject the helper if it isn't installed", skill)
+        injecting = re.search(r"^## Injecting.*?(?=^## |\Z)", helper, re.M | re.S).group(0)
+        self.assertIn("before `selfcheck`", injecting)
+        self.assertIn(
+            "`selfcheck` and the replies-first posting (`jump`, `post`, `react`) go through that copy", injecting
+        )
+        self.assertIn("inject again before the next command", injecting)
+        posting = in_skill("references", "posting-with-helper.md")
+        self.assertIn("post through the injected copy, not the installed one", posting)
 
     def test_helper_md_records_the_browser(self):
         which = re.search(r"^## Which Chrome.*?(?=^## )", in_skill("references", "helper.md"), re.M | re.S).group(0)
