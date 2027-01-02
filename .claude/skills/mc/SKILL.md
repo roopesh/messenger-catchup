@@ -14,7 +14,7 @@ For a complaint, bug or idea. Do the intake CLAUDE.md describes, sized to the it
 ## board
 "Check the board" is intake, triage and board updates in one go, only when the owner asks:
 1. Run the `mc-board` agent. It applies its own board writes (stage, work line, `ask`, new rows or cards, closing a card, thread replies) and reads them back. Never ask before those routine writes.
-2. Triage (above) every new or untiered open issue and every unanswered owner note.
+2. Triage (above) every new or untiered open issue, every new comment on an open issue, and every unanswered owner note.
 3. Report what changed and what needs the owner, in the owner's local time (`meta/chat.tz`); what needs them is already a card on the board.
 
 ## build

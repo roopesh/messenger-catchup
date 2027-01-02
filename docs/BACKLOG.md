@@ -15,6 +15,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | B141 | P2 | bug | Typing in a reply box stalls on every key while photos pack in the same tab (#273); decided (C): the owner builds it themselves, Claude builds nothing |
 | B142 | P3 | bug | The replies skill (and reply-check) keeps using an older installed helper: only a refresh injects the shipped one over it (#276) |
 | B143 | P3 | bug | Sim cases wait a fixed time after a load, then assert the helper is running (HP2, A and others): a timing dependency to make deterministic (#278) |
+| B144 | P1 | bug | Scheduled runs skip the page-update and helper-injection steps: `meta/chat.pageVersion` stays behind and the run Chrome's helper stays old (#279) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -52,6 +53,12 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Tier:** Small (tests only). **Not decided yet.**
 - **Seen (Dec 31, B138 fix round):** `tests/sim.js` case `HP2: an injected helper takes over from an older one` does `await p.waitForTimeout(600)` and then asserts `data-mc-helper === '2.1'`; case `A` waits 800 ms after a load and asserts `data-mc-helper`. A wait-then-assert on a fixed time is a timing dependency, a bug in the test (CLAUDE.md: A failing test is never ignored).
 - **Expected:** each waits for its condition (`p.waitForFunction(() => document.documentElement.dataset.mcHelper === …, null, { timeout: 10000 })`) and then asserts; every sim case built the same way is fixed with it. The short waits that prove something does not happen stay.
+
+### B144 · P1 · Scheduled runs skip the page-update and helper-injection steps (#279)
+- **Tier:** Small (`catchup.py scan-args` output and a test). **Owner's picks pending on the board card:** q1 republish the page once; q2 make runs see the page and helper behind.
+- **Seen (Dec 31, read-only look at the runs' conversation, four runs in a row):** `meta/chat.pageVersion` stayed "11.9" while every run wrote `versions.page` "12.1"; the page's own banner says the new page is ready and waits for the next refresh, but no run read or published `page.html`. The run Chrome reported helper 5.2 after each run: no run called `helper-check` or reports an "injected helper" line, though v1.98.0 (B138) says a run injects the shipped helper over an older one. The runs work from a hand-built set of scripts in their own workspace folder, calling only a few `catchup.py` subcommands (`scan-args`, `days`, `build`, `allchats`), so even the `SKILL.md` step text is skipped (the conversation is long). Not verified: the contents of the runs' own scripts. Side notes: one run's first `catchup.py` call failed because the plugin folder was renamed on update; three runs report an unexplained extra catch-up page tab.
+- **Effect:** page releases since v1.96.0 (page 12.0, 12.1), B138 and B140's live check can't take effect on the owner's page, and the B129 one-time clean-up can't run (it needs page 12.0 or later and a run that used helper 5.7 or later).
+- **Options:** (1) the owner's go for a one-time republish of `page.html` 12.1 to their page (a write, pinned and read back); (2) make `catchup.py scan-args`, the one command every run calls, print first "page update needed" and "inject the helper" when `meta/chat.pageVersion` or the helper version argument is older than the shipped ones (Small; effect unproven because the runs wrap its output in their own scripts); (3) optionally change the scheduled task so each run starts clean (needs the owner's go; whether the tool can do it is unproven).
 
 ## Risks
 
