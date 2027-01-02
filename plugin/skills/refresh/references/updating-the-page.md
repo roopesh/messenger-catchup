@@ -3,6 +3,8 @@
 Read this on a refresh when `meta/chat.pageVersion` differs from `PAGE_VERSION` in `assets/page.html`. Compare number by number, never as decimals: 2.0 is newer than 1.9, and 1.10 would be newer than 1.9.
 
 ## `pageVersion` is older: update the page
+**A scheduled run that works from its own scripts gets this step from `catchup.py` (B144, #279):** `scan-args` (and `build`, on stderr only) prints `REQUIRED: PAGE UPDATE FIRST: …` (on stderr, and for `scan-args` as the first key, `required`, of its JSON) whenever `meta/chat.pageVersion` is older than `PAGE_VERSION` here, or one that can't be read. It is not optional: do the update below before anything else, and say "page updated to X" in the report. A newer `pageVersion` prints nothing there; the section after this one covers it.
+
 Update the page before anything else: `Artifact read` its url, publish `assets/page.html` to that url (leave out `capabilities` so the stored ones carry over; the database survives), then update `meta/chat` `{pageVersion, versions:{page}}` (both set to this `PAGE_VERSION`, in one update) pinned with `if_version`, and say so in the report. Writing `versions.page` with `pageVersion` keeps the page from saying an older skill ran if this run stops before step 7. If the publish is refused, leave `pageVersion` as it is and carry on; step 7 still writes `versions`, so the page says a newer page is waiting, and the next run tries again.
 
 ## `pageVersion` is newer: this copy of the skill is older than the page

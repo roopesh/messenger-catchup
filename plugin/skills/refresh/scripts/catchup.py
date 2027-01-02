@@ -46,7 +46,12 @@
                                      chat's stored shown names that contain ": " (a nickname like "Cy: Night Owl"),
                                      longest first, at most 20, [] when none, for the reader. partMax (B130, helper
                                      5.7): the part size, PART_MAX, always; a last line "PARTS: …" says a capture longer
-                                     than it comes in parts (references/troubleshooting.md › Parts).
+                                     than it comes in parts (references/troubleshooting.md › Parts). required (B144,
+                                     #279): only when a step is owed, first in the JSON and as "REQUIRED: …" lines on
+                                     stderr before it: PAGE UPDATE FIRST when meta/chat.pageVersion is older than
+                                     page.html's PAGE_VERSION (one that can't be read counts as older; a newer one says
+                                     nothing), INJECT THE HELPER when HELPER is older than the shipped @version (as
+                                     helper-check judges it; "none" says nothing). `build` says the page line on stderr.
   catchup.py helper-check VERSION     Step 2 (B138, #269, #274): VERSION is the installed helper's data-mc-helper ("none" when
                                      there is none). Prints {"action":"use"|"inject","installed","shipped"} and, for inject, the
                                      "line" the run report shows ("injected helper 5.8 over installed 5.2"). Inject when none is
@@ -2306,24 +2311,24 @@ def _older(v, than):  # version strings, number by number ("4.10" isn't used: mi
 HELPER_VERSION_RE = re.compile(r"\d+\.\d+")
 
 
-def helper_check(installed):
-    """B138 (#269, #274): a run uses the installed helper only when it is as new as the copy this skill ships. An older
-    one (Dec 20: 14 runs in a row failed on a Chrome stuck on 5.2) is replaced for the run by injecting the shipped copy
-    (references/helper.md › Injecting); with none installed it is injected too. The versions compare number by number
-    (_older), so 5.10 is newer than 5.8, and one that is not major.minor can't be trusted and is replaced too."""
-    hv = None
+def _shipped(name, pat):
+    """The version string the skill ships in assets/NAME (PAGE_VERSION, or the helper's @version), None when not found."""
     try:
         with open(
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "helper.user.js"), encoding="utf-8"
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", name), encoding="utf-8"
         ) as f:
-            hv = re.search(r"@version\s+(\S+)", f.read())
+            m = re.search(pat, f.read())
     except OSError:
-        pass
-    if not hv:
-        sys.exit(
-            "catchup.py helper-check: the helper's @version not found; run it from the refresh skill's scripts folder"
-        )
-    shipped = hv.group(1)
+        return None
+    return m.group(1) if m else None
+
+
+HELPER_RE = r"@version\s+(\S+)"
+PAGE_RE = r'const PAGE_VERSION\s*=\s*"([^"]+)"'
+
+
+def _helper_plan(installed, shipped):
+    """What a run does about the installed helper (B138): use it or inject the shipped copy, with the report line."""
     installed = (installed or "").strip()
     if installed.lower() in ("", "none", "null", "undefined"):
         out = {"action": "inject", "installed": "none", "shipped": shipped}
@@ -2336,7 +2341,67 @@ def helper_check(installed):
         out["line"] = "injected helper %s over installed %s" % (shipped, installed)
     else:
         out = {"action": "use", "installed": installed, "shipped": shipped}
-    print(json.dumps(out))
+    return out
+
+
+def helper_check(installed):
+    """B138 (#269, #274): a run uses the installed helper only when it is as new as the copy this skill ships. An older
+    one (Dec 20: 14 runs in a row failed on a Chrome stuck on 5.2) is replaced for the run by injecting the shipped copy
+    (references/helper.md › Injecting); with none installed it is injected too. The versions compare number by number
+    (_older), so 5.10 is newer than 5.8, and one that is not major.minor can't be trusted and is replaced too."""
+    shipped = _shipped("helper.user.js", HELPER_RE)
+    if not shipped:
+        sys.exit(
+            "catchup.py helper-check: the helper's @version not found; run it from the refresh skill's scripts folder"
+        )
+    print(json.dumps(_helper_plan(installed, shipped)))
+
+
+def _older_or_unreadable(v, than):
+    """_older, except a version that isn't numbers (or isn't there) counts as older: it can't be trusted."""
+    try:
+        return _older(str(v).strip(), than)
+    except (ValueError, AttributeError):
+        return True
+
+
+def _page_required(page_version):
+    """B144 (#279): the line a run must act on when the page's stored pageVersion is older than this skill's page.html
+    (number by number; an unreadable one counts as older). A newer pageVersion is not a step here: the page was
+    published by a newer copy of the skill (references/updating-the-page.md). [] when nothing is required."""
+    shipped = _shipped("page.html", PAGE_RE)
+    if not shipped or not _older_or_unreadable(page_version, shipped):
+        return []
+    return [
+        "PAGE UPDATE FIRST: your page is %s, this skill ships %s; this step is not optional: read "
+        "references/updating-the-page.md (Artifact read the live page first, then publish assets/page.html) and do it "
+        "before anything else, and say in the run report: page updated to %s"
+        % (page_version or "unknown", shipped, shipped)
+    ]
+
+
+def _helper_required(installed):
+    """B144 (#279): the line a run must act on when the installed helper (scan-args' HELPER) is older than the shipped
+    one, by helper-check's logic. "none" means the run injected the bundled copy: nothing to do."""
+    if (installed or "").strip().lower() == "none":
+        return []
+    shipped = _shipped("helper.user.js", HELPER_RE)
+    if not shipped:
+        return []
+    plan = _helper_plan(installed, shipped)
+    if plan["action"] != "inject":
+        return []
+    return [
+        "INJECT THE HELPER: installed %s, shipped %s; this step is not optional: run `catchup.py helper-check %s`, "
+        "inject by references/helper.md Injecting before selfcheck or posting, and say in the run report: %s"
+        % (installed, shipped, installed, plan["line"])
+    ]
+
+
+def _say_required(lines):
+    """B144: the same lines on stderr, first, each as "REQUIRED: ...", so a run that wraps the JSON still sees them."""
+    for x in lines:
+        print("REQUIRED: " + x, file=sys.stderr, flush=True)
 
 
 # B130 (#255): the part size, in characters, `scan-args` hands the helper (partMax): a capture longer than this comes over
@@ -2358,6 +2423,8 @@ def scan_args(work, run, helper, no_backfill=False):
     scan or verify failed (a busy chat's 300-message window can fail its verify as new messages arrive), so the chat's
     new messages aren't left for the next run."""
     meta = _load(_in(run, "meta/chat.json"))
+    required = _page_required(meta.get("pageVersion")) + _helper_required(helper)  # B144 (#279)
+    _say_required(required)
     last = meta["lastI"]
     out = {}
     owed = meta.get("photosOwed") or {}
@@ -2457,6 +2524,8 @@ def scan_args(work, run, helper, no_backfill=False):
     out["names"] = _colon_names(work)
     out["partMax"] = PART_MAX  # B130 (helper 5.7): a capture longer than this comes in parts
     out.update(recheck(work, last, meta.get("caughtUpI"), meta.get("lastFromI"), meta.get("rxSum"), meta.get("rxWant")))
+    if required:  # B144: first in the JSON, only when something is required; nothing else changes
+        out = {"required": required, **out}
     print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
     if note:
         print(note)
@@ -2713,6 +2782,8 @@ def build(work, run, specp):
     ids = [m["i"] for m in new]
     mt = _load(_in(run, "meta/chat.json"))
     _same_chat({"chat": mt.get("key")}, "RUN's meta/chat")
+    if "pageVersion" in mt:  # B144 (#279): RUN's meta/chat is already loaded here (scan-args also flags a missing one)
+        _say_required(_page_required(mt["pageVersion"]))
     hi = (ids[0] - 1) if ids else mt.get("lastI", base)
     if hi > base:  # messages after WORK's base that RUN doesn't carry (it may carry no chunks at all)
         need = _chunk_names(base + 1, hi, st.get("chunks"), mt.get("chunkSize") or 82)
