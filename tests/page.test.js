@@ -22065,13 +22065,26 @@ async function reactionNotifs() {
   const D = note(3, 'group_comment_mention', 'Ana Alvarez mentioned you in a comment in Gear Swap.', true);
   await mcPaste(p, gcap(G, [], {}, [A, B, R, D]), 'gear');
   const n0 = (await get(p, 'meta/chat-gear')).notifs;
-  const need0 = (await mcNav(p)).find(x => x[0] === 'gear')[1];
+  /* the chat's Needs you count is drawn from the snapshot after the import record is written, so a read right after the
+     paste can come first (B108 on this branch's CI, run 53229057920, read 0): wait for the count to show (3 unread) */
+  const needNow = async want => {
+    await until(
+      p,
+      w => {
+        const c = document.querySelector('#chat-list button[data-key="gear"] .cnt');
+        return !!c && parseInt(c.textContent, 10) === w;
+      },
+      want,
+    );
+    return (await mcNav(p)).find(x => x[0] === 'gear')[1];
+  };
+  const need0 = await needNow(3);
   await p.clock.fastForward(60000); /* a minute passes between the two imports, on the installed clock */
   const R2 = Object.assign({}, R, { text: 'Ben Brooks and 3 others like your comment.', age: '1m' });
   const A2 = Object.assign({}, A, { text: 'Cy Chen and 2 others mentioned you in a comment in Gear Swap.', age: '1m' });
   await mcPaste(p, gcap(G, [], {}, [R2, A2]), 'gear');
   const n1 = (await get(p, 'meta/chat-gear')).notifs;
-  const need1 = (await mcNav(p)).find(x => x[0] === 'gear')[1];
+  const need1 = await needNow(3);
   ok(
     n0.length === 4 &&
       n1.length === 4 &&

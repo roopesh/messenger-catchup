@@ -15,6 +15,7 @@ One entry per release. Every merged PR is a release: it bumps `VERSION` and adds
 
 ### Tests
 - `tests/page.test.js`, section `packs5`, T1 to T5, each failing on `main`'s page: T1 (redraws and rebuilds per 3-day pack, and the lists show the packs), T2 (another copy's `photos/packs` and `assetUsage` writes draw nothing; a changed slot draws once; `assetUsage` with another field still rebuilds), T3 (a box open before the step: nothing packed, the box keeps its text and focus, the day packs after Cancel with no error), T4 (a box opened while an upload is held: the stored pack is deleted, no error, no pack work or redraw per keystroke while the box is open; after Queue the day packs), T5 (a sweep batch waits too). Counted on the page's own clock, no fixed waits.
+- `tests/page.test.js`, B108: its Needs you count was read right after the paste, before the page drew it from the snapshot (it read 0 on this PR's first CI run, 4 sections at a time); it now waits for the count to show, for both reads.
 
 ### Docs
 - `docs/STATUS.md`, `docs/ARCHITECTURE.md` (Day packs), `docs/DECISIONS.md` (B141), `plugin/skills/refresh/references/photos.md`, `docs/BACKLOG.md` (B141 removed; an L1 live check), `docs/plans/B141.md`.
