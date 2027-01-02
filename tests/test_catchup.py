@@ -3,6 +3,7 @@ Known bugs from docs/BACKLOG.md are marked expectedFailure; when one starts pass
 "unexpected success": remove the marker and close the backlog item."""
 
 import collections, contextlib, copy, importlib.util, io, json, os, random, re, shutil, sys, tempfile, unittest
+import unittest.mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _spec = importlib.util.spec_from_file_location(
@@ -1571,7 +1572,13 @@ class TestScanArgs(unittest.TestCase):
         # #0-#10 stored, #8 an open question, #7 a mention (SPEC's own, on #1, is settled by your reply #3: B107)
         self.e.build(self.e.run(SCENARIO), dict(SPEC, mentions=[{"note": "Ben asked about the photo", "refs": [[7]]}]))
         self.run_dir = os.path.join(self.t.name, "scan")
-        self.meta = {"lastI": 10, "anchorMids": ["mid.8", "mid.9", "mid.10"], "lastFromI": 7, "rxSum": "3:abc"}
+        self.meta = {
+            "lastI": 10,
+            "anchorMids": ["mid.8", "mid.9", "mid.10"],
+            "lastFromI": 7,
+            "rxSum": "3:abc",
+            "pageVersion": catchup._shipped("page.html", catchup.PAGE_RE),  # B144: a page as new as the skill's
+        }
 
     def tearDown(self):
         self.t.cleanup()
@@ -1582,13 +1589,160 @@ class TestScanArgs(unittest.TestCase):
         w(os.path.join(self.run_dir, "meta", "chat.json"), self.meta)
         for name, doc in ({"b0": {}} if blocks is None else blocks).items():
             w(os.path.join(self.run_dir, "photos", name + ".json"), doc)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err):
             catchup.scan_args(self.e.work, self.run_dir, helper, no_backfill)
         lines = buf.getvalue().splitlines()
+        self.raw, self.err = buf.getvalue(), err.getvalue()  # B144: the whole stdout and stderr
         # B130: the last line is always the PARTS pointer (checked by its own test); the others test the note lines
         self.parts_lines = [x for x in lines[1:] if x.startswith("PARTS: ")]
         return json.loads(lines[0]), [x for x in lines[1:] if not x.startswith("PARTS: ")]
+
+    def shipped(self, page, helper):
+        """B144: pin the versions this skill ships, so the tests don't move with the next release"""
+        return unittest.mock.patch.object(
+            catchup, "_shipped", lambda name, pat: page if name == "page.html" else helper
+        )
+
+    def test_b144_an_older_page_and_helper_print_the_required_steps_in_the_json_and_on_stderr(self):
+        """B144 (#279): scheduled runs skip SKILL.md's page-update and helper steps but always run scan-args, so it says
+        them: a top-level `required` (first key), and the same lines on stderr first, each prefixed `REQUIRED: `."""
+        self.meta["pageVersion"] = "11.9"
+        with self.shipped("12.2", "5.9"):
+            args, rest = self.scan(helper="5.2")
+        self.assertEqual(list(args)[0], "required")
+        page_line, helper_line = args["required"]
+        self.assertTrue(page_line.startswith("PAGE UPDATE FIRST: your page is 11.9, this skill ships 12.2;"))
+        self.assertIn("references/updating-the-page.md", page_line)
+        self.assertIn("not optional", page_line)
+        self.assertIn("page updated to 12.2", page_line)
+        self.assertTrue(helper_line.startswith("INJECT THE HELPER: installed 5.2, shipped 5.9;"))
+        self.assertIn("`catchup.py helper-check 5.2`", helper_line)
+        self.assertIn("references/helper.md Injecting", helper_line)
+        self.assertIn("not optional", helper_line)
+        self.assertIn("injected helper 5.9 over installed 5.2", helper_line)
+        self.assertEqual(self.err.splitlines(), ["REQUIRED: " + page_line, "REQUIRED: " + helper_line])
+        self.assertEqual(args["base"], 10, "every other key is still there")
+        self.assertEqual(rest, [])
+
+    def test_b144_only_what_is_behind_is_required(self):
+        self.meta["pageVersion"] = "11.9"
+        with self.shipped("12.2", "5.9"):
+            args, _ = self.scan(helper="5.9")
+        self.assertEqual(len(args["required"]), 1)
+        self.assertTrue(args["required"][0].startswith("PAGE UPDATE FIRST"))
+        self.meta["pageVersion"] = "12.2"
+        with self.shipped("12.2", "5.9"):
+            args, _ = self.scan(helper="5.2")
+        self.assertEqual(len(args["required"]), 1)
+        self.assertTrue(args["required"][0].startswith("INJECT THE HELPER"))
+        self.assertEqual(self.err, "REQUIRED: " + args["required"][0] + "\n")
+
+    def test_b144_nothing_behind_prints_nothing_and_the_json_is_unchanged(self):
+        """The same or a newer page, a helper as new as the shipped one, or "none" (injected): no `required`, nothing on
+        stderr, and the JSON line is the one scan-args printed before."""
+        with self.shipped("12.2", "5.9"):
+            for page, helper in (("12.2", "5.9"), ("12.2", "none"), ("12.2", "NONE"), ("12.3", "6.0"), ("13.0", "5.9")):
+                self.meta["pageVersion"] = page
+                args, rest = self.scan(helper=helper)
+                self.assertNotIn("required", args, (page, helper))
+                self.assertEqual(self.err, "", (page, helper))
+                self.assertEqual(rest, [])
+                self.assertEqual(
+                    self.raw.splitlines()[0],
+                    json.dumps(args, ensure_ascii=False, separators=(",", ":")),
+                    (page, helper),
+                )
+            self.meta["pageVersion"] = "12.2"
+            self.scan(helper="5.9")
+            a = self.raw
+            self.scan(helper="none")
+            self.assertEqual(self.raw, a)
+
+    def test_b144_versions_compare_number_by_number(self):
+        """5.10 is newer than 5.8 (as decimals 5.1 would be older), and a page 12.10 is newer than 12.2: nothing required;
+        5.8 against a shipped 5.10 is behind."""
+        self.meta["pageVersion"] = "12.10"
+        with self.shipped("12.2", "5.8"):
+            args, _ = self.scan(helper="5.10")
+        self.assertNotIn("required", args)
+        self.assertEqual(self.err, "")
+        self.meta["pageVersion"] = "12.2"
+        with self.shipped("12.2", "5.10"):
+            args, _ = self.scan(helper="5.8")
+        self.assertEqual(len(args["required"]), 1)
+        self.assertIn("installed 5.8, shipped 5.10", args["required"][0])
+
+    def test_b144_a_newer_page_is_not_a_required_step(self):
+        """A pageVersion newer than the skill's (a newer copy published it) is references/updating-the-page.md's case, not
+        a step scan-args demands: never a republish to an older page."""
+        self.meta["pageVersion"] = "12.3"
+        with self.shipped("12.2", "5.9"):
+            args, _ = self.scan(helper="5.9")
+        self.assertNotIn("required", args)
+        self.assertEqual(self.err, "")
+
+    def test_b144_an_unreadable_version_counts_as_older(self):
+        for page in ("", "soon", None):
+            if page is None:
+                self.meta.pop("pageVersion")
+            else:
+                self.meta["pageVersion"] = page
+            with self.shipped("12.2", "5.9"):
+                args, _ = self.scan(helper="5.9")
+            self.assertEqual(len(args["required"]), 1, page)
+            self.assertIn("this skill ships 12.2", args["required"][0])
+        self.meta["pageVersion"] = "12.2"
+        for helper in ("v5", "", "undefined"):
+            with self.shipped("12.2", "5.9"):
+                args, _ = self.scan(helper=helper)
+            self.assertEqual(len(args["required"]), 1, helper)
+            self.assertTrue(args["required"][0].startswith("INJECT THE HELPER"), helper)
+
+    def test_b144_build_says_the_page_update_on_stderr_and_changes_nothing_else(self):
+        """build already holds RUN's meta/chat: an older pageVersion there is said on stderr (a newer or equal one says
+        nothing), and stdout is what it was."""
+        outs = {}
+        for page in ("11.9", "12.2"):
+            with tempfile.TemporaryDirectory() as d:
+                e = Env(d)
+                e.seed()
+                err = io.StringIO()
+                with self.shipped("12.2", "5.9"), contextlib.redirect_stderr(err):
+                    outs[page] = e.build(
+                        e.run(
+                            SCENARIO,
+                            meta={
+                                "lastI": len(SCENARIO) - 1,
+                                "anchorMids": [m["m"] for m in SCENARIO[-3:]],
+                                "pageVersion": page,
+                            },
+                        ),
+                        SPEC,
+                    )
+                self.assertEqual(
+                    err.getvalue().startswith("REQUIRED: PAGE UPDATE FIRST: your page is 11.9, this skill ships 12.2;"),
+                    page == "11.9",
+                    page,
+                )
+                self.assertEqual(err.getvalue().count("REQUIRED"), 1 if page == "11.9" else 0)
+        strip = lambda o: re.sub(r"\S*/run1/", "RUN/", o)
+        self.assertEqual(strip(outs["11.9"]), strip(outs["12.2"]))
+
+    def test_b144_the_cli_prints_required_on_real_stderr(self):
+        """Through the command line, as a scheduled run calls it: stderr carries the REQUIRED lines, stdout's first line the JSON."""
+        import subprocess
+
+        self.scan()  # writes the RUN folder (photos b0 as {}) for this scenario
+        meta = dict(self.meta, pageVersion="1.0")
+        w(os.path.join(self.run_dir, "meta", "chat.json"), meta)
+        py = os.path.join(os.path.dirname(os.path.abspath(catchup.__file__)), "catchup.py")
+        p = subprocess.run(
+            [sys.executable, py, "scan-args", self.e.work, self.run_dir, "1.0"], capture_output=True, text=True
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([x.split(":")[0] for x in p.stderr.splitlines()], ["REQUIRED", "REQUIRED"])
+        self.assertEqual(len(json.loads(p.stdout.splitlines()[0])["required"]), 2)
 
     def test_b130_partmax_and_the_parts_line_come_with_every_scan(self):
         """B130 (helper 5.7): scan-args always passes partMax, the part size in characters, and ends with one PARTS line
@@ -1609,7 +1763,7 @@ class TestScanArgs(unittest.TestCase):
         self.assertEqual(len(self.parts_lines), 1)
 
     def test_no_photos_owed_scans_from_the_newest(self):
-        args, rest = self.scan()
+        args, rest = self.scan(helper="none")  # B144: "none" (injected) asks nothing, so no `required` key
         self.assertEqual(
             args,
             {

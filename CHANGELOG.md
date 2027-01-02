@@ -2,6 +2,19 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.100.0] - 2027-01-01
+**`catchup.py` says the page-update and helper steps a scheduled run skips** (B144, Refs #279). MINOR. Page 12.2 and helper 5.9 are unchanged.
+
+### Changed
+- **B144 (#279), `scan-args` prints a required step when the page or the run Chrome's helper is behind.** The owner's scheduled runs no longer re-read `SKILL.md`: they work from their own scripts and notes, so the page-update step and B138's helper check never ran (Dec 31: `meta/chat.pageVersion` still 11.9 while the skill shipped 12.1, the run Chrome still on helper 5.2). `catchup.py scan-args WORK RUN HELPER`, which every run calls, now adds a first JSON key `required` (short plain strings) and prints the same lines on stderr first, each prefixed `REQUIRED: `, when (a) `meta/chat.pageVersion` is older than `PAGE_VERSION` in `assets/page.html` (number by number; an unreadable or missing one counts as older; a newer one prints nothing, `references/updating-the-page.md` covers that) or (b) HELPER is older than the shipped helper `@version` (`helper-check`'s logic, now shared; `none` = injected prints nothing). The lines say the step is not optional and what the report says (`page updated to X`, `injected helper X over installed Y`). `build` prints the page line on stderr too (RUN's `meta/chat` is already loaded there). With nothing behind, stdout is byte-identical to before.
+- `SKILL.md` gets one clause at step 3 (`REQUIRED:` lines are steps); the detail is in `references/updating-the-page.md` and `references/helper.md` (and the replies skill's copy of the latter).
+
+### Tests
+- `tests/test_catchup.py` (`TestScanArgs`, eight `B144:` cases): an older page and helper 5.2 give `required` first plus the stderr lines; only what is behind is required; nothing behind prints nothing and the JSON line is unchanged; versions compare number by number (5.10 against 5.8, 12.10 against 12.2); a newer page prints nothing; unreadable or missing versions count as older; `build` says the page line on stderr and its stdout is unchanged; the command line prints the lines on real stderr. The shipped versions are pinned in the tests, so they don't move with the next release.
+
+### Docs
+- `docs/STATUS.md`, `docs/BACKLOG.md` (an L1 live check), `plugin/skills/refresh/references/updating-the-page.md`, `plugin/skills/refresh/references/helper.md`.
+
 ## [1.99.1] - 2027-01-01
 **The board agent reads comments on GitHub issues** (refs #279). PATCH. Text only. Page 12.2 and helper 5.9 are unchanged.
 
