@@ -2,6 +2,22 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.101.1] - 2027-01-01
+**Tests no longer wait a fixed time for the page or the helper** (B143 #278, #285). PATCH. Tests only: page 12.3 and helper 5.9 unchanged, nothing changes for users.
+
+### Fixed
+- **B108 read 0 on CI under load (run 53229057920, PR #284), and the same mistake was in many other tests (#285, #278).** A test that reads the page straight after an import, a paste, a click or a reload, or waits a fixed time and then asserts what it waited for, is right only while the machine is quiet (CLAUDE.md: a timing-dependent test is a bug in the test). Audited every `waitForTimeout`, `sleep` and `setTimeout` in `tests/page.test.js` and `tests/sim.js` (the list, by line on `main`, is in the PR). Reproduced first, on the old tests: with every fixed wait set to 0 the page suite failed 8 checks and the sim 2; with every short page timer delayed by 100 ms (`PAGE_TIMER_DELAY`) the page suite failed 24 checks (B69, F50, F1 PG5, B124, G1-02, F1 DM5/DM6, F62, the photo-pack sweeps S1, R1, R4, R5, V1, V2, V6, K11 to K13); with the installed helper starting 1.5 s late (`SIM_HELPER_DELAY`) the sim failed 201. After the fix all of them pass, the page suite also at 250 ms, and three `npm test` runs in a row under 12 busy CPU loops passed (2189 checks each).
+- **Page tests.** Every fixed `waitForTimeout` and `sleep` that was followed by a read of what it waited for now waits for the page to finish reacting: `pageQuiet(p)` (two animation frames, then no short timer or frame the page set is still to run, on two reads in a row; tracked by an init script in `open`), `pageFrames(p)` for Views and Ask history (a timer there re-arms forever), or the condition itself with `until` (the heartbeat renewing the lease, the range applying after its 1.2 s pause, a rebuild saved, a chat added, the leftover sweep's third check). `paste`, `mcPaste`, `viaButton`, `mcNav`, `mcPick` and `mcSet` end by waiting for the page, so every read after an import is safe (the B108 pattern). Loops that sent several writes in a row now wait for each one to be heard (B124, DM5/DM6 adding 12 chats).
+- **Sim.** The waits after a load before a bridge command, and before asserting `data-mc-helper` (case A, HP2 and the others), wait with `helperUp` (`waitForFunction`, 10 s); the mock's 300 ms send, a jump's start, the first post's start and the Reply bar opened by a link are waited for by their state.
+- **Kept**, each with a comment or in the PR's list: the short real waits that prove something does not happen (a second answer, a second upload, a save after the 1.5 s pause, a rebuild during a refresh, a pack while a lock is held), and the poll loops that already check a condition.
+
+### Tests
+- New `PAGE_TIMER_DELAY=ms` (page suite) and `SIM_HELPER_DELAY=ms` (sim): diagnostics, off by default, that make a test that doesn't wait for the page or the helper fail every time instead of on a busy runner. Both suites pass with them on.
+- Found, not fixed here: the sim's clipboard cases share one clipboard while running in parallel (B145, #286).
+
+### Docs
+- `docs/STATUS.md`: release line; the test-suites section says how waits are done and names the two knobs. `docs/BACKLOG.md`: B143 removed, B145 added.
+
 ## [1.101.0] - 2027-01-01
 **Typing in a reply box no longer stalls while photos pack** (B141 #273). MINOR. Page 12.3; helper unchanged (5.9).
 

@@ -686,13 +686,91 @@ async function open(seed, page = PAGE, ctxOpts) {
   await ctx.route(URL, r => r.fulfill({ body: page, contentType: 'text/html; charset=utf-8' }));
   await ctx.addInitScript(runtime, seed);
   await ctx.addInitScript(flashRecorder);
+  /* PAGE_TIMER_DELAY=ms (a diagnostic, off by default) adds that long to each of the page's short timers, so a check
+     that reads the page without waiting for it fails every time instead of on a busy runner; not on a page whose
+     clock a test drives (clockAt), where timers fire when the test says */
+  await ctx.addInitScript(timerTracker, clockAt != null ? 0 : +process.env.PAGE_TIMER_DELAY || 0);
   const p = await ctx.newPage();
   p.errors = [];
   p.on('pageerror', e => p.errors.push(e.message));
   await p.goto(URL);
   await p.waitForFunction(() => window.__rt && document.getElementById('window').textContent !== 'Loading the chat…');
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   return p;
+}
+/* Tracks the page's short timers (up to QUIET_MAX ms, set with setTimeout) and animation frames that are still to run,
+   in window.__quiet, so a test can wait for "the page has finished reacting" (pageQuiet below) instead of a fixed time
+   that is long enough only on a quiet machine. `delay` adds that many ms to each short timer (PAGE_TIMER_DELAY). */
+function timerTracker(delay) {
+  const QUIET_MAX = 500;
+  const Q = (window.__quiet = { t: new Map(), f: new Set() });
+  const st = window.setTimeout;
+  const ct = window.clearTimeout;
+  const raf = window.requestAnimationFrame;
+  const caf = window.cancelAnimationFrame;
+  window.setTimeout = function (fn, ms, ...a) {
+    if (typeof fn !== 'function' || ms > QUIET_MAX) return st.call(window, fn, ms, ...a);
+    /* the page's loops that re-arm themselves every time (the photo pack tick, Views' auto check) are never "still to
+       run": a test that needs one waits for what it does */
+    if (/^(async )?function (packTick|vwAutoCheck)\b/.test(String(fn)))
+      return st.call(window, fn, (+ms || 0) + delay, ...a);
+    const id = st.call(
+      window,
+      function (...x) {
+        Q.t.delete(id);
+        return fn.apply(this, x);
+      },
+      (+ms || 0) + delay,
+      ...a,
+    );
+    Q.t.set(id, ms + ' ' + String(fn).slice(0, 90).replace(/\s+/g, ' '));
+    return id;
+  };
+  window.clearTimeout = id => {
+    Q.t.delete(id);
+    return ct.call(window, id);
+  };
+  window.requestAnimationFrame = fn => {
+    const id = raf.call(window, ts => {
+      Q.f.delete(id);
+      return fn(ts);
+    });
+    Q.f.add(id);
+    return id;
+  };
+  window.cancelAnimationFrame = id => {
+    Q.f.delete(id);
+    return caf.call(window, id);
+  };
+}
+/* Waits for two animation frames on the page (a click's redraw, a scroll or a hash change has been handled by then).
+   For pages that keep a short timer running all the time (Views' 60 ms auto check), where pageQuiet would never see
+   the page idle. Gives up after 1 s (a paused page clock never runs a frame). */
+const pageFrames = p =>
+  Promise.race([
+    p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => null),
+    sleep(1000),
+  ]);
+/* Waits until the page has finished reacting to what the test just did: two animation frames have run (a scroll or a
+   hash change is handled by then) and no short timer or frame the page set is still waiting, on two reads in a row
+   (the stand-in's snapshots, the page's redraws after them, a debounced redraw, a queued jump). Use it where a test
+   read the page after a fixed wait; where the test waits for something longer (a 1.5 s save pause) it waits for that
+   condition itself. Gives up after ms (a page whose clock is paused never goes quiet) and returns whether it was. */
+async function pageQuiet(p, ms = 5000) {
+  const t0 = Date.now();
+  await Promise.race([
+    p.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => null),
+    sleep(1000),
+  ]);
+  for (let idle = 0; idle < 2; ) {
+    const q = await p.evaluate(() => !window.__quiet || (!window.__quiet.t.size && !window.__quiet.f.size));
+    idle = q ? idle + 1 : 0;
+    if (!q) {
+      if (Date.now() - t0 > ms) return false;
+      await sleep(20);
+    }
+  }
+  return true;
 }
 /* The page highlights a message it jumps to for 2.2 s (class "flash"). A check that tried to catch the class raced that
    timer on a busy runner (B40, Nov 22), so every element that gains it is marked data-flashed for good, and checks
@@ -827,8 +905,17 @@ async function tabAfterScroll(p, tab) {
 const finished = v => v && v.state !== 'uploading';
 async function paste(p, text, sel = 'body', ms = 10000) {
   const first = await pasteFirst(p, text, sel, ms);
-  if (!first || finished(first)) return first;
-  return until(p, () => (v => (v && v.state !== 'uploading' ? v : null))(__rt.get('refresh/lastImport')), null, ms);
+  const rec =
+    !first || finished(first)
+      ? first
+      : await until(
+          p,
+          () => (v => (v && v.state !== 'uploading' ? v : null))(__rt.get('refresh/lastImport')),
+          null,
+          ms,
+        );
+  await pageQuiet(p); /* the page draws from the snapshot after the record is written (B108, #285) */
+  return rec;
 }
 async function pasteFirst(p, text, sel = 'body', ms = 10000) {
   const before = JSON.stringify(await get(p, 'refresh/lastImport'));
@@ -866,7 +953,7 @@ async function viaButton(p, text) {
       return v && JSON.stringify(v) !== b && v.state !== 'uploading' ? v : null;
     },
     before,
-  );
+  ).then(async rec => (await pageQuiet(p), rec)); /* the page draws from the snapshot after the record is written */
 }
 
 /* ---------- 1. importer ---------- */
@@ -1491,7 +1578,7 @@ async function pipeline() {
     if (man) ok(true, 'pipeline write ' + n + ': ' + man.batches.flat().length + ' documents, as the manifest lists');
     lastRun = run;
   }
-  await p.waitForTimeout(400);
+  await pageQuiet(p);
   const total = caps.reduce((a, c) => a + c.count, 0);
   const th = await p.evaluate(() => S.threading);
   const sm = await p.evaluate(() => S.summary);
@@ -1659,7 +1746,7 @@ async function pipeline() {
   await p.evaluate(() => {
     location.hash = '#messages';
   });
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   ok(
     (await p.$$eval('#msgs details.conv', d => d.length)) === 2 && (await p.$('#msgs .legend')),
     'messages: threaded view with 2 conversations and a legend',
@@ -1719,10 +1806,10 @@ async function pipeline() {
   );
   // date entry regression (EXPERIMENTS.md §6): no save and no rebuild while typing; one save after the pause
   const from = '#marker input[aria-label="From"]';
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const before = await nWrites(p, '^meta/chat$');
   await p.click(from);
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const handle = await p.evaluateHandle(() => document.activeElement);
   ok(await handle.evaluate((e, s) => e.matches(s), from), 'date entry: the From box has focus');
   await p.keyboard.press('ArrowLeft');
@@ -1752,7 +1839,7 @@ async function pipeline() {
     'date entry: exactly one save after the pause, with the typed value',
   );
   await p.keyboard.press('Tab');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   ok(/Catch-up window: /.test(await p.textContent('#window')), 'date entry: header shows the date window');
   /* the save above set mode "time" while the From box kept the focus (Tab stays inside it): the radios show it, and a
      click on one from there lands. Both used to fail: "own" still looked picked so clicking it changed nothing, and the
@@ -1764,14 +1851,14 @@ async function pipeline() {
     'date entry: the radios show "Date range" while the From box has the focus',
   );
   await p.click('#marker input[value="own"]');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   ok(
     (await get(p, 'meta/chat')).markerMode === 'own' && (await p.$eval('#marker input[value="own"]', r => r.checked)),
     'date entry: "Since your last message" clicked from the From box takes',
   );
   // a date typed and not yet saved (the 1.5 s pause) doesn't override a radio clicked straight after it
   await p.click('#marker input[value="caught"]');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   await p.click(from);
   await p.keyboard.press('ArrowLeft');
   await p.keyboard.press('ArrowLeft');
@@ -1780,7 +1867,7 @@ async function pipeline() {
   await p.keyboard.press('ArrowLeft');
   await p.keyboard.type(M + D + Y + '1030A', { delay: 20 });
   await p.click('#marker input[value="own"]');
-  await p.waitForTimeout(1900);
+  await p.waitForTimeout(1900); /* real time: past the 1.5 s pause, the unsaved date is not saved (nothing happens) */
   const mc = await get(p, 'meta/chat');
   ok(
     mc.markerMode === 'own' && mc.markerFrom === want,
@@ -1795,7 +1882,7 @@ async function pipeline() {
     location.hash = '#messages';
   });
   await p.click('#lay-flat');
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const ri = 56;
   await p.hover('#m' + ri + ' .who'); /* a message's actions show on hover (v1.19) */
   await p.click('#m' + ri + ' button.rh');
@@ -2050,7 +2137,7 @@ async function pipeline() {
     );
   let on = await openPick();
   await p.click('#m' + xi + ' .rxpick button.rx.on');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const r1 = await reacts();
   const c1 = await chipOf(xi);
   ok(
@@ -2061,7 +2148,7 @@ async function pipeline() {
   );
   on = await openPick();
   await p.click('#m' + xi + ' .rxpick button.rx:text-is("😂")');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const r2 = await reacts();
   ok(
     !on.length && JSON.stringify(r2) === '["+😂"]' && /😂 queued/.test(await chipOf(xi)),
@@ -2071,7 +2158,7 @@ async function pipeline() {
   );
   on = await openPick();
   await p.click('#m' + xi + ' .rxpick button.rx.on');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const r3 = await reacts();
   ok(
     JSON.stringify(on) === '["😂"]' && JSON.stringify(r3) === '["-👍"]',
@@ -2134,7 +2221,7 @@ async function variants() {
   await p.evaluate(() => {
     location.hash = '#messages';
   });
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   await p.hover('#m4 .who');
   await p.click('#m4 button.rh');
   await p.fill('#m4 .compose textarea', 'hi');
@@ -2170,7 +2257,7 @@ async function variants() {
   await p.evaluate(() => {
     location.hash = '#messages';
   });
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   ok(
     (await p.$$eval('#msgs .msg', r => r.length)) === 5 && p.errors.length === 0,
     'B8: a malformed link no longer breaks the Messages render (' + p.errors.length + ' page errors)',
@@ -2209,7 +2296,7 @@ async function variants() {
       generatedAt: 'now',
     });
   });
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   ok(
     /message 0/.test(await p.$eval('#v-summary .item.mention', e => e.textContent).catch(() => '')),
     'B7: a mention of #0 renders with its text',
@@ -2248,7 +2335,7 @@ async function ranges() {
     },
     [TH, SM],
   );
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   ok(
     !(await p.$('#v-summary .rangebox')) && /Later part/.test(await p.textContent('#v-summary')),
     'range: in caught mode the saved summary shows, no range box',
@@ -2342,12 +2429,12 @@ async function texts(p) {
   await p.evaluate(() => {
     location.hash = '#summary';
   });
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   t.strip = await p.textContent('#strip');
   const openAll = sel => p.$$eval(sel + ' details', ds => ds.forEach(d => (d.open = true))); /* threads build on open */
   /* B62 (v1.51.0): a Needs you item's thread opens in place, and only one place shows a thread: open the cards' */
   await p.$$eval('#v-summary details:not(.item.mention details)', ds => ds.forEach(d => (d.open = true)));
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   t.summary = await p.$eval('#v-summary', e => e.innerText);
   sig.summaryCards = await p.$eval('#v-summary', e => {
     /* .thr-close: new in v1.27.0; Needs you threads new and the card heads' reply row gone in v1.51.0 (B62); Mark read
@@ -2367,17 +2454,17 @@ async function texts(p) {
   await p.evaluate(() => {
     location.hash = '#messages';
   });
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   await openAll('#msgs');
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   t.thread = await p.$eval('#msgs', e => e.innerText);
   sig.threadRows = await rowsOf(p, '#msgs');
   await p.click('#lay-flat');
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   t.flat = await p.$eval('#msgs', e => e.innerText);
   sig.flatRows = await rowsOf(p, '#msgs');
   await p.click('#lay-thread');
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   sig.strip = t.strip;
   Object.defineProperty(t, 'sig', { value: sig }); /* not enumerable: same(t, t') still compares the full texts */
   return t;
@@ -2478,7 +2565,7 @@ async function layouts() {
   await pNew.evaluate(() => {
     location.hash = '#summary';
   });
-  await pNew.waitForTimeout(150);
+  await pageQuiet(pNew);
   ok(
     !!(await pNew.$('#v-summary article.cv[data-conv="' + arch.id + '"]')),
     'layout: an archived conversation (' + arch.id + ', from ' + sb.split('/')[1] + ') has its card',
@@ -2486,7 +2573,7 @@ async function layouts() {
   await pNew.evaluate(() => {
     location.hash = '#messages';
   });
-  await pNew.waitForTimeout(150);
+  await pageQuiet(pNew);
   ok(
     !!(await pNew.$('#msgs details.conv[data-conv="' + arch.id + '"] #m' + mem[0])),
     'layout: the archived conversation shows in the Messages tab with its messages',
@@ -2586,9 +2673,11 @@ async function layouts() {
   const lateSeed = Object.assign({}, newSeed);
   delete lateSeed[lateId];
   const pLate = await open(lateSeed);
-  await pLate.waitForTimeout(1000);
+  await pLate.waitForTimeout(1000); /* the scenario: the block arrives this long after the page opened */
   await pLate.evaluate(([k, v]) => __rt.write(k, v), [lateId, S0.new[lateId]]);
-  await pLate.waitForTimeout(6500);
+  await pLate.waitForTimeout(
+    6500,
+  ); /* real time: past the page's 6 s wait for a missing block, no notice shows (nothing happens) */
   const note = await pLate.$('#layout-st');
   ok(
     !!note && (await note.evaluate(e => e.hidden)),
@@ -2603,7 +2692,7 @@ async function layouts() {
         return e && !e.hidden && /didn't load \(1 document missing\)/.test(e.textContent);
       },
       null,
-      9000,
+      30000,
     ),
     'layout: a block current names that stays missing is reported on the page, not silently dropped',
   );
@@ -2657,7 +2746,7 @@ async function names() {
   await p.evaluate(() => {
     location.hash = '#messages';
   });
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const who = await p.evaluate(() =>
     [0, 1, 6, 8, 11].map(i => (document.querySelector('#m' + i + ' .who') || {}).textContent),
   );
@@ -2794,7 +2883,7 @@ async function viewPage(o = {}) {
     [V.th, V.sm, SWATCH],
   );
   await until(p, () => document.querySelector('#m31 .pics img') && document.querySelector('#msgs details.conv'));
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   return p;
 }
 const topOf = (p, sel) =>
@@ -2936,7 +3025,7 @@ async function deepThreads() {
   const deskCont = await p.$$eval('#msgs .cont', bs => bs.filter(b => !!b.offsetParent).length);
   // at phone width: levels 7 and on wait behind "Continue this thread", which shows that branch with a trail back
   await p.setViewportSize({ width: 375, height: 800 });
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   const ph = [await vis('#m45'), await vis('#m46')];
   const cont = await p.$eval('#msgs .cont', b => [b.textContent, !!b.offsetParent]);
   await p.click('#msgs .cont');
@@ -3076,7 +3165,7 @@ async function messagesView() {
     if (b) b.focus();
   });
   await p.keyboard.press('Tab');
-  await p.waitForTimeout(250);
+  await pageQuiet(p);
   const kb = await p.evaluate(() => {
     const a = document.activeElement;
     const acts = document.querySelector('#m35 > .c > .acts');
@@ -3094,7 +3183,7 @@ async function messagesView() {
   await p.click('#m31 button.rh');
   await p.fill('#m31 .compose textarea', 'Still have it?');
   await p.mouse.move(5, 5);
-  await p.waitForTimeout(250);
+  await pageQuiet(p);
   ok(
     await p.$eval('#m31 .compose', c => {
       const r = c.getBoundingClientRect();
@@ -3288,14 +3377,14 @@ async function messagesView() {
   await p.evaluate(() => {
     location.hash = '#summary';
   });
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   ok(
     (await p.$$eval('#v-summary article.cv[data-conv="lend"] .ctx .body', b => b.map(x => x.textContent))).join() ===
       PACK_TEXT && !!(await p.$('#v-summary article.cv[data-conv="lend"] .ctx .pics img')),
     "B40: the summary's card shows the context block too, text and photo",
   );
   await p.click('#v-summary article.cv[data-conv="packs"] details.thr > summary > .thr-lab');
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const thr = await p.evaluate(() => {
     const t = document.querySelector('#v-summary article.cv[data-conv="packs"] details.thr');
     const a = t.querySelector('.msg[data-i="30"]'),
@@ -3322,7 +3411,7 @@ async function messagesView() {
     'TH1: an open thread shows at full length, ending in "Close the thread" ' + JSON.stringify(thrBox),
   );
   await p.click('#v-summary article.cv[data-conv="packs"] details.thr button.thr-close');
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   ok(
     await p.$eval(
       '#v-summary article.cv[data-conv="packs"] details.thr',
@@ -3346,10 +3435,10 @@ async function messagesView() {
     });
   const closed0 = await where();
   await p.click(LEND + ' details.thr > summary > .thr-lab');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const opened = await where();
   await p.click(LEND + ' details.thr > summary > .thr-lab');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const closed1 = await where();
   ok(
     closed0.n === 1 && closed0.aboveThread && opened.n === 1 && opened.inThread && closed1.aboveThread,
@@ -3362,7 +3451,7 @@ async function messagesView() {
     S.byI.get(26).p = 'att26';
     renderSummary();
   });
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const up = await p.$eval(LEND + ' .ctx', c =>
     [...c.querySelectorAll(':scope > .msgs')].map(m => +(m.textContent.match(/#(\d+)/) || [0, 0])[1]),
   );
@@ -3371,11 +3460,11 @@ async function messagesView() {
   await p.setViewportSize({ width: 900, height: 420 });
   const PK = '#v-summary article.cv[data-conv="packs"]';
   await p.click(PK + ' details.thr > summary > .thr-lab');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   await p.$eval(PK + ' button.thr-close', b => b.scrollIntoView({ block: 'end' }));
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   await p.click(PK + ' button.thr-close');
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const back = await p.evaluate(sel => {
     const nav = document.querySelector('nav.tabs').getBoundingClientRect().bottom;
     const a = document.querySelector(sel).getBoundingClientRect();
@@ -3401,15 +3490,15 @@ async function messagesView() {
   // B42 on a phone: no hover, so tapping a bubble shows its actions; nothing scrolls sideways
   p = await viewPage({ ctx: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } });
   await convSet(p, 'packs', true);
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const width = s => p.$eval(s, e => Math.round(e.getBoundingClientRect().width)).catch(() => null);
   const w0 = await width('#m31 .acts');
   await p.tap('#m31 .pics', { position: { x: 5, y: 5 } }).catch(() => p.tap('#m31 .n'));
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const lb = await p.$('#lb');
   if (lb) await p.click('#lb .bar button');
   await p.tap('#m31 .n');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const w1 = await width('#m31 .acts');
   ok(
     w0 != null && w0 <= 1 && w1 > 100,
@@ -3417,7 +3506,7 @@ async function messagesView() {
   );
   const s0 = await width('#m35 .acts');
   await p.tap('#m35 .body');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const s1 = await width('#m35 .acts');
   ok(
     s0 != null && s0 <= 1 && s1 > 100 && (await width('#m31 .acts')) <= 1,
@@ -3450,7 +3539,7 @@ async function messagesView() {
   const y0 = await topOf(p, '#m26');
   await p.click('#m26 .compose button.primary');
   await until(p, () => /reply queued/.test(document.querySelector('#m26').textContent));
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const st1 = await p.evaluate(() => ({
     t4: document.querySelector('details.conv[data-conv="t4"]').open,
     t1: document.querySelector('details.conv[data-conv="t1"]').open,
@@ -3470,7 +3559,7 @@ async function messagesView() {
   // ...a refresh's chunk arriving
   await paste(p, JSON.stringify(cap(range(60, 64))));
   await until(p, () => document.querySelector('#m64'));
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const y2 = await topOf(p, '#m26');
   const st2 = await p.evaluate(() => [
     document.querySelector('details.conv[data-conv="t4"]').open,
@@ -3493,7 +3582,7 @@ async function messagesView() {
     __rt.write('threading/current', t);
   });
   await until(p, () => /straight from Messenger/.test(document.getElementById('msg-note').textContent));
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const y3 = await topOf(p, '#m26');
   ok(
     (await p.$eval('details.conv[data-conv="t4"]', d => d.open)) && y3 != null && Math.abs(y3 - y0) <= 2,
@@ -3513,7 +3602,7 @@ async function messagesView() {
   });
   await p.click('#lay-thread');
   for (const c of ['t0', 't1', 't2', 't3', 'gap', 'lend', 'gone']) await convSet(p, c, true);
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   const nb = await p.evaluate(() =>
     Object.fromEntries(
       [...document.querySelectorAll('#msgs details.conv')].map(d => {
@@ -3737,6 +3826,7 @@ async function threadLineRead() {
     'F62-1: and its thread is still closed',
   );
   /* F62-2: the label still opens and closes the thread, and the button stays on the line both ways */
+  await pageQuiet(p); /* the redraw for the last change has landed before the click */
   await p.click(LINE + ' > .thr-lab');
   const opened = await until(
     p,
@@ -3759,6 +3849,7 @@ async function threadLineRead() {
     'F62-2: clicking the label opens the thread ("Hide the thread"), the line keeps its button, the end has its own ' +
       JSON.stringify(opened),
   );
+  await pageQuiet(p); /* the redraw for the last change has landed before the click */
   await p.click(LINE + ' > .thr-lab');
   const shut = await until(
     p,
@@ -3771,6 +3862,7 @@ async function threadLineRead() {
   );
   ok(shut === 'Show the thread (5)', 'F62-2: clicking the label again closes it and restores "Show the thread (5)"');
   /* F62-3: from the keyboard, Enter on the button marks and the thread stays closed */
+  await pageQuiet(p); /* the redraw for the last change has landed before the click */
   await p.focus(LINE + ' > button.mread');
   await p.keyboard.press('Enter');
   ok(
@@ -3807,6 +3899,7 @@ async function threadLineRead() {
     'F62-4: each thread line under Needs you has a Mark read, named lines included (' + JSON.stringify(needs) + ')',
   );
   const N1 = NEED + ':nth-of-type(1) details.thr > summary';
+  await pageQuiet(p); /* the redraw for the last change has landed before the click */
   await p.click(NEED + ' details.thr > summary > button.mread');
   ok(
     await until(p, () => (__rt.get('meta/read') || {}).b === 9),
@@ -3830,12 +3923,14 @@ async function threadLineRead() {
       JSON.stringify(after) +
       ')',
   );
+  await pageQuiet(p); /* the redraw for the last change has landed before the click */
   await p.click(NEED + ' details.thr > summary > button.mread');
   ok(
     await until(p, () => (__rt.get('meta/read') || {}).b === undefined),
     "F62-4: the Needs you line's Mark unread deletes meta/read.b",
   );
   /* opening a Needs you thread by its label still works, with its button kept */
+  await pageQuiet(p); /* the redraw for the last change has landed before the click */
   await p.click(NEED + ' details.thr > summary > .thr-lab');
   const nOpen = await until(p, () => {
     const t = document.querySelector('#v-summary .item.mention details.thr[open]');
@@ -4090,7 +4185,7 @@ async function hask(p, q, all = false) {
       !document.getElementById('ask-go').disabled,
     n0,
   );
-  await sleep(100);
+  await pageQuiet(p);
   return p.evaluate(n0 => {
     const ts = document.querySelectorAll('#chat .turn.assistant');
     const t = ts[ts.length - 1];
@@ -4274,7 +4369,7 @@ async function history() {
       return all.filter(m => m.i > lo && m.i <= hi).length;
     };
     const check = async (label, all) => {
-      await sleep(300);
+      await pageQuiet(p);
       const got = await p.evaluate(() => {
         location.hash = '#messages';
         document.getElementById('lay-flat').click();
@@ -5499,7 +5594,7 @@ async function byDay() {
     const seen = [];
     for (const t of ['messages', 'days', 'views', 'stats', 'ask', 'summary']) {
       await p.click('nav a[data-tab="' + t + '"]');
-      await p.waitForTimeout(100);
+      await pageQuiet(p);
       seen.push(
         await p.evaluate(
           t => ({
@@ -5513,7 +5608,7 @@ async function byDay() {
       );
     }
     await p.goBack();
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const back = await p.evaluate(() => !document.getElementById('v-ask').hidden);
     ok(
       seen.every(x => x.shown && x.alone && x.cur) && back,
@@ -5533,9 +5628,9 @@ async function byDay() {
         .append(Object.assign(document.createElement('div'), { style: 'height:4000px' }));
       scrollTo(0, document.body.scrollHeight);
     });
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     await p.click('nav a[data-tab="days"]');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const r = await p.evaluate(() => {
       const nav = document.querySelector('nav.tabs').getBoundingClientRect().bottom;
       const top = document.getElementById('v-days').getBoundingClientRect().top;
@@ -5543,7 +5638,7 @@ async function byDay() {
     });
     await p.evaluate(() => scrollTo(0, 0));
     await p.click('nav a[data-tab="summary"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const y0 = await p.evaluate(() => scrollY);
     ok(
       r.gap >= 0 && r.gap <= 40 && y0 === 0,
@@ -5628,7 +5723,7 @@ async function byDay() {
     const bad = '<img src=x onerror="window.__xss=1"><b>Ben</b> & Cy <script>window.__xss=2</script>';
     const { p } = await bdOpen({ make: (k, ids) => [{ t: bad, refs: [ids[3]] }] });
     await bdShow(p);
-    await p.waitForTimeout(200);
+    await pageQuiet(p);
     const r = await p.evaluate(() => ({
       li: (document.querySelector('#days-list li') || {}).textContent || '',
       tags: document.querySelectorAll('#days-list img, #days-list b, #days-list script').length,
@@ -5663,10 +5758,10 @@ async function byDay() {
     const p = await open(Object.assign(SEED(), { __opts: { noDb: true } }));
     HP.push(p);
     await bdShow(p);
-    await p.waitForTimeout(300);
+    await pageQuiet(p);
     const e1 = await p.evaluate(() => (document.querySelector('#days-list .empty') || {}).textContent || '');
     await p.reload();
-    await p.waitForTimeout(400);
+    await pageQuiet(p);
     const e2 = await p.evaluate(() => (document.querySelector('#days-list .empty') || {}).textContent || '');
     ok(
       e1 === "The day summaries can't load in this view. Open the page on claude.ai while signed in." &&
@@ -5682,10 +5777,10 @@ async function byDay() {
     const p = await open(Object.assign(SEED(), { __opts: { snapFail: ['c:daySummaries', 'c:digests'] } }));
     HP.push(p);
     await bdShow(p);
-    await p.waitForTimeout(300);
+    await pageQuiet(p);
     const e1 = await p.evaluate(() => (document.querySelector('#days-list .empty') || {}).textContent || '');
     await p.reload();
-    await p.waitForTimeout(400);
+    await pageQuiet(p);
     const e2 = await p.evaluate(() => (document.querySelector('#days-list .empty') || {}).textContent || '');
     ok(
       e1 === "Couldn't load the day summaries. Reload the page to try again." && e2 === e1 && p.errors.length === 0,
@@ -5714,7 +5809,7 @@ async function byDay() {
       { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
     );
     await bdShow(p);
-    await p.waitForTimeout(200);
+    await pageQuiet(p);
     const r = await p.evaluate(() => {
       const a = document.querySelector('#days-list article');
       return {
@@ -5766,7 +5861,7 @@ async function byDay() {
     const btn = await p.evaluate(() => (document.querySelector('#days-list > button') || {}).textContent || '');
     await p.focus('#days-list > button');
     await p.keyboard.press('Enter');
-    await p.waitForTimeout(200);
+    await pageQuiet(p);
     const r = await p.evaluate(() => ({
       n: document.querySelectorAll('#days-list article').length,
       btn: !!document.querySelector('#days-list > button'),
@@ -5955,7 +6050,7 @@ async function byDayReports() {
     const hidden = await rpRuns(p, '2026-10-04');
     await p.focus(sel + ' details.rp-more > summary');
     await p.keyboard.press('Enter');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const runs = await rpRuns(p, '2026-10-04');
     const note = await p.evaluate(
       sel => (document.querySelector(sel + ' .rp-box > p.note') || {}).textContent || '',
@@ -6014,7 +6109,7 @@ async function byDayReports() {
     for (const docs of [{}, junk]) {
       const { p } = await bdOpen({ docs });
       await bdShow(p);
-      await p.waitForTimeout(200);
+      await pageQuiet(p);
       const r = await p.evaluate(() => ({
         days: [...document.querySelectorAll('#days-list article')].map(a => a.dataset.day).join(),
         rp: document.querySelectorAll('#days-list .rp-more, #days-list .rp-day, #days-list .rp-run').length,
@@ -6081,7 +6176,7 @@ async function byDayReports() {
     await bdShow(p);
     await until(p, () => document.querySelector('#days-list details.rp-more'), null, 5000);
     await p.evaluate(() => document.querySelectorAll('#days-list details.rp-more').forEach(d => (d.open = true)));
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const r = await p.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
       w: innerWidth,
@@ -6425,7 +6520,7 @@ async function daySums() {
     await until(p, () => document.querySelector('#days-list article.ds-day'), null, 5000);
     await dsCopy(p, '2026-10-05');
     await p.evaluate(() => document.querySelectorAll('#days-list details.rp-more').forEach(d => (d.open = true)));
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const r = await p.evaluate(() => ({
       sw: document.documentElement.scrollWidth,
       w: innerWidth,
@@ -7312,7 +7407,7 @@ async function photos() {
   await setUp(p, { script: { 0: { delayMs: 1200 } } });
   await pasteFirst(p, JSON.stringify(cap(range(0, 2), { photos: [PH(1)] })));
   const l0 = await p.evaluate(() => __rt.leases.get('refresh/importLock').exp);
-  await sleep(700);
+  await until(p, l0 => __rt.leases.get('refresh/importLock').exp > l0, l0); /* the heartbeat has renewed the lease */
   const l1 = await p.evaluate(() => __rt.leases.get('refresh/importLock').exp);
   await until(p, () => (__rt.get('refresh/lastImport') || {}).state === 'done');
   const beats = (await imports(p)).filter(v => v.state === 'uploading').map(v => v.beat);
@@ -8087,7 +8182,7 @@ async function photos2() {
   }, otherId);
   await p.clock.runFor(60050);
   await until(p, () => !S.importing && !S.pasting, null, 15000);
-  await sleep(300);
+  await pageQuiet(p);
   st = await photoState(p);
   ok(
     st.byK['8'] && st.byK['8']['0'] === otherId && st.byK['2']['0'] === null,
@@ -8268,7 +8363,7 @@ async function photos2() {
   await p.close();
   // asset usage: recorded with each import, a calm warning from 80% of either limit
   p = await openR2({}, { assetUse: { files: 3997, bytes: 1000 } });
-  await sleep(300);
+  await pageQuiet(p);
   ok(
     await p.evaluate(() => (document.getElementById('storage-st') || { hidden: true }).hidden),
     'usage: 3,997 of 5,000 files (79.9%): no warning',
@@ -9128,7 +9223,7 @@ async function notices() {
   );
   await p.reload();
   await p.waitForFunction(() => window.__rt && document.getElementById('window').textContent !== 'Loading the chat…');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   ok((await nCount(p)) === 0, 'notices U13: still dismissed after a reload in the same browser');
   await p.evaluate(
     ([pv, hv]) => {
@@ -9157,7 +9252,7 @@ async function notices() {
   });
   await p.reload();
   await p.waitForFunction(() => window.__rt && document.getElementById('window').textContent !== 'Loading the chat…');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const blocked = await p.evaluate(() => {
     try {
       localStorage.getItem('x');
@@ -9187,7 +9282,7 @@ async function notices() {
   });
   await p.reload();
   await p.waitForFunction(() => window.__rt && document.getElementById('window').textContent !== 'Loading the chat…');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const getterThrows = await p.evaluate(() => {
     try {
       return !window.localStorage;
@@ -9228,7 +9323,7 @@ async function notices() {
       }),
     ),
   );
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   n = await noticeTexts(p);
   ok(
     n &&
@@ -11008,7 +11103,7 @@ async function claims() {
     [V.th, V.sm],
   );
   await until(p, () => document.querySelector('[data-conv="packs"] .callout.deal'));
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const got = await p.evaluate(() => {
     const line = c => {
       const x = document.querySelector('[data-conv="' + c + '"] .callout.deal .claims');
@@ -11214,7 +11309,7 @@ async function deepPress(p) {
     const b = r.querySelector('button');
     return (b.hidden || !b.disabled) && !/^Step/.test(r.querySelector('.note').textContent);
   });
-  await sleep(100);
+  await pageQuiet(p);
   return p.evaluate(
     ([n0, s0]) => {
       const r = [...document.querySelectorAll('#chat .deeper')].pop();
@@ -11452,7 +11547,7 @@ async function deeper() {
       const t = [...document.querySelectorAll('#chat .deeper')].pop().querySelector('.note').textContent;
       return !/^Step/.test(t) && t;
     });
-    await sleep(200);
+    await pageQuiet(p);
     const r = await p.evaluate(() => ({
       turns: document.querySelectorAll('#chat .turn.assistant').length,
       saved: Object.values(Object.fromEntries(__rt.store)).filter(v => v && v.scope === 'deeper').length,
@@ -12021,7 +12116,7 @@ async function oopen(n, meta, ctx) {
     location.hash = '#messages';
     scrollTo(0, 0);
   });
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   return { p, msgs };
 }
 const oRows = p => p.evaluate(() => document.querySelectorAll('#msgs .msg[id]').length);
@@ -12074,7 +12169,7 @@ async function oUp(p) {
   const r0 = await oRows(p);
   const spot = await oSpot(p, 0);
   await until(p, r0 => document.querySelectorAll('#msgs .msg[id]').length !== r0, r0, 3000);
-  await p.waitForTimeout(400);
+  await pageQuiet(p);
   const r1 = await oRows(p);
   return { r0, r1, spot, y: spot && (await oY(p, spot.key)), made: await p.evaluate(() => window.__rows) };
 }
@@ -12104,7 +12199,7 @@ async function olderByDay() {
       const win = await oRows(p);
       await oCount(p);
       await p.click('#msg-all');
-      await p.waitForTimeout(600);
+      await pageQuiet(p);
       const got = await oRows(p);
       const made = await p.evaluate(() => window.__rows);
       ok(
@@ -12131,7 +12226,7 @@ async function olderByDay() {
     const { p, msgs } = await oopen(n, lastTwoDays(n));
     await p.click('#lay-flat');
     await p.click('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     const res = [];
     for (let k = 0; k < 2; k++) {
       await oCount(p);
@@ -12164,7 +12259,7 @@ async function olderByDay() {
     const { p, msgs } = await oopen(n, lastTwoDays(n));
     await p.click('#lay-thread');
     await p.click('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     const res = [];
     for (let k = 0; k < 2; k++) {
       await oCount(p);
@@ -12201,7 +12296,7 @@ async function olderByDay() {
     const t = msgs[n - 10 * 460].i;
     const td = oDay(msgs, msgs[n - 10 * 460].d);
     await p.evaluate(t => goMsg(t), t);
-    await p.waitForTimeout(600);
+    await pageQuiet(p);
     const j = await p.evaluate(
       ([t, wa]) => {
         const x = document.getElementById('m' + t);
@@ -12239,16 +12334,16 @@ async function olderByDay() {
         ' rows), and clearing it brings the loaded days back',
     );
     await p.click('#msg-older button.link');
-    await p.waitForTimeout(300);
+    await pageQuiet(p);
     const back = await oRows(p);
     await p.click('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     const r0 = await oRows(p);
     const a0 = n - r0;
     const prev = oDay(msgs, msgs[a0 - 1].d);
     const t2 = msgs[prev.b - 5].i; /* late in that day, so the reader isn't near its top */
     await p.evaluate(t => goMsg(t), t2);
-    await p.waitForTimeout(600);
+    await pageQuiet(p);
     ok(
       back === n - wa &&
         (await oRows(p)) === r0 + prev.n &&
@@ -12280,13 +12375,13 @@ async function olderByDay() {
     });
     const s0 = await oSpot(p);
     await p.click('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     const y1 = await oY(p, s0.key);
     const on = await oRows(p);
     await p.evaluate(i => document.getElementById('m' + i).scrollIntoView({ block: 'center' }), msgs[wa + 200].i);
     const s2 = await oSpot(p);
     await p.click('#msg-all');
-    await p.waitForTimeout(400);
+    await pageQuiet(p);
     const off = await p.evaluate(() => ({
       edges: document.querySelectorAll('#msgs .edge').length,
       older: document.getElementById('v-messages').classList.contains('older'),
@@ -12320,7 +12415,7 @@ async function olderByDay() {
     const n = 1500;
     const { p } = await oopen(n, () => ({ markerMode: 'caught', caughtUpI: n - 50 }));
     await p.click('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     for (let k = 0; k < 6 && !(await p.$('#msgs > .edge.top:not(.more)')); k++) await oUp(p);
     const top = await p.evaluate(() => {
       const e = document.querySelector('#msgs > .edge.top');
@@ -12348,12 +12443,12 @@ async function olderByDay() {
     const d1 = oDay(msgs, msgs[400].d),
       d2 = oDay(msgs, msgs[d1.b + 1].d);
     await p.click('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     const r0 = await oRows(p);
     const bot = !!(await p.$('#msgs > .edge.bot.more'));
     await p.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
     await until(p, r0 => document.querySelectorAll('#msgs .msg[id]').length !== r0, r0, 3000);
-    await p.waitForTimeout(300);
+    await pageQuiet(p);
     const r1 = await oRows(p);
     ok(
       r0 === d1.b + 1 && bot && r1 === r0 + d2.n,
@@ -12376,9 +12471,9 @@ async function olderByDay() {
       hasTouch: true,
     });
     await p.tap('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     await p.evaluate(() => scrollTo(0, scrollY + 3000));
-    await p.waitForTimeout(200);
+    await pageQuiet(p);
     const r = await p.evaluate(() => ({
       sw: document.documentElement.scrollWidth <= innerWidth,
       gap: Math.round(
@@ -12387,7 +12482,7 @@ async function olderByDay() {
       ),
     }));
     await p.tap('#msg-all');
-    await p.waitForTimeout(300);
+    await pageQuiet(p);
     ok(
       r.sw && Math.abs(r.gap) <= 2 && !(await p.$('#msgs .edge')) && (await oRows(p)) === 49,
       'F15 O8: at phone width nothing scrolls sideways, the toolbar sits under the tabs (' +
@@ -12404,7 +12499,7 @@ async function olderByDay() {
       colorScheme: 'dark',
     });
     await p.click('#msg-all');
-    await p.waitForTimeout(500);
+    await pageQuiet(p);
     const c = await p.evaluate(() => {
       const e = document.querySelector('#msgs > .edge.top:not(.more)');
       return {
@@ -12462,7 +12557,7 @@ async function olderByDay() {
       [meta, threaded ? { id: 'plans', title: 'Plans', members: [16, 17] } : null],
     );
     await until(p, () => S.meta && S.meta.markerMode && S.msgs.length === 38);
-    await p.waitForTimeout(200);
+    await pageQuiet(p);
     if (!threaded) await p.click('#lay-flat');
     else await p.click('#lay-thread');
     await p.click('#msg-all');
@@ -12477,7 +12572,7 @@ async function olderByDay() {
         return !!(t || b);
       });
       if (!more) break;
-      await p.waitForTimeout(300);
+      await pageQuiet(p); /* the day it scrolled to has loaded */
     }
     const inc = await shape(p);
     await p.evaluate(() => renderMessages());
@@ -12525,7 +12620,7 @@ async function olderByDay() {
     const n = 1500;
     const { p } = await oopen(n, () => ({ markerMode: 'caught', caughtUpI: n - 50 }));
     await p.click('#msg-all');
-    await p.waitForTimeout(400);
+    await pageQuiet(p);
     const gap = () =>
       p.evaluate(() => {
         scrollTo(0, 2000);
@@ -12536,11 +12631,11 @@ async function olderByDay() {
       });
     const g0 = await gap();
     await p.evaluate(() => document.querySelectorAll('nav.tabs a').forEach(a => (a.style.fontSize = '1.8rem')));
-    await p.waitForTimeout(300);
+    await pageQuiet(p);
     const g1 = await gap();
     await p.evaluate(() => document.querySelectorAll('nav.tabs a').forEach(a => (a.style.fontSize = '')));
     await p.setViewportSize({ width: 700, height: 800 });
-    await p.waitForTimeout(300);
+    await pageQuiet(p);
     const g2 = await gap();
     ok(
       [g0, g1, g2].every(g => Math.abs(g) <= 2),
@@ -12666,9 +12761,9 @@ async function crossReply() {
   await p.evaluate(() => {
     location.hash = '#summary';
   });
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   await p.click('#v-summary article.cv[data-conv="t5"] details.thr > summary > .thr-lab');
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   ok(
     (await p
       .$eval('#v-summary article.cv[data-conv="t5"] .msg[data-i="45"] > .xr', x => x.textContent)
@@ -12813,7 +12908,7 @@ async function savedQuestions() {
     });
     await p.focus('#qa-list .item.qa[data-id="q1"] .qa-rm');
     await p.keyboard.press('Enter');
-    await sleep(50);
+    await pageFrames(p);
     const now = await qstate(p);
     const focus = await p.evaluate(() => document.activeElement.textContent);
     ok(
@@ -12845,9 +12940,9 @@ async function savedQuestions() {
   await hcase('Q2', async () => {
     const p = await qopen();
     await qclick(p, 'q3');
-    await sleep(50);
+    await pageFrames(p);
     await p.keyboard.press('Enter'); /* focus is on Undo */
-    await sleep(50);
+    await pageFrames(p);
     const back = await qstate(p);
     const focus = await p.evaluate(() => document.activeElement.closest('.item.qa')?.dataset.id ?? null);
     await undoPass(p, QA_UNDO + 300);
@@ -12870,7 +12965,7 @@ async function savedQuestions() {
     const p = await qopen();
     await qclick(p, 'q1');
     await qclick(p, 'q3');
-    await sleep(50);
+    await pageFrames(p);
     const two = await qstate(p);
     await qundo(p, 0); /* q1's line */
     await undoPass(p, QA_UNDO + 300);
@@ -12895,7 +12990,7 @@ async function savedQuestions() {
     const label = await p.evaluate(() => document.getElementById('qa-clear').getAttribute('aria-label'));
     const before = await qstate(p);
     await p.click('#qa-clear', { timeout: 10000 });
-    await sleep(50);
+    await pageFrames(p);
     const cleared = await qstate(p);
     await qundo(p);
     await undoPass(p, QA_UNDO + 300);
@@ -12979,7 +13074,7 @@ async function savedQuestions() {
       label: document.querySelector('#qa-list .item.qa[data-id="q2"] .qa-rm').getAttribute('aria-label'),
     }));
     await qclick(p, 'q2');
-    await sleep(50);
+    await pageFrames(p);
     const s = await qstate(p);
     const ran = await p.evaluate(() => ({
       x: window.__x,
@@ -13017,7 +13112,9 @@ async function savedQuestions() {
     await undoPass(p, QA_UNDO + 300);
     await scriptJson(p, [{ stretches: [{ from: 100, to: 160, focus: 130, why: 'the stove sale' }] }]);
     const d = await deepPress(p);
-    await sleep(200);
+    await until(p, () =>
+      Object.values(__rt.all()).some(v => v && v.scope === 'deeper'),
+    ); /* the deeper answer is saved */
     const s = await p.evaluate(() =>
       Object.entries(__rt.all())
         .filter(([k]) => /^qa\//.test(k))
@@ -13052,7 +13149,7 @@ async function savedQuestions() {
     const p = await qopen({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }, docs);
     await p.evaluate(() => document.querySelector('#qa-list .item.qa[data-id="q4"] details').setAttribute('open', ''));
     await qclick(p, 'q1');
-    await sleep(50);
+    await pageFrames(p);
     const fit = await p.evaluate(() => {
       const r = s => Math.max(0, ...[...document.querySelectorAll(s)].map(x => x.getBoundingClientRect().right));
       return {
@@ -13079,7 +13176,7 @@ async function savedQuestions() {
   await hcase('Q10', async () => {
     const p = await qopen();
     await p.click('#qa-clear', { timeout: 10000 });
-    await sleep(50);
+    await pageFrames(p);
     const sync = await p.evaluate(() => {
       const n = () => __rt.writes.filter(w => w.op === 'delete').length;
       const before = n();
@@ -13103,7 +13200,7 @@ async function savedQuestions() {
     const p2 = await qopen();
     await qclick(p2, 'q1');
     await qclick(p2, 'q3');
-    await sleep(50);
+    await pageFrames(p2);
     const vis = await p2.evaluate(() => {
       const n = () => __rt.writes.filter(w => w.op === 'delete').map(w => w.p);
       const before = n().length;
@@ -13213,7 +13310,7 @@ async function vready(p) {
     window.__mcViewAutoMs = 60;
     location.hash = '#views';
   });
-  await sleep(80);
+  await pageFrames(p);
 }
 /* what the list, the open view, the undo line and the store show */
 const vstate = p =>
@@ -13246,7 +13343,7 @@ const vstate = p =>
 const vclick = (p, id, sel) => p.click('#views-list .vw[data-id="' + id + '"] ' + sel, { timeout: 10000 });
 const vtoggle = async (p, id) => {
   await vclick(p, id, '> summary');
-  await sleep(100);
+  await pageFrames(p);
 };
 /* Claude's view replies from here on: each waits delay ms, then fails with code fail or answers reply */
 const vjson = (p, m) =>
@@ -13371,7 +13468,7 @@ async function viewsTab() {
     const p = await vopen();
     await vtoggle(p, 'v1');
     await vclick(p, 'v1', '[data-f="ren:v1"]');
-    await sleep(50);
+    await pageFrames(p);
     const f = await p.evaluate(() => {
       const i = document.activeElement;
       return {
@@ -13384,19 +13481,19 @@ async function viewsTab() {
     await p.keyboard.type('People and wants');
     await p.keyboard.press('Enter');
     await until(p, () => (__rt.get('views/v1') || {}).title === 'People and wants');
-    await sleep(100);
+    await pageFrames(p);
     const a = await vstate(p);
     await vclick(p, 'v1', '[data-f="ren:v1"]');
     await p.keyboard.type('Nope');
     await p.keyboard.press('Escape');
-    await sleep(100);
+    await pageFrames(p);
     const b = await vstate(p);
     const bTitle = (await get(p, 'views/v1')).title;
     await p.evaluate(() => __rt.fails.push({ p: 'views/v1', op: 'update' }));
     await vclick(p, 'v1', '[data-f="ren:v1"]');
     await p.keyboard.type('Folks');
     await p.click('#views-list .vw-ren button.secondary', { timeout: 10000 });
-    await sleep(200);
+    await pageFrames(p);
     const c = await vstate(p);
     ok(
       f.tag === 'INPUT' &&
@@ -13428,7 +13525,7 @@ async function viewsTab() {
     await vtoggle(p, 'v1');
     const before = await get(p, 'views/v1');
     await vclick(p, 'v1', '[data-f="reb:v1"]');
-    await sleep(120);
+    await until(p, () => !!document.querySelector('#views-list .vw-st .spin')); /* the rebuild is running */
     const mid = await vstate(p);
     const dis = await p.evaluate(() => ({
       go: document.getElementById('view-go').disabled,
@@ -13436,7 +13533,7 @@ async function viewsTab() {
       spin: !!document.querySelector('#views-list .vw-st .spin'),
     }));
     await until(p, () => /Rebuilt intro/.test(document.getElementById('view-out').textContent));
-    await sleep(100);
+    await pageFrames(p);
     const after = await vstate(p);
     const doc = await get(p, 'views/v1');
     const prompt = await p.evaluate(() => __rt.samples[__rt.samples.length - 1]);
@@ -13494,14 +13591,14 @@ async function viewsTab() {
     const label = await p.$eval('[data-f="rm:v1"]', b => b.getAttribute('aria-label'));
     await p.focus('[data-f="rm:v1"]');
     await p.keyboard.press('Enter');
-    await sleep(60);
+    await pageFrames(p);
     const now = await vstate(p);
     const live = await p.evaluate(() => {
       const u = document.getElementById('vw-undo');
       return u.getAttribute('role') === 'status' && u.getAttribute('aria-live') === 'polite';
     });
     await p.keyboard.press('Enter'); /* focus is on Undo */
-    await sleep(60);
+    await pageFrames(p);
     const back = await vstate(p);
     await undoPass(p, VW_UNDO + 200);
     const still = await vstate(p);
@@ -13563,7 +13660,7 @@ async function viewsTab() {
   await hcase('V7', async () => {
     let p = await vopen();
     await p.click('#view-new', { timeout: 10000 });
-    await sleep(60);
+    await pageFrames(p);
     const opened = await vstate(p);
     await p.keyboard.type('group by person');
     await p.click('#view-go', { timeout: 10000 });
@@ -13571,7 +13668,7 @@ async function viewsTab() {
       p,
       () => !document.getElementById('view-go').disabled && document.querySelectorAll('#views-list .vw').length === 3,
     );
-    await sleep(100);
+    await pageFrames(p);
     const s = await vstate(p);
     const id = s.list[0];
     const doc = await get(p, 'views/' + id);
@@ -13598,7 +13695,7 @@ async function viewsTab() {
     );
     await p.click('#view-new', { timeout: 10000 });
     await p.click('#view-cancel', { timeout: 10000 });
-    await sleep(60);
+    await pageFrames(p);
     const c = await vstate(p);
     ok(
       !c.box && c.newBtn && c.focus === 'view-new',
@@ -13628,7 +13725,7 @@ async function viewsTab() {
     });
     await vclick(p, 'v2', '[data-f="auto:v2"]');
     await until(p, () => (__rt.get('views/v2') || {}).auto === true);
-    await sleep(300);
+    await pageFrames(p);
     const on = await vstate(p);
     await vclick(p, 'v2', '[data-f="auto:v2"]');
     const off = await until(p, () => (__rt.get('views/v2') || {}).auto === false);
@@ -13664,7 +13761,8 @@ async function viewsTab() {
     const fin = new Date(Date.now() - 1000).toISOString();
     await p.evaluate(f => __rt.write('refresh/status', { state: 'done', startedAt: f, finishedAt: f, added: 5 }), fin);
     await vtoI(p, 'v1', 24);
-    await sleep(150);
+    await until(p, () => (__rt.get('views/v1') || {}).intro === 'Rebuilt intro.'); /* the rebuild is saved */
+    await pageFrames(p);
     const after = await vstate(p);
     const doc = await get(p, 'views/v1');
     const want = await p.evaluate(
@@ -13678,7 +13776,8 @@ async function viewsTab() {
     const meta = await vstate(p);
     await vmore(p, 30);
     await vtoI(p, 'v1', 29);
-    await sleep(150);
+    await until(p, () => ((__rt.get('views/v1') || {}).sent || {}).to === 29); /* the next rebuild is saved */
+    await pageFrames(p);
     const next = await vstate(p);
     ok(
       during.calls === 0 && during.toI.v1 === 19,
@@ -13723,7 +13822,7 @@ async function viewsTab() {
     await vjson(p, { delay: 800 });
     await vtoggle(p, 'v2');
     await vclick(p, 'v2', '[data-f="reb:v2"]');
-    await sleep(100);
+    await until(p, () => __rt.sampleLog.length >= 1); /* the first rebuild has started */
     await vmore(p, 25);
     await sleep(450);
     const mid = await vstate(p);
@@ -13739,7 +13838,7 @@ async function viewsTab() {
     await vjson(p, {});
     await vtoggle(p, 'v1');
     await vclick(p, 'v1', '[data-f="ren:v1"]');
-    await sleep(50);
+    await pageFrames(p);
     await vmore(p, 30);
     await sleep(600);
     const typing = await vstate(p);
@@ -13813,7 +13912,7 @@ async function viewsTab() {
     });
     await vtoggle(p, 'v2');
     await vclick(p, 'v2', '[data-f="rm:v2"]');
-    await sleep(60);
+    await pageFrames(p);
     await vtoggle(p, 'v1');
     await p.click('#view-new', { timeout: 10000 });
     const fit = s =>
@@ -13832,7 +13931,7 @@ async function viewsTab() {
       '#views-list .vw, #views-list .vw *, #vw-undo p, #vw-undo button, #view-box *, #view-new, .vw-more, .vw-more *';
     const a = await fit(all);
     await vclick(p, 'v1', '[data-f="ren:v1"]');
-    await sleep(60);
+    await pageFrames(p);
     const b = await fit('.vw-ren, .vw-ren *');
     ok(
       a.n > 20 && a.sw <= a.iw && a.max <= a.iw && b.n === 4 && b.sw <= b.iw && b.max <= b.iw,
@@ -14026,11 +14125,11 @@ async function stDrag(p, k0, k1) {
   await p.mouse.down();
   await p.mouse.move(b.x, b.y, { steps: 8 });
   await p.mouse.up();
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
 }
 async function stTf(p, tf) {
   await p.click('#v-stats [data-tf="' + tf + '"]');
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   return stState(p);
 }
 const ST_ALL = {
@@ -14063,7 +14162,7 @@ async function stats() {
   await hcase('ST1', async () => {
     const p = await stOpen({ go: false });
     await p.click('nav a[data-tab="stats"]');
-    await p.waitForTimeout(200);
+    await pageQuiet(p);
     const nav = await p.evaluate(() => ({
       shown: !document.getElementById('v-stats').hidden,
       alone: [...document.querySelectorAll('section.view')].filter(v => !v.hidden).length === 1,
@@ -14154,7 +14253,7 @@ async function stats() {
       'F31 ST2: All runs from the first stored day through today ' + JSON.stringify([all.span, all.volume]),
     );
     await p.click('#v-stats [data-tf="custom"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const prefill = await p.evaluate(() => [
       document.getElementById('st-custom').hidden,
       document.getElementById('st-from').value,
@@ -14163,7 +14262,7 @@ async function stats() {
     await p.fill('#st-from', '2026-11-12');
     await p.fill('#st-to', '2026-11-19');
     await p.press('#st-to', 'Enter');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const cu = await stState(p);
     ok(
       prefill.join() === 'false,2026-11-01,2026-11-20' &&
@@ -14183,7 +14282,8 @@ async function stats() {
       b => [b.isConnected && document.activeElement === b, b.value, document.getElementById('st-span').textContent],
       box,
     );
-    await p.waitForTimeout(1400);
+    /* the range applies after the 1.2 s pause: wait for it to show */
+    await until(p, () => /^Nov 15 – Nov 19/.test(document.getElementById('st-span').textContent));
     const typed = await stState(p);
     ok(
       mid[0] && mid[1] === '2026-11-15' && /^Nov 12 – Nov 19/.test(mid[2]) && /^Nov 15 – Nov 19/.test(typed.span),
@@ -14194,7 +14294,7 @@ async function stats() {
     await p.fill('#st-from', '2026-11-19');
     await p.fill('#st-to', '2026-11-12');
     await p.press('#st-to', 'Enter');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const back = await p.evaluate(() => [
       document.getElementById('st-from').value,
       document.getElementById('st-to').value,
@@ -14240,7 +14340,7 @@ async function stats() {
     const p = await stOpen();
     const b = await stBar(p, 'volume', 28);
     await p.mouse.click(b.x, b.y);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const s = await stState(p);
     const day = await p.evaluate(() => {
       const box = document.querySelector('#st-body .st-chart[data-chart="hours"]');
@@ -14286,13 +14386,13 @@ async function stats() {
     );
     const t = await stBar(p, 'hours', 10);
     await p.mouse.move(t.x, t.y);
-    await p.waitForTimeout(80);
+    await pageQuiet(p);
     const tip = await p.evaluate(() =>
       [...document.querySelectorAll('#st-body .st-chart[data-chart="hours"] .st-tip > *')].map(x => x.textContent),
     );
     const t11 = await stBar(p, 'hours', 11);
     await p.mouse.move(t11.x, t11.y);
-    await p.waitForTimeout(80);
+    await pageQuiet(p);
     const tip11 = await p.evaluate(() =>
       [...document.querySelectorAll('#st-body .st-chart[data-chart="hours"] .st-tip > *')].map(x => x.textContent),
     );
@@ -14313,7 +14413,7 @@ async function stats() {
       "F31 ST4: the day's top 10 " + JSON.stringify(s.top),
     );
     await p.click('#st-body .st-back');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const back = await stState(p);
     const f = await p.evaluate(() => document.activeElement && document.activeElement.dataset.chart);
     ok(
@@ -14333,7 +14433,7 @@ async function stats() {
       () => document.querySelector('#st-body .st-chart[data-chart="volume"] .sr').textContent,
     );
     await p.keyboard.press('Enter');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const s = await stState(p);
     ok(
       said === 'Thu, Nov 19, 13 messages' && s.head === 'Thu, Nov 19',
@@ -14346,7 +14446,7 @@ async function stats() {
   await hcase('ST6', async () => {
     const p = await stOpen();
     await p.click('#st-body .st-top li:nth-child(3) button');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const s = await stState(p);
     ok(
       s.head === 'Dee Dalton' &&
@@ -14376,10 +14476,10 @@ async function stats() {
       'F31 ST6: her messages by day and by hour, and whom she replied to ' + JSON.stringify([s.person, s.replies]),
     );
     await p.click('#st-body .st-back');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const f = await p.evaluate(() => document.activeElement && document.activeElement.closest('li').dataset.pk);
     await p.click('#st-body .st-top li:nth-child(2) button');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const ben = await stState(p);
     ok(
       f === 'FDee Dalton' &&
@@ -14391,15 +14491,15 @@ async function stats() {
     );
     /* from a day, a person's chart covers that day */
     await p.click('#st-body .st-back');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const b = await stBar(p, 'volume', 28);
     await p.mouse.click(b.x, b.y);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     await p.click('#st-body .st-top li:nth-child(1) button');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const ana = await stState(p);
     await p.click('#st-body .st-back');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const up = await stState(p);
     ok(
       ana.head === 'Ana Alvarez' &&
@@ -14449,7 +14549,7 @@ async function stats() {
       'F31 ST7: zooming again to Nov 19-20 shows 48 hours ' + JSON.stringify([h.span, h.volume.length]),
     );
     await p.click('#st-reset');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const r = await stState(p);
     ok(
       !r.reset && r.volume.length === 30 && stSame(r.tiles, ST_ALL) && stSame(r.top, ST_TOP),
@@ -14504,7 +14604,7 @@ async function stats() {
       };
     });
     await p.mouse.move(h.at.x, h.at.y);
-    await p.waitForTimeout(80);
+    await pageQuiet(p);
     const tip = await p.evaluate(() =>
       [...document.querySelectorAll('#st-body .st-chart[data-chart="heat"] .st-tip > *')].map(x => x.textContent),
     );
@@ -14523,7 +14623,7 @@ async function stats() {
     const p = await stOpen();
     await p.click('#v-stats input[data-sec="heat"]');
     await p.click('#v-stats input[data-sec="tiles"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const s1 = await stState(p);
     await p.reload();
     await p.waitForFunction(() => window.__rt && document.getElementById('window').textContent !== 'Loading the chat…');
@@ -14541,7 +14641,7 @@ async function stats() {
       'F31 ST9: Numbers and Heatmap switched off stay off after a reload ' + JSON.stringify([s1.secs, s2.secs, boxes]),
     );
     for (const k of rest) await p.click('#v-stats input[data-sec="' + k + '"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const none = await p.evaluate(() => (document.querySelector('#st-body .empty') || {}).textContent || '');
     ok(/Every section is switched off/.test(none), 'F31 ST9: with every section off, one line says so: "' + none + '"');
     ok(p.errors.length === 0, 'F31 ST9: no page errors ' + JSON.stringify(p.errors));
@@ -14586,17 +14686,17 @@ async function stats() {
       }));
     const m = await wide();
     await p.tap('#v-stats [data-tf="custom"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const c = await wide();
     await p.tap('#v-stats [data-tf="d30"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const b = await stBar(p, 'volume', 28);
     await p.touchscreen.tap(b.x, b.y);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const day = await wide();
     const head = (await stState(p)).head;
     await p.tap('#st-body .st-top li:nth-child(1) button');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const per = await wide();
     const nav = await p.evaluate(() => {
       const n = document.querySelector('nav.tabs');
@@ -14673,7 +14773,7 @@ async function stats() {
       __rt.write('chunks/c0000', c);
     });
     await until(p, () => S.msgs.length === 28, null);
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const s = await stState(p);
     const f = await p.evaluate(() => document.activeElement && document.activeElement.dataset.chart);
     ok(
@@ -14932,17 +15032,17 @@ async function stPerson(p, name) {
     const b = [...document.querySelectorAll('#st-body > [data-sec="top"] li button')].find(x => x.textContent === n);
     b.click();
   }, name);
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   return (await stState(p)).head;
 }
 async function stBack(p) {
   await p.click('#st-body .st-back');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
 }
 async function stDay(p, k) {
   const b = await stBar(p, 'volume', k);
   await p.mouse.click(b.x, b.y);
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
 }
 /* after a click that should open message i in Messages: the tab, the row flashing (null if it never does), and
    whether the conversation it's in is open */
@@ -15092,7 +15192,7 @@ async function stats2() {
     );
     /* a seller's name opens their chart, and Back comes back to it */
     await stRow(p, 'deals', 'sellers', 0);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const head = (await stState(p)).head;
     await stBack(p);
     const f = await p.evaluate(() => {
@@ -15259,7 +15359,7 @@ async function stats2() {
       __rt.write('chunks/c0000', c);
     });
     await until(p, () => S.msgs.length === 28, null);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const kept = await stBox(p);
     ok(
       kept[0] && kept[1] === 'tent' && /^7 messages mention/.test(kept[2]),
@@ -15284,13 +15384,13 @@ async function stats2() {
     await stType(p, 'tent');
     /* the table, then a click on Nov 19: its day, the word by the hour; a click on 10 AM opens its first mention */
     await p.click('#st-words details.st-tbl > summary');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const rows = await p.evaluate(() =>
       [...document.querySelectorAll('#st-words details.st-tbl tbody tr')].map(r => r.textContent),
     );
     const b = await stBar(p, 'words', 28);
     await p.mouse.click(b.x, b.y);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const day = await stPart(p, 'words');
     const head = (await stState(p)).head;
     ok(
@@ -15335,7 +15435,7 @@ async function stats2() {
     const said = await p.evaluate(() => document.querySelector('#st-words .st-chart .sr').textContent);
     await p.keyboard.press('ArrowRight');
     await p.keyboard.press('Enter');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const s = await stState(p);
     ok(
       said === 'Thu, Nov 19, 2 messages' && s.head === 'Fri, Nov 20',
@@ -15346,12 +15446,12 @@ async function stats2() {
     await p.fill('#st-from', '2026-07-01');
     await p.fill('#st-to', '2026-11-20');
     await p.press('#st-to', 'Enter');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const wk = await stPart(p, 'words');
     const label = await p.evaluate(() => document.querySelector('#st-words .st-chart').getAttribute('aria-label'));
     const bb = await stBar(p, 'words', wk.bars.length - 1);
     await p.mouse.click(bb.x, bb.y);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const z = await stState(p);
     const zw = await stPart(p, 'words');
     ok(
@@ -15373,7 +15473,7 @@ async function stats2() {
     const p = await stOpen();
     const NEW = ['convs', 'deals', 'people', 'engage', 'words'];
     for (const k of NEW) await p.click('#v-stats input[data-sec="' + k + '"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const s1 = await stState(p);
     await p.reload();
     await until(p, () => S.msgs.length === 27 && S.threading && S.summary, null);
@@ -15397,7 +15497,7 @@ async function stats2() {
     );
     await stBack(p);
     await p.click('#v-stats input[data-sec="words"]');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     const on = await stState(p);
     ok(
       stSame(on.secs, ['tiles', 'volume', 'top', 'heat', 'words']) && p.errors.length === 0,
@@ -15431,10 +15531,10 @@ async function stats2() {
     const m = await wide();
     const b = await stBar(p, 'volume', 28);
     await p.touchscreen.tap(b.x, b.y);
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const day = await wide();
     await p.tap('#st-body > [data-sec="top"] li:nth-child(1) button');
-    await p.waitForTimeout(150);
+    await pageQuiet(p);
     const per = await wide();
     const head = (await stState(p)).head;
     const fit = x => x.sw <= x.w && !x.over.length;
@@ -15535,7 +15635,7 @@ async function showAll(p) {
     const a = document.getElementById('msg-all');
     if (a && !a.checked) a.click();
   });
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
 }
 
 async function packs() {
@@ -15589,6 +15689,7 @@ async function packs() {
   /* the entry it had isn't checked for leftovers yet, so after the 2 days the sweep reads all 3 (finding none: that
      pack's items name no stored file), then lets the lease go */
   await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 3, null, 10000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   await until(p, () => {
     const l = __rt.leases.get('refresh/importLock');
     return l && l.exp - Date.now() <= 1000;
@@ -15724,7 +15825,7 @@ async function packs() {
     b.note = 'redraw';
     __rt.write('photos/b0', b);
   });
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const fetched2 = await p.evaluate(id => __rt.fetches.filter(x => x === id).length, pvIdOf(i4));
   ok(
     fetched2 === fetched && fetched <= 2,
@@ -15779,7 +15880,8 @@ async function packs() {
   // K7: the switch off: nothing happens; on from the box writes meta/chat.photoPack; no assets: can't switch it on
   W = packWorld({ on: false });
   p = await open(W.seed);
-  await p.waitForTimeout(900);
+  await until(p, () => /^Off: each photo is its own file\.$/.test(document.getElementById('phpack-st').textContent));
+  await p.waitForTimeout(900); /* real time: a pack tick that would have packed by now did not (nothing happens) */
   const nPack = await p.evaluate(() => __rt.uploads.filter(u => u.type === 'application/json').length);
   ok(
     nPack === 0 &&
@@ -15791,7 +15893,7 @@ async function packs() {
   await p.click('#phstore summary');
   await p.click('#phpack-on');
   const pp = await until(p, () => (__rt.get('meta/chat') || {}).photoPack);
-  await until(p, () => ((__rt.get('photos/packs') || {}).list || []).length >= 4);
+  await until(p, () => ((__rt.get('photos/packs') || {}).list || []).length >= 4, null, 30000);
   ok(
     pp && pp.on === true && pp.at && (await packList(p)).map(e => e.day).join() === [5, 4, 3, 2].map(laDay).join(),
     'K7: switching it on in the Photo storage box writes meta/chat.photoPack {on:true, at} and packs the 4 finished days',
@@ -15804,7 +15906,8 @@ async function packs() {
   await p.close();
   W = packWorld({ opts: { noAssets: true } });
   p = await open(W.seed);
-  await p.waitForTimeout(600);
+  await until(p, () => /this view can't store photos/.test(document.getElementById('phpack-st').textContent));
+  await p.waitForTimeout(600); /* real time: no pack is uploaded (nothing happens) */
   ok(
     (await p.$eval('#phpack-on', e => e.disabled)) &&
       (await p.evaluate(() => __rt.uploads.filter(u => u.type === 'application/json').length)) === 0 &&
@@ -15864,7 +15967,8 @@ async function packs() {
     tweak: w => (w.docs['refresh/status'] = { state: 'running', startedAt: new Date().toISOString(), step: 'scan' }),
   });
   p = await open(W.seed);
-  await p.waitForTimeout(800);
+  await until(p, () => /Waiting: Claude is refreshing\./.test(document.getElementById('phpack-st').textContent));
+  await p.waitForTimeout(800); /* real time: no pack is made while the lock is held (nothing happens) */
   ok(
     (await packList(p)).length === 0 && /Waiting: Claude is refreshing\./.test(await packSt(p)),
     'K9: a refresh holding the run lock (started now): nothing packed, "Waiting: Claude is refreshing."',
@@ -15923,7 +16027,7 @@ async function packs() {
       }),
   });
   p = await open(W.seed);
-  await p.waitForTimeout(700);
+  await p.waitForTimeout(700); /* real time: no pack is made while an import's heartbeat is live (nothing happens) */
   const up9 = (await packList(p)).length;
   await p.evaluate(() =>
     __rt.write('refresh/lastImport', { state: 'uploading', beat: new Date(Date.now() - 11 * 60000).toISOString() }),
@@ -15978,7 +16082,7 @@ async function packs2() {
   });
   let p = await open(W.seed);
   await until(p, () => ((__rt.get('photos/packs') || {}).list || []).length >= 3, null, 6000);
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   let list = await packList(p);
   let b0 = await block0(p);
   const okParts = [];
@@ -16054,6 +16158,7 @@ async function packs2() {
   W = packWorld({ backs: [2, 0], opts: { up: { delFail: 1 } } });
   p = await open(W.seed);
   await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 1, null, 6000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   const day13 = ['1.0', '2.0', '2.1'].map(s => W.orig[s]);
   let pk13 = await packsDoc(p);
   ok(
@@ -16070,6 +16175,7 @@ async function packs2() {
   W = packWorld({ backs: [2, 0], opts: { up: { delFail: 2, delCode: 'not_uploader' } } });
   p = await open(W.seed);
   await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 1, null, 6000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   pk13 = await packsDoc(p);
   ok(
     pk13.orphans === 1 &&
@@ -16361,6 +16467,8 @@ async function packs3() {
       (n1 - 5) +
       ')',
   );
+  /* each pack's own check comes after its entry: wait for the third before reading the sweep's record */
+  await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 3, null, 15000);
   let R = await reclaimOf(p);
   const reads = await p.evaluate(
     ids => ids.map(id => __rt.fetches.filter(x => x === id).length),
@@ -16488,6 +16596,7 @@ async function packs3() {
   const r1 = Object.keys(W.files).length;
   p = await open(W.seed);
   await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 4, null, 15000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   list = await packList(p);
   live = await liveIds(p);
   const gone1 = origs(W, ['1.0', '2.0', '2.1', '21.0', '22.0']);
@@ -16587,6 +16696,7 @@ async function packs3() {
   );
   await p.evaluate(() => __rt.write('refresh/status', { state: 'done', finishedAt: new Date().toISOString() }));
   await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 4, null, 15000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   live = await liveIds(p);
   R = await reclaimOf(p);
   ok(
@@ -16656,6 +16766,7 @@ async function packs3() {
   });
   p = await open(W.seed);
   await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 1, null, 8000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   list = await packList(p);
   R = await reclaimOf(p);
   const reads4 = await p.evaluate(id => __rt.fetches.filter(x => x === id).length, list[0].full);
@@ -16721,6 +16832,7 @@ async function packs3() {
   const r5 = Object.keys(W.files).length;
   p = await open(W.seed);
   await until(p, () => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 3, null, 10000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   live = await liveIds(p);
   const pk5 = await packsDoc(p);
   R = pk5.reclaim;
@@ -16751,7 +16863,11 @@ async function packs3() {
 
 /* PR #58's review: what the sweep keeps is never left unprotected, refusals are counted once, it survives a failed
    listing, broken entries and a runtime that lists in pages, and the box tells each cause apart */
-const tidyDone = (p, n) => until(p, n => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === n, n, 15000);
+const tidyDone = async (p, n) => {
+  const r = await until(p, n => ((__rt.get('photos/packs') || {}).reclaim || {}).checked === n, n, 15000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
+  return r;
+};
 async function packs4() {
   let W, p, R, sw, cv, st, live;
   const titleOf = (p, back) => p.evaluate(d => dayTitle(d), laDay(back));
@@ -17218,7 +17334,9 @@ async function packs4() {
   W.seed.__opts.up = { blobFail: [W.orig['9.0']] };
   p = await packOpen(W.seed);
   await until(p, () => (((__rt.get('photos/packs') || {}).reclaim || {}).clean || []).length === 1, null, 10000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   await until(p, () => (__rt.get('photos/packs') || {}).err, null, 5000);
+  await pageQuiet(p); /* the box is drawn from the write the wait saw */
   st = await packSt(p);
   live = await liveIds(p);
   const clean15 = (await reclaimOf(p)).clean;
@@ -17744,7 +17862,7 @@ async function capPage(o = {}) {
     [V.th, V.sm, SWATCH, o.caps === undefined ? CAPS_DOC() : o.caps],
   );
   await until(p, () => document.querySelector('#m31 .pics img') && document.querySelector('#m40 .pics img'));
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   return p;
 }
 async function capFilter(p, q) {
@@ -17765,7 +17883,7 @@ const capImgs = p =>
   );
 async function capLightbox(p, sel) {
   await p.evaluate(s => document.querySelector(s).click(), sel);
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   return p.evaluate(() => {
     const c = document.querySelector('#lb .lbcap');
     return {
@@ -17924,7 +18042,7 @@ async function captions() {
 
   // a caption written while the page is open shows at once
   await p.evaluate(() => __rt.write('captions/b0', { start: 0, byK: { 31: { 0: 'blue Ultra Monolith pack' } } }));
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   await capFilter(p, 'green');
   r = await capRows(p);
   await capFilter(p, '');
@@ -17963,7 +18081,7 @@ async function captions() {
     __rt.write('captions/b500', { start: 500, byK: 'nonsense' });
     __rt.write('captions/b0', { start: 0, byK: { abc: { 0: 'x' }, 31: { 0: 5, k: 'y', 1: '  ' }, 40: null } });
   });
-  await p0.waitForTimeout(300);
+  await pageQuiet(p0);
   ok(
     JSON.stringify(await capImgs(p0)) ===
       JSON.stringify([
@@ -18368,17 +18486,19 @@ async function mcPick(p, key) {
   if (await p.isVisible('#chats-fold')) await p.click('#chats-fold');
   await p.click('#chat-list button[data-key="' + key + '"]');
   if (key !== 'add') await until(p, k => S.view === k, key);
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
 }
 /* F51: Chats' entries as [key, its "need you" count, its name] (rendered at every width, folded or not) */
-const mcNav = p =>
-  p.$$eval('#chat-list button', bs =>
+const mcNav = async p => {
+  await pageQuiet(p); /* a count is drawn after the import record it follows (B108, #285) */
+  return p.$$eval('#chat-list button', bs =>
     bs.map(b => [
       b.dataset.key,
       +((b.querySelector('.cnt') || {}).textContent || '0').split(' ')[0],
       b.querySelector('.nm').textContent,
     ]),
   );
+};
 const mcWrites = (p, from = 0) => p.evaluate(n => __rt.writes.slice(n).map(w => w.p), from);
 const mcNWrites = p => p.evaluate(() => __rt.writes.length);
 /* paste() for a chat: its import record is refresh/lastImport-<key> (the first chat's is refresh/lastImport) */
@@ -18390,7 +18510,7 @@ async function mcPaste(p, c, key) {
     dt.setData('text/plain', t);
     document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   }, JSON.stringify(c));
-  return until(
+  const rec = await until(
     p,
     ([d, b]) => {
       const v = __rt.get(d);
@@ -18398,6 +18518,8 @@ async function mcPaste(p, c, key) {
     },
     [doc, before],
   );
+  await pageQuiet(p); /* the page draws from the snapshot after the record is written (B108, #285) */
+  return rec;
 }
 /* opens Settings on its list (a sheet already open stays open: the gear button toggles it) */
 async function mcSettings(p) {
@@ -18413,6 +18535,7 @@ async function mcSet(p, scr) {
   await until(p, s => document.getElementById('set-row-' + s), scr);
   await p.click('#set-row-' + scr);
   await until(p, s => ((document.getElementById('set-scr-h') || {}).dataset || {}).scr === s, scr);
+  await pageQuiet(p);
 }
 /* every row of Settings' list: [key or screen, its text] */
 const mcRows = p => p.$$eval('#set-body .set-row', rs => rs.map(r => [r.id.slice(8), r.textContent]));
@@ -18544,11 +18667,11 @@ async function multiChat() {
   );
   // SD1/SD6: Stats count only this chat's messages; switching redraws
   await p.click('nav a[data-tab="messages"]');
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const bookMsgs = await mcText(p, '#msgs');
   await mcPick(p, 'cam');
   await p.click('nav a[data-tab="messages"]');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const camMsgs = await mcText(p, '#msgs');
   ok(
     bookMsgs.includes('book message 5') &&
@@ -18598,7 +18721,7 @@ async function multiChat() {
   await p.click('nav a[data-tab="messages"]');
   await p.click('#lay-flat');
   await p.check('#msg-all'); /* #4 is before the window Mark caught up just moved */
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   w0 = await mcNWrites(p);
   await p.hover('#m4 .who');
   await p.click('#m4 button.rh');
@@ -18761,7 +18884,7 @@ async function multiChat() {
     w0 = await mcNWrites(p);
     await p.fill('#add-link', bad);
     await p.click('#add-go');
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     ok(
       (/groups/.test(bad) ? /That's a Facebook group: add it under Add a group/ : /isn't a Messenger chat link/).test(
         await mcText(p, '#set-st-add'),
@@ -18773,7 +18896,7 @@ async function multiChat() {
   w0 = await mcNWrites(p);
   await p.fill('#add-link', 'https://www.facebook.com/messages/t/6161/');
   await p.click('#add-go');
-  await p.waitForTimeout(100);
+  await pageQuiet(p);
   ok(
     /already on the page: Book Club/.test(await mcText(p, '#set-st-add')) && (await mcNWrites(p)) === w0,
     'F1 SET2: a link already on the page is refused, naming the chat',
@@ -19161,7 +19284,7 @@ async function multiChat() {
 
   // DM6: twelve chats with long names keep meta/chat small
   p = await mcOpen({ one: true });
-  for (let k = 0; k < 12; k++)
+  for (let k = 0; k < 12; k++) {
     await p.evaluate(
       k =>
         addChat({
@@ -19173,6 +19296,9 @@ async function multiChat() {
         }),
       k,
     );
+    /* the next chat's key is chosen from the page's list: wait for this one to show in it */
+    await until(p, n => Object.keys(S.meta.chats || {}).length === n, k + 2);
+  }
   await until(p, () => Object.keys(__rt.get('meta/chat').chats || {}).length === 13);
   const sz = await p.evaluate(() => new TextEncoder().encode(JSON.stringify(__rt.get('meta/chat').chats)).length);
   const ks = Object.keys((await get(p, 'meta/chat')).chats);
@@ -19213,7 +19339,7 @@ async function multiChat2() {
   // 1: a pending chat opens for its first paste, which the guard accepts
   let p = await mcOpen({ chats: pend, extra: seeded });
   await p.evaluate(() => openChat('chess'));
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   ok(
     (await mcText(p, '#h1')) === 'Chess Club' && (await mcText(p, '#window')).includes('refresh Chess Club'),
     'F1 review 1: a pending chat opens, saying it waits for its first refresh (' + (await mcText(p, '#h1')) + ')',
@@ -19225,10 +19351,10 @@ async function multiChat2() {
   );
   // 9: a jump waiting for a message that never loaded doesn't follow the page into another chat
   await p.evaluate(() => openChat('book', 7)); /* Book Club has #0-#5 only */
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   await flashReset(p);
   await p.evaluate(() => openChat('cam'));
-  await p.waitForTimeout(500);
+  await pageQuiet(p);
   ok(
     (await p.evaluate(() => S.goAfterLoad == null)) && !(await p.$('#m7[data-flashed]')),
     'F1 review 9: a pending jump is dropped when another chat opens',
@@ -19269,7 +19395,7 @@ async function multiChat2() {
     __rt.write('refresh/schedule', { armId: 'a1', tool: 'send_later', problem: 'chain stopped', nextAt: null });
   });
   await p.evaluate(() => openChat('cam'));
-  await p.waitForTimeout(400);
+  await pageQuiet(p);
   const sched = await mcText(p, '#sched');
   ok(
     !/refresh Camera Club/.test(sched),
@@ -19280,12 +19406,12 @@ async function multiChat2() {
     S.view = 'all';
     showView();
   });
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const rpAll = await p.evaluate(() => RP());
   ok(!/Camera Club/.test(rpAll), "F1 check B: All chats doesn't use the last chat's phrase (" + rpAll + ')');
   // 7 (v1.35.1): a capture that doesn't name its chat (helper 2.2 or older) is refused in an added chat only
   await p.evaluate(() => openChat('cam'));
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   const w0 = await mcNWrites(p);
   r = await mcPaste(p, cap(mcMsgs('cam', 9).slice(8)), 'cam');
   ok(
@@ -19296,7 +19422,7 @@ async function multiChat2() {
     'F1 review 7: a capture without its chat is refused in an added chat (' + (r && r.msg) + ')',
   );
   await p.evaluate(() => openChat('trail'));
-  await p.waitForTimeout(200);
+  await pageQuiet(p);
   // PR #61 review 1: one an older helper read from an added chat (its scan stopped at Camera Club's #7, numbered on
   // from the first chat's #11, as a scan with the first chat's base would) is refused
   const w2 = await mcNWrites(p);
@@ -19338,7 +19464,7 @@ async function multiChat2() {
     'v1.35.1: with a pending chat added, the first chat imports a capture without its chat (' + (r && r.msg) + ')',
   );
   await p.evaluate(() => openChat('chess'));
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const w1 = await mcNWrites(p);
   r = await mcPaste(p, cap(mcMsgs('chess', 3)), 'chess');
   ok(
@@ -19568,7 +19694,7 @@ async function multiChat2() {
     "F1 review 6c/F43: a chat's line on its screen updates in place while its tag field keeps focus",
   );
   await p.click('#settings-close');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
   await p.evaluate(() =>
     __rt.write('refresh/status', { state: 'done', finishedAt: new Date().toISOString(), added: 3 }),
   );
@@ -19604,7 +19730,7 @@ async function multiChat2() {
     if (sc) sM['meta/chat'].schedule = sc;
     p = await open(sM);
     await p.evaluate(() => openChat('cam'));
-    await p.waitForTimeout(200);
+    await pageQuiet(p);
     await mcSet(p, 'chess');
     const t = await mcText(p, '.chatrow[data-chat="chess"]');
     ok(
@@ -19635,7 +19761,7 @@ async function multiChat2() {
   const camStrip = await until(p, () => document.querySelector('#strip').textContent.includes('new messages'));
   await p.evaluate(() => openChat('chess'));
   await until(p, () => document.querySelector('#h1').textContent === 'Chess Club');
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   ok(
     camStrip && (await mcText(p, '#strip')) === '',
     'B56: a chat with no messages shows no counter strip from the chat before (' + (await mcText(p, '#strip')) + ')',
@@ -19922,6 +20048,7 @@ async function multiChat3() {
     m.schedule = Object.assign({}, m.schedule, { every: 30 });
     __rt.write('meta/chat', m);
   });
+  await pageQuiet(p); /* the page has heard the write before Settings is opened on it */
   await p.click('#settings-close');
   await mcSet(p, 'all');
   const runHalf = await p.$$eval('#set-run option', os => os.map(o => o.value + (o.disabled ? '!' : '')));
@@ -20276,7 +20403,7 @@ async function xask(p, q) {
       !document.getElementById('ask-go').disabled,
     n0,
   );
-  await sleep(100);
+  await pageQuiet(p);
   return p.evaluate(n0 => {
     const ts = document.querySelectorAll('#xchat .turn.assistant');
     const t = ts[ts.length - 1];
@@ -20448,7 +20575,7 @@ async function multiChatAsk() {
   );
   // PH5: at phone width the chips and order switch wrap, and nothing pushes the page wider
   await p.setViewportSize({ width: 390, height: 844 });
-  await sleep(150);
+  await pageQuiet(p);
   const ph = await p.evaluate(() => {
     const cites = [...document.querySelectorAll('#xchat .xhits .cite')];
     return {
@@ -20517,7 +20644,8 @@ async function multiChatAsk() {
       chats: { pine: { name: 'Pine Club', tag: 'Pine', color: 4, order: 3, state: 'active', thread: '7171' } },
     }),
   );
-  await sleep(200);
+  await until(p, () => S.meta.chats && S.meta.chats.pine); /* the page has heard the new chat */
+  await pageQuiet(p);
   await p.click('nav a[data-tab="ask"]');
   const back = {
     turns: await p.$$eval('#xchat .turn', ts => ts.length),
@@ -20630,7 +20758,7 @@ const xsRows = p =>
   );
 async function xsTab(p, tab) {
   await p.click('nav a[data-tab="' + tab + '"]');
-  await p.waitForTimeout(150);
+  await pageQuiet(p);
 }
 async function multiChatAll() {
   let p = await mcOpen(xsSeed());
@@ -20669,7 +20797,7 @@ async function multiChatAll() {
   const sums = {};
   for (const tf of ['today', 'wk', 'lastwk', 'd7', 'd30', 'd90', 'all']) {
     await p.click('#v-stats [data-tf="' + tf + '"]');
-    await p.waitForTimeout(60);
+    await pageQuiet(p);
     const rs = await xsRows(p);
     const all = rs.find(r => r[0] === 'all');
     const each = rs.filter(r => r[0] !== 'all');
@@ -20765,7 +20893,7 @@ async function multiChatAll() {
   const wide = {};
   for (const t of ['days', 'stats', 'summary']) {
     await xsTab(p, t);
-    await p.waitForTimeout(100);
+    await pageQuiet(p);
     wide[t] = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   }
   ok(
@@ -20843,7 +20971,7 @@ async function multiChatParts() {
   await xsTab(p, 'stats');
   await until(p, () => document.querySelectorAll('#v-stats table.xcmp tbody tr').length === 3);
   await p.click('#v-stats [data-tf="all"]');
-  await p.waitForTimeout(60);
+  await pageQuiet(p);
   const rs = await xsRows(p);
   ok(
     rs.map(r => r[0] + ':' + r[1]).join(',') === 'trail:12,cam:8,all:20',
@@ -20949,6 +21077,7 @@ async function groupsAdd() {
       JSON.stringify(e) +
       ')',
   );
+  await pageQuiet(p); /* nothing from the add is still to be written when the count is taken */
   w0 = await mcNWrites(p);
   await p.fill('#grp-link', 'https://m.facebook.com/groups/1000000000000001');
   await p.click('#grp-go');
@@ -21153,7 +21282,7 @@ async function groupsImport() {
     dt.setData('text/plain', t);
     document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
   }, JSON.stringify(cap1));
-  await p.waitForTimeout(400);
+  await pageQuiet(p);
   const again = (await mcWrites(p, w0)).filter(x => !/^refresh\/lastImport/.test(x));
   ok(!again.length, 'G1: the same group capture pasted again changes no post or comment (' + again + ')');
   // a later capture: a new comment on p1 keeps numbering; a new post gets p3; known posts keep their numbers
@@ -21267,7 +21396,7 @@ async function groupsImport() {
     m.chats.gear.rollup = false;
     __rt.write('meta/chat', m);
   });
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const a2 = await allOf();
   ok(
     JSON.stringify(a1.cards) === '["gear"]' &&
@@ -22130,7 +22259,7 @@ async function unconfirmedReacts() {
     r7: row(44, '😂', 'queued', 7),
   };
   await p.evaluate(R => Object.entries(R).forEach(([id, o]) => __rt.write('outbox/' + id, o)), rows);
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   const listed = () =>
     p.evaluate(() => [...document.querySelectorAll('#ob-slot .item.ob')].map(n => n.textContent.slice(0, 40)));
   const l0 = await listed();
@@ -22277,7 +22406,7 @@ async function settledMentions() {
       generatedAt: 'now',
     });
   });
-  await p.waitForTimeout(400);
+  await pageQuiet(p);
   const st = await p.evaluate(() => ({
     needs: needsIn(S.summary, () => true).map(x => x.note),
     other: needsIn(S.summary, () => true, { byI: null, outbox: S.outbox }).map(x => x.note),
@@ -25764,7 +25893,7 @@ async function owedRecheck() {
   const n0 = await p.evaluate(() => ({ w: __rt.writes.length, g: __rt.docGets.length }));
   await pastCheck(p);
   const read = await until(p, n => __rt.docGets.slice(n).includes('meta/chat') && __rt.docGets.slice(n), n0.g, 15000);
-  await p.waitForTimeout(300);
+  await pageQuiet(p);
   li = await get(p, 'refresh/lastImport');
   ok(
     r &&
@@ -28000,12 +28129,14 @@ async function hubBeat() {
   const stat = p => p.evaluate(() => [HUBS.refresh.snaps, HUBS.refresh.passed, HUBS.refresh.rechecked]);
   const beats = async p => {
     const a = await stat(p);
-    for (let k = 0; k < 10; k++)
+    for (let k = 0; k < 10; k++) {
       await p.evaluate(
         k => __rt.write('refresh/lastImport', { state: 'uploading', beat: 'b' + k, at: '2026-12-15T10:00:00.000Z' }),
         k,
       );
-    await until(p, n => HUBS.refresh.snaps >= n, a[0] + 10);
+      /* each write is heard on its own: the next goes after this one's update has reached the hub */
+      await until(p, n => HUBS.refresh.snaps >= n, a[0] + k + 1);
+    }
     return [a, await stat(p)];
   };
   // a runtime that keeps an unchanged document the same object: nothing is compared, nothing is passed on
@@ -28019,10 +28150,13 @@ async function hubBeat() {
       ')',
   );
   // ten writes to an unrelated field of another chat's meta document reach only that chat's handlers
+  await pageQuiet(p); /* the first snapshots have all been delivered before the counts are taken */
   const f0 = await p.evaluate(() => Object.fromEntries(HUBS.meta.fired));
-  for (let k = 0; k < 10; k++)
+  for (let k = 0; k < 10; k++) {
     await p.evaluate(k => claude.use('db').then(db => db.doc('meta/chat-book').update({ topic: 't' + k })), k);
-  await until(p, n => (HUBS.meta.fired.get('chat-book') || 0) >= n, (f0['chat-book'] || 0) + 10);
+    /* each write is heard on its own: the next goes after this one's update has reached the chat's handlers */
+    await until(p, n => (HUBS.meta.fired.get('chat-book') || 0) >= n, (f0['chat-book'] || 0) + k + 1);
+  }
   const f1 = await p.evaluate(() => Object.fromEntries(HUBS.meta.fired));
   ok(
     f1.chat === f0.chat && f1.needs === f0.needs && f1['chat-book'] === (f0['chat-book'] || 0) + 10,
