@@ -10,7 +10,7 @@ One entry per release. Every merged PR is a release: it bumps `VERSION` and adds
 - `.claude/skills/mc/SKILL.md` (the `board` verb) and `CLAUDE.md` (Check the board): the triage covers new comments on open issues too.
 
 ### Docs
-- `docs/BACKLOG.md`: row B144 for #279 (scheduled runs skip the page-update and helper-injection steps), with the owner's picks pending on its board card. `docs/STATUS.md`: release line.
+- `docs/BACKLOG.md`: row B144 for #279 (scheduled runs skip the page-update and helper-injection steps), with the owner's picks (build the `scan-args` text fix, no one-time republish); row B141 corrected (the owner re-picked A: Claude builds it as a Big item). `docs/STATUS.md`: release line.
 
 ## [1.99.0] - 2027-01-01
 **A scan and the verify turn the mouse wheel when Messenger answers only that** (B140 #272). MINOR. Page 12.2 (only the generated helper version and jump bookmarklet), helper 5.9.
