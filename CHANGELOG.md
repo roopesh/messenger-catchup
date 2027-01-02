@@ -2,6 +2,16 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.101.2] - 2027-01-02
+**The sim's clipboard cases can no longer read another case's copy** (B147 #286). PATCH. Tests only: page 12.3 and helper 5.9 unchanged, nothing changes for users.
+
+### Fixed
+- **H-P3 and H-P5 (B130) failed when another case copied between their copy and their paste (#286).** Cause, proven: the clipboard is one per browser process, shared by every browser context in it (a `writeText` in one context was read by another context of the same browser, and not by a second browser), and the sim runs its cases in parallel contexts of one browser. Reproduced first on the old sim with four copies of each case running together (`SIM_JOBS=8`): `FAIL H-P3: a clipboard that changed after the copy reads COPY FAILED: the paste check got 1 of n chars (COPY FAILED: the paste check got 0 of 136267 chars)` and the group case (H-P5) timing out at 30 s on `CHECKED`, in all three runs. Fix: a case takes `sim(name, { own: true }, fn)` and the runner launches a browser for it alone (its own clipboard) and closes it when the case ends, crashed or not. No fixed wait, no retry, no lock. After the fix the same overlap passed five runs in a row (56 checks each).
+- **The runner fails a shared-browser case that uses the clipboard.** A case without `own: true` whose source names `clipboard`, Ctrl/Cmd+V or the page's copy button fails by name, so a new clipboard case can't bring the race back.
+
+### Docs
+- `docs/STATUS.md`: release line; the test-suites section says which cases take their own browser. `docs/BACKLOG.md`: the #286 row and section removed (it was numbered B145, which collides with a finished board card); B146 added for #288 (the installed helper doesn't update itself).
+
 ## [1.101.1] - 2027-01-01
 **Tests no longer wait a fixed time for the page or the helper** (B143 #278, #285). PATCH. Tests only: page 12.3 and helper 5.9 unchanged, nothing changes for users.
 
