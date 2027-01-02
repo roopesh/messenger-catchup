@@ -2,6 +2,16 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.99.1] - 2027-01-01
+**The board agent reads comments on GitHub issues** (refs #279). PATCH. Text only. Page 12.2 and helper 5.9 are unchanged.
+
+### Changed
+- `.claude/agents/mc-board.md`: a board check reads each open issue's comments (`gh issue view N --json comments,updatedAt,state`), in full for every comment newer than the last check. A new comment from the owner or a scheduled run is an unanswered note: quoted verbatim in the report, put on its card, and raised as a board question if it needs the owner. The report also lists open issues whose work has shipped and issues closed by a PR whose card is not updated. GitHub stays read-only for the agent (the PR's `Closes #N` closes issues at merge; the main session closes any left over). Cards stay short and plain.
+- `.claude/skills/mc/SKILL.md` (the `board` verb) and `CLAUDE.md` (Check the board): the triage covers new comments on open issues too.
+
+### Docs
+- `docs/BACKLOG.md`: row B144 for #279 (scheduled runs skip the page-update and helper-injection steps), with the owner's picks (build the `scan-args` text fix, no one-time republish); row B141 corrected (the owner re-picked A: Claude builds it as a Big item). `docs/STATUS.md`: release line.
+
 ## [1.99.0] - 2027-01-01
 **A scan and the verify turn the mouse wheel when Messenger answers only that** (B140 #272). MINOR. Page 12.2 (only the generated helper version and jump bookmarklet), helper 5.9.
 

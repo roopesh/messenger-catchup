@@ -12,9 +12,10 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | ID | P | Type | Title |
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
-| B141 | P2 | bug | Typing in a reply box stalls on every key while photos pack in the same tab (#273); decided (C): the owner builds it themselves, Claude builds nothing |
+| B141 | P2 | bug | Typing in a reply box stalls on every key while photos pack in the same tab (#273); decided (A, owner, Jan 1): packing waits while a reply box is open, and the page redraws once per step; Claude builds it (Big) |
 | B142 | P3 | bug | The replies skill (and reply-check) keeps using an older installed helper: only a refresh injects the shipped one over it (#276) |
 | B143 | P3 | bug | Sim cases wait a fixed time after a load, then assert the helper is running (HP2, A and others): a timing dependency to make deterministic (#278) |
+| B144 | P1 | bug | Scheduled runs skip the page-update and helper-injection steps: `meta/chat.pageVersion` stays behind and the run Chrome's helper stays old (#279); decided (owner, Jan 1): `catchup.py scan-args` prints the required lines (Small), no one-time republish |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -40,7 +41,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Workaround:** refresh in an interactive session.
 
 ### B141 · P2 · Typing stalls while photos pack (#273)
-- **Tier:** none for Claude. **Decided (owner): C, and they build it themselves:** move the pack's JSON and photo work to a background worker. Claude builds nothing for this item.
+- **Tier:** Big (page). **Decided (owner, Jan 1): A:** packing waits while a reply box is open, and the page redraws once per step. Claude builds it. (An earlier pick, C, a background worker the owner would build themselves, is replaced.)
 - **Seen (Dec 23, 1:58 PM, page 11.9):** every keystroke in a reply box stalled while the same tab packed photos (98 + 20, about 21 MB): `JSON.stringify` of the pack, `res.json()` of the read-back, `b64Bytes()` and `createImageBitmap`/canvas per preview, none of it yielding; nothing pauses packing while a reply box is focused.
 
 ### B142 · P3 · The replies skill keeps using an older installed helper (#276)
@@ -52,6 +53,12 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Tier:** Small (tests only). **Not decided yet.**
 - **Seen (Dec 31, B138 fix round):** `tests/sim.js` case `HP2: an injected helper takes over from an older one` does `await p.waitForTimeout(600)` and then asserts `data-mc-helper === '2.1'`; case `A` waits 800 ms after a load and asserts `data-mc-helper`. A wait-then-assert on a fixed time is a timing dependency, a bug in the test (CLAUDE.md: A failing test is never ignored).
 - **Expected:** each waits for its condition (`p.waitForFunction(() => document.documentElement.dataset.mcHelper === …, null, { timeout: 10000 })`) and then asserts; every sim case built the same way is fixed with it. The short waits that prove something does not happen stay.
+
+### B144 · P1 · Scheduled runs skip the page-update and helper-injection steps (#279)
+- **Tier:** Small. **Decided (owner, Jan 1):** the text fix is being built: `catchup.py scan-args` prints the required lines (page update needed, inject the helper) when `meta/chat.pageVersion` or the helper version argument is older than the shipped ones. No one-time republish of the page ("sustainable fixes, not manual workarounds").
+- **Seen (Dec 31, read-only look at the runs' conversation, four runs in a row):** `meta/chat.pageVersion` stayed "11.9" while every run wrote `versions.page` "12.1"; the page's own banner says the new page is ready and waits for the next refresh, but no run read or published `page.html`. The run Chrome reported helper 5.2 after each run: no run called `helper-check` or reports an "injected helper" line, though v1.98.0 (B138) says a run injects the shipped helper over an older one. The runs work from a hand-built set of scripts in their own workspace folder, calling only a few `catchup.py` subcommands (`scan-args`, `days`, `build`, `allchats`), so even the `SKILL.md` step text is skipped (the conversation is long). Not verified: the contents of the runs' own scripts. Side notes: one run's first `catchup.py` call failed because the plugin folder was renamed on update; three runs report an unexplained extra catch-up page tab.
+- **Effect:** page releases since v1.96.0 (page 12.0, 12.1), B138 and B140's live check can't take effect on the owner's page, and the B129 one-time clean-up can't run (it needs page 12.0 or later and a run that used helper 5.7 or later).
+- **Not chosen:** a one-time republish of `page.html` 12.1; changing the scheduled task so each run starts clean (unproven that the tool can). The effect of the text fix is unproven, because the runs wrap `scan-args` output in their own scripts: check it on the next runs.
 
 ## Risks
 
