@@ -2,6 +2,23 @@
 
 One entry per release. Every merged PR is a release: it bumps `VERSION` and adds an entry here (see [CLAUDE.md](CLAUDE.md) › Versioning). Newest first. Component versions (`PAGE_VERSION`, helper) are noted when they change.
 
+## [1.101.0] - 2027-01-01
+**Typing in a reply box no longer stalls while photos pack** (B141 #273). MINOR. Page 12.3; helper unchanged (5.9).
+
+### Fixed
+- **B141 (#273), every keystroke in a reply box stalled while the same tab packed a day's photos (Dec 23, page 11.9; the device was an iPad).** Cause: packing 3 days redrew Messages and Summary 16 times (every write to the `photos` documents redrew them, though only the repoint changes what they draw, and the storage count written after each step rebuilt the whole page), each redraw costing more as the chat grows (about 0.06 s at 3,000 messages, 0.26 s at 12,000, 0.64 s at 30,000 on a cloud test machine; an iPad is slower), and nothing paused packing for the reader: on Dec 23 the reply was queued between two parts of a day, so the owner typed while a step was already running.
+- **Packing waits while a reply box is open** (owner's pick A, Jan 1, 2027). From "Reply here" (or "Comment here") until Cancel or Queue, focused or not: a step starts nothing, and a step already running stops at its next safe point (between two photos, before each upload, before the repoint; a pack it stored is deleted, parts already repointed keep their originals' deletes). It's a wait, not a failure: no error is recorded and the backoff doesn't grow; it tries again a minute after (the Photo storage box says "Waiting: a reply box is open."). Ask's question box, Settings fields and the import box don't pause packing.
+- **The lists redraw once per pack step, in every open copy.** The `photos` listener draws Messages and Summary only when the slots, previews or GIFs changed (`photoSig`); a write of `photos/packs`, the reclaim record or `photos/swept-*` draws nothing. During this tab's step a changed signature is drawn once, before the step deletes originals or when it ends. No timer is involved.
+- **The storage count no longer rebuilds the page.** A `meta/chat` write of only `assetUsage` updates Storage and Photo storage, and nothing else.
+- Measured in the new test T1 (a 3-day pack on this branch): Messages drawn 3 times and Summary 3 times (on `main`: 12 and 12), the page rebuilt 0 times (on `main`: 3), with the storage count written 3 times. A photo repointed by packing shows a second or two later than before (until its step's flush).
+- **The release alone doesn't put 12.3 on the owner's page.** Their page reaches it only through a run's page update, which scheduled runs skip today (B144, #279), so the live check stays open (L1). The worst wait on an iPad was never measured (no iPad in the test setup); if typing there still stalls once the page is on 12.3, desktop-only packing (offered Dec 26, not picked) is the owner's call on a new card.
+
+### Tests
+- `tests/page.test.js`, section `packs5`, T1 to T5, each failing on `main`'s page: T1 (redraws and rebuilds per 3-day pack, and the lists show the packs), T2 (another copy's `photos/packs` and `assetUsage` writes draw nothing; a changed slot draws once; `assetUsage` with another field still rebuilds), T3 (a box open before the step: nothing packed, the box keeps its text and focus, the day packs after Cancel with no error), T4 (a box opened while an upload is held: the stored pack is deleted, no error, no pack work or redraw per keystroke while the box is open; after Queue the day packs), T5 (a sweep batch waits too). Counted on the page's own clock, no fixed waits.
+
+### Docs
+- `docs/STATUS.md`, `docs/ARCHITECTURE.md` (Day packs), `docs/DECISIONS.md` (B141), `plugin/skills/refresh/references/photos.md`, `docs/BACKLOG.md` (B141 removed; an L1 live check), `docs/plans/B141.md`.
+
 ## [1.100.0] - 2027-01-01
 **`catchup.py` says the page-update and helper steps a scheduled run skips** (B144, Refs #279). MINOR. Page 12.2 and helper 5.9 are unchanged.
 

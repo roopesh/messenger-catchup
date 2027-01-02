@@ -17255,6 +17255,342 @@ async function packs4() {
   await p.close();
 }
 
+/* B141 (#273): typing in a reply box while photos pack. Counting wrappers on the page's own functions (as msgFilter wraps
+   renderMessages): redraws (renderMessages, renderSummary, rebuild) and pack work units (packPreview, packUpload,
+   packFetch), each noted with whether a reply box was open then (S.composing, read without packTyping so main's page
+   can be measured too) and the keystroke it came after. No timers and no durations: counts, on the page's own clock. */
+const packWrap = p =>
+  p.evaluate(() => {
+    window.__calls = [];
+    window.__keys = 0;
+    ['renderMessages', 'renderSummary', 'rebuild', 'packPreview', 'packUpload', 'packFetch'].forEach(n => {
+      const f = window[n];
+      window[n] = function () {
+        window.__calls.push({
+          fn: n,
+          day: PK.day,
+          busy: PK.busy,
+          typing: !!(S.composing && S.composing.size),
+          key: window.__keys,
+        });
+        return f.apply(this, arguments);
+      };
+    });
+  });
+const REDRAWS = ['renderMessages', 'renderSummary', 'rebuild'];
+/* the files this page uploaded (the stand-in lists the files stored before the test too, with call -1) */
+const newUps = p =>
+  p.evaluate(() => __rt.uploads.filter(u => u.call >= 0).map(u => ({ id: u.id, deleted: !!u.deleted })));
+const PACK_UNITS = ['packPreview', 'packUpload', 'packFetch'];
+const callsOf = (p, fns) => p.evaluate(fns => window.__calls.filter(c => fns.includes(c.fn)), fns);
+/* until, for a page whose clock is paused: each check is followed by a small step of the page's clock (which fires the
+   timers due in it: a snapshot, a lease beat, a wait between deletes), bounded by a count of steps, not by time */
+async function untilTicking(p, fn, arg, steps = 4000) {
+  for (let k = 0; k < steps; k++) {
+    const v = await p.evaluate(fn, arg);
+    if (v) return v;
+    await p.clock.runFor(50);
+  }
+  return null;
+}
+/* "Reply here" on message i, then a click into its box */
+async function replyOpen(p, i) {
+  await p.hover('#m' + i);
+  await p.click('#m' + i + ' button.rh:text-is("Reply here")');
+  await p.click('#m' + i + ' .compose textarea');
+}
+/* n keystrokes, each counted first (window.__keys), the page's clock moving ms after each */
+async function typeKeys(p, n, ms = 0) {
+  for (let k = 0; k < n; k++) {
+    await p.evaluate(() => window.__keys++);
+    await p.keyboard.press('a');
+    if (ms) await p.clock.runFor(ms);
+  }
+}
+const packedDays = p => p.evaluate(() => ((__rt.get('photos/packs') || {}).list || []).length);
+async function packs5() {
+  let W, p, c;
+  const st = p => txt(p, '#phpack-st');
+
+  // T1: packing three finished days redraws Messages and Summary once per day at most, and never rebuilds the page
+  // (main: 16 redraws of each per three days, and a rebuild for every storage count written)
+  W = packWorld({ backs: [4, 3, 2, 0], packTune: { startMs: 60000 } });
+  p = await packOpen(W.seed);
+  await clockPause(p);
+  await packWrap(p);
+  await showAll(p);
+  await p.evaluate(() => (window.__calls.length = 0));
+  await p.clock.runFor(60000);
+  await p.clock.resume();
+  await until(
+    p,
+    () =>
+      ((__rt.get('photos/packs') || {}).list || []).length === 3 &&
+      !PK.busy &&
+      PK.timer &&
+      PK.next - Date.now() > 100 &&
+      ((__rt.get('photos/packs') || {}).reclaim || {}).checked === 3,
+    null,
+    30000,
+  );
+  const mc = (await callsOf(p, ['renderMessages'])).length;
+  const sc = (await callsOf(p, ['renderSummary'])).length;
+  const rc = (await callsOf(p, ['rebuild'])).length;
+  const usageWrites = await p.evaluate(
+    () => __rt.writes.filter(w => w.p === 'meta/chat' && w.v && w.v.assetUsage).length,
+  );
+  /* the three packed days' messages (0 to 11; the fourth day is today's and stays as it is) */
+  const imgs = await p.evaluate(() =>
+    [...document.querySelectorAll('#msgs .msg')]
+      .filter(m => +m.id.slice(1) < 12)
+      .flatMap(m => [...m.querySelectorAll('.pics img')].map(i => i.getAttribute('src'))),
+  );
+  const origIds = Object.values(W.orig);
+  ok(
+    (await packedDays(p)) === 3 && mc >= 1 && mc <= 3 && sc >= 1 && sc <= 3 && rc === 0 && usageWrites >= 1,
+    'B141 T1: three days packed: Messages drawn ' +
+      mc +
+      ' and Summary ' +
+      sc +
+      ' times (at most once per day), the page rebuilt ' +
+      rc +
+      ' times, the storage count written ' +
+      usageWrites +
+      ' times',
+  );
+  ok(
+    imgs.length === 9 && imgs.every(src => !origIds.some(id => src === '/_blob/' + id)),
+    'B141 T1: the lists show the 9 packed photos, not the originals ' + JSON.stringify(imgs.map(x => x.slice(0, 20))),
+  );
+  ok(!p.errors.length, 'B141 T1: no page errors ' + JSON.stringify(p.errors));
+  await p.close();
+
+  // T2: another open copy packs: a photos/packs write and a storage-count write draw nothing in this one (it waits for a
+  // refresh, so it never packs), a photo slot that changed is drawn at once, and a meta/chat write of more than the count still rebuilds
+  W = packWorld({
+    backs: [2, 0],
+    tweak: w => (w.docs['refresh/status'] = { state: 'running', startedAt: new Date().toISOString(), step: 'scan' }),
+  });
+  p = await packOpen(W.seed);
+  await packWrap(p);
+  await showAll(p);
+  await p.evaluate(() => (window.__calls.length = 0));
+  const day2 = laDay(2);
+  await p.evaluate(d => {
+    __rt.write('photos/packs', {
+      list: [
+        { full: 'f'.repeat(32), pv: 'e'.repeat(32), day: d, part: 1, n: 3, bytes: 1, pvBytes: 1, at: d + 'T12:00:00Z' },
+      ],
+    });
+  }, day2);
+  await until(p, () => ((S.packsDoc || {}).list || []).length === 1);
+  c = await p.evaluate(() => window.__calls.map(x => x.fn));
+  ok(
+    c.length === 0 && /Last packed day/.test(await st(p)),
+    'B141 T2a: a photos/packs write from another copy draws no list and updates the Photo storage box (' +
+      JSON.stringify(c) +
+      ', ' +
+      (await st(p)) +
+      ')',
+  );
+  await p.evaluate(() => {
+    const m = __rt.get('meta/chat');
+    m.assetUsage = {
+      files: 7,
+      bytes: 1234,
+      maxFiles: 5000,
+      maxBytes: 1 << 30,
+      at: new Date(Date.now() + 60000).toISOString(),
+    };
+    __rt.write('meta/chat', m);
+  });
+  await until(p, () => /7 of 5,000 files/.test(document.getElementById('phstore-use').textContent));
+  c = await p.evaluate(() => window.__calls.map(x => x.fn));
+  ok(
+    c.length === 0 && /7 of 5,000 files/.test(await txt(p, '#phstore-use')),
+    'B141 T2b: a meta/chat write of only assetUsage draws no list, rebuilds nothing, and shows the new count (' +
+      JSON.stringify(c) +
+      ')',
+  );
+  await p.evaluate(
+    ids => {
+      const b = __rt.get('photos/b0');
+      b.byK['1']['0'] = '/_blob/' + ids[0];
+      __rt.write('photos/b0', b);
+    },
+    [W.orig['2.0']],
+  );
+  await until(p, () => window.__calls.some(x => x.fn === 'renderMessages'));
+  c = await p.evaluate(() => window.__calls.map(x => x.fn));
+  ok(
+    c.filter(f => f === 'renderMessages').length === 1 && !c.includes('rebuild'),
+    'B141 T2c: a photo slot that changed is drawn at once, once (' + JSON.stringify(c) + ')',
+  );
+  await p.evaluate(() => {
+    window.__calls.length = 0;
+    const m = __rt.get('meta/chat');
+    m.assetUsage = Object.assign({}, m.assetUsage, { files: 6, at: new Date(Date.now() + 120000).toISOString() });
+    m.ideasSeenAt = new Date().toISOString();
+    __rt.write('meta/chat', m);
+  });
+  await until(p, () => window.__calls.some(x => x.fn === 'rebuild'));
+  ok(
+    (await callsOf(p, ['rebuild'])).length === 1 && /6 of 5,000 files/.test(await txt(p, '#phstore-use')),
+    'B141 T2d: a meta/chat write of assetUsage and another field still rebuilds the page, once',
+  );
+  ok(!p.errors.length, 'B141 T2: no page errors ' + JSON.stringify(p.errors));
+  await p.close();
+
+  // T3: a reply box open before the step: the day isn't packed, the box keeps its text and focus, the box says why;
+  // after Cancel the day packs, and no error was recorded
+  W = packWorld({ backs: [2, 0], packTune: { startMs: 60000, waitMs: 60000 } });
+  p = await packOpen(W.seed);
+  await clockPause(p);
+  await packWrap(p);
+  await showAll(p);
+  await replyOpen(p, 1);
+  await typeKeys(p, 5);
+  await p.clock.runFor(60000);
+  const waited = await until(p, () => PK.wait && !PK.busy && PK.wait === 'a reply box is open');
+  const units3 = await callsOf(p, PACK_UNITS);
+  const box3 = await p.evaluate(() => {
+    const t = document.querySelector('#m1 .compose textarea');
+    return t ? { v: t.value, focus: document.activeElement === t } : null;
+  });
+  ok(
+    !!waited &&
+      units3.length === 0 &&
+      !(await newUps(p)).length &&
+      (await packsDoc(p)) === null &&
+      /Waiting: a reply box is open\./.test(await st(p)) &&
+      box3 &&
+      box3.v === 'aaaaa' &&
+      box3.focus,
+    'B141 T3: a box open before the first step: nothing uploaded or packed, "Waiting: a reply box is open.", the box ' +
+      'keeps its 5 keys and focus (' +
+      JSON.stringify(box3) +
+      ', ' +
+      (await st(p)) +
+      ')',
+  );
+  await p.click('#m1 .compose button:text-is("Cancel")');
+  await p.clock.runFor(60000);
+  await p.clock.resume();
+  const done3 = await until(p, () => ((__rt.get('photos/packs') || {}).list || []).length === 1, null, 30000);
+  const pk3 = await packsDoc(p);
+  ok(
+    !!done3 && !pk3.err && pk3.list[0].day === laDay(2),
+    'B141 T3: after Cancel the day packs, and no error was recorded (err ' +
+      JSON.stringify((pk3 && pk3.err) ?? null) +
+      ')',
+  );
+  await p.close();
+
+  // T4: a reply box opened while a step waits on an upload: the step stops at its next safe point, deletes the pack it
+  // stored, records no error and starts no more work while the box is open; after Queue the day packs
+  W = packWorld({
+    backs: [2, 0],
+    packTune: { startMs: 60000, waitMs: 60000 },
+    opts: { up: { script: { 0: { delayMs: 120000 } } } },
+  });
+  p = await packOpen(W.seed);
+  await clockPause(p);
+  await packWrap(p);
+  await showAll(p);
+  const b0t4 = await block0(p);
+  await p.clock.runFor(60000);
+  const held4 = await untilTicking(p, () => window.__calls.some(x => x.fn === 'packUpload') && PK.busy);
+  const ups4 = (await newUps(p)).length;
+  await replyOpen(p, 1);
+  await typeKeys(p, 10, 15000);
+  const idle4 = await untilTicking(p, () => !PK.busy);
+  const all4 = await p.evaluate(() => window.__calls);
+  const mine4 = all4.filter(x => x.typing && (PACK_UNITS_L.includes(x.fn) || REDRAWS_L.includes(x.fn)));
+  const perKey = Array.from({ length: 11 }, (_, k) => mine4.filter(x => x.key === k).length);
+  const up4 = await newUps(p);
+  const dels4 = await p.evaluate(() => __rt.deletes.slice());
+  const pk4 = await packsDoc(p);
+  ok(
+    !!held4 &&
+      ups4 === 0 &&
+      !!idle4 &&
+      up4.length === 1 &&
+      up4[0].deleted &&
+      dels4.includes(up4[0].id) &&
+      all4.filter(x => x.fn === 'packUpload').length === 1 &&
+      JSON.stringify((await block0(p)).byK) === JSON.stringify(b0t4.byK) &&
+      !((pk4 || {}).list || []).length &&
+      !(pk4 || {}).err &&
+      (await p.evaluate(() => PK.err === null && PK.backoff === 0)) &&
+      /Waiting: a reply box is open\./.test(await st(p)),
+    'B141 T4: a box opened during an upload: the stored pack deleted, slots unchanged, no second upload, no error, ' +
+      '"Waiting: a reply box is open." ' +
+      JSON.stringify({ up4, dels4: dels4.length, pk4, st: await st(p) }),
+  );
+  ok(
+    mine4.length === 0,
+    'B141 T4: no pack work and no list redraw while the box was open, per keystroke (0 to 10): ' +
+      JSON.stringify(perKey) +
+      ' ' +
+      JSON.stringify(mine4.map(x => x.fn + '@' + x.key)),
+  );
+  await p.click('#m1 .compose button.primary');
+  const row4 = await until(p, () => {
+    const k = [...__rt.store.keys()].find(k => k.startsWith('outbox/'));
+    return k ? __rt.get(k) : null;
+  });
+  await p.clock.runFor(60000);
+  await p.clock.resume();
+  const done4 = await until(p, () => ((__rt.get('photos/packs') || {}).list || []).length === 1, null, 30000);
+  ok(
+    !!row4 && row4.text === 'aaaaaaaaaa' && (await p.evaluate(() => S.composing.size)) === 0 && !!done4,
+    'B141 T4: the reply queued with its text, and after Queue the day packs ' + JSON.stringify(row4 && row4.text),
+  );
+  await p.close();
+
+  // T5: a sweep batch waits for an open box too, and runs after Cancel
+  W = spanWorld({
+    days: [
+      [5, 6],
+      [0, 2],
+    ],
+    photos: [
+      [1, 0],
+      [2, 0],
+      [3, 0],
+    ],
+    inBlocks: true,
+    packTune: { sweepMax: 2, startMs: 60000, waitMs: 60000 },
+    tweak: w =>
+      oldPack(w, 5, [
+        [1, 0],
+        [2, 0],
+        [3, 0],
+      ]),
+  });
+  p = await packOpen(W.seed);
+  await clockPause(p);
+  await showAll(p);
+  await replyOpen(p, 1);
+  await p.clock.runFor(60000);
+  const w5 = await until(p, () => PK.wait === 'a reply box is open' && !PK.busy);
+  const del5 = await p.evaluate(() => __rt.deletes.length);
+  ok(
+    !!w5 && del5 === 0 && /Waiting: a reply box is open\./.test(await st(p)),
+    'B141 T5: a sweep batch waits while a box is open: no delete, "Waiting: a reply box is open." (' +
+      (await st(p)) +
+      ')',
+  );
+  await p.click('#m1 .compose button:text-is("Cancel")');
+  await p.clock.runFor(60000);
+  await p.clock.resume();
+  const del5b = await until(p, () => __rt.deletes.length > 0, null, 30000);
+  ok(!!del5b, 'B141 T5: after Cancel the batch runs and deletes leftover originals');
+  await p.close();
+}
+const PACK_UNITS_L = PACK_UNITS;
+const REDRAWS_L = REDRAWS;
+
 /* R13: photo captions (captions/b<start>, written by Claude's refresh). The Messages view's seed, with #40 a photo-only
    message whose slot 0 is owed and slots 1 and 2 stored, so a caption has to find its photo by slot, not position. */
 const CAP31 = 'green Ultra Monolith pack, side view, coyote straps, price tag $180';
@@ -27783,6 +28119,7 @@ const SECTIONS = {
   packs2,
   packs3,
   packs4,
+  packs5,
   captions,
   askSearch,
   gifs,
