@@ -1058,6 +1058,14 @@ class TestUpdateNotice(unittest.TestCase):
         posting = in_skill("references", "posting-with-helper.md")
         self.assertIn("post through the injected copy, not the installed one", posting)
 
+    def test_helper_md_explains_the_wheel_field(self):
+        """B140 (#272): the scan, verify and people results carry `wheel: {on, turns}`, and helper.md says what it is."""
+        helper = in_skill("references", "helper.md")
+        results = re.search(r"^## Scan results.*?(?=^## |\Z)", helper, re.M | re.S).group(0)
+        self.assertIn("**`wheel`**", results)
+        self.assertIn("(helper 5.9, B140", results)
+        self.assertIn("before 5.9, no wheel turns", helper)
+
     def test_helper_md_records_the_browser(self):
         which = re.search(r"^## Which Chrome.*?(?=^## )", in_skill("references", "helper.md"), re.M | re.S).group(0)
         self.assertIn("`meta/chat.versions.browsers`", which)

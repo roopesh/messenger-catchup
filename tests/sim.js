@@ -1681,6 +1681,144 @@ sim('E: stalled scan, no spinner', async b => {
   );
   await ctx.close();
 });
+/* B140 (#272): a chat whose history answers only the mouse wheel. mock_stall=wheel: at the top, scrolling by script asks
+   for nothing (no spinner); a wheel turn up does. The scan, the verify after the reload, people and jumps turn the wheel. */
+const B140_SCAN = {
+  stops: ['mid.$mock40', 'mid.$mock39', 'mid.$mock38'],
+  base: 40,
+  rxBack: 20,
+  topMs: 2000,
+  stallMs: 10000,
+};
+sim('B140: a scan reaches its stops over a top that answers only the wheel, rechecks included', { s: 30 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, { stall: 'wheel' });
+  const r = await bridge(p, 'scan', B140_SCAN);
+  ok(
+    r &&
+      !r.err &&
+      r.anchor === 'mid.$mock40' &&
+      r.win === 79 &&
+      r.gap === 0 &&
+      r.wheel &&
+      r.wheel.on === true &&
+      r.wheel.turns > 0 &&
+      r.rx &&
+      r.rx.read === 20 &&
+      r.rx.cap === '',
+    'B140: the scan over a wheel-only top finds its anchor, 79 new, gap 0, turned the wheel, rechecked 20 (' +
+      JSON.stringify(
+        r && { err: r.err, anchor: r.anchor, win: r.win, gap: r.gap, wheel: r.wheel, rx: r.rx, nudges: r.nudges },
+      ) +
+      ')',
+  );
+  await ctx.close();
+});
+sim('B140: the verify after the reload turns the wheel too', { s: 40 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, {}, 80);
+  const r = await bridge(p, 'scan', { first: { count: 60 } });
+  await p.evaluate(() => localStorage.setItem('mock_stall', 'wheel'));
+  await p.reload();
+  await p.waitForFunction(() => document.documentElement.dataset.mcHelper);
+  const vr = await bridge(p, 'verify', { stallMs: 6000 });
+  ok(
+    r &&
+      !r.err &&
+      r.win === 60 &&
+      vr &&
+      vr.ok &&
+      !vr.err &&
+      vr.win === 60 &&
+      vr.gap === 0 &&
+      vr.prefixSame &&
+      vr.wheel &&
+      vr.wheel.on === true,
+    'B140: a verify over a wheel-only top passes with the same 60, gap 0, wheel on (' +
+      JSON.stringify(
+        vr && {
+          ok: vr.ok,
+          err: vr.err,
+          win: vr.win,
+          gap: vr.gap,
+          prefixSame: vr.prefixSame,
+          mode: vr.mode,
+          wheel: vr.wheel,
+        },
+      ) +
+      ')',
+  );
+  await ctx.close();
+});
+sim('B140: full through scan, reload, verify and capture on a wheel-only chat, a window of 173', { s: 80 }, async b => {
+  const { ctx, p, capOf } = await fresh(b);
+  await mode(p, { stall: 'wheel' }, 180);
+  const r = await bridge(p, 'full', {
+    stops: ['mid.$mock6', 'mid.$mock5', 'mid.$mock4'],
+    base: 6,
+    run: 'b140',
+    topMs: 2000,
+    stallMs: 10000,
+  });
+  await p.waitForLoadState('load');
+  await p.waitForFunction(() => sessionStorage.getItem('mc_result'), null, { timeout: 120000 }).catch(() => null);
+  const res = await p.evaluate(() => JSON.parse(sessionStorage.getItem('mc_result') || 'null'));
+  ok(
+    r &&
+      res &&
+      res.stage === 'captured' &&
+      res.scan &&
+      res.scan.win === 173 &&
+      res.scan.wheel &&
+      res.scan.wheel.on &&
+      res.verify &&
+      res.verify.ok &&
+      res.verify.gap === 0 &&
+      res.verify.wheel &&
+      res.verify.wheel.on,
+    'B140: full over a wheel-only chat reaches stage captured with 173 messages, verify gap 0, the wheel on in both (' +
+      JSON.stringify({
+        first: r && [r.stage, r.err],
+        stage: res && res.stage,
+        err: res && res.err,
+        win: res && res.scan && res.scan.win,
+        scan: res && res.scan && res.scan.wheel,
+        verify: res && res.verify && { ok: res.verify.ok, gap: res.verify.gap, wheel: res.verify.wheel },
+      }) +
+      ')',
+  );
+  if (res && res.stage === 'captured') checkCap(await capOf(), 6, 7, 173, 'B140 full');
+  await ctx.close();
+});
+sim('B140: people and a jump go up a wheel-only chat', { s: 40 }, async b => {
+  const { ctx, p } = await fresh(b, 'sandbox');
+  await mode(p, { stall: 'wheel' });
+  const pp = await bridge(p, 'people', { count: 100, stallMs: 10000 });
+  ok(
+    pp && pp.seen >= 100 && !pp.stalled && pp.wheel && pp.wheel.on,
+    'B140: people reads 100 or more over a wheel-only top, in the sandbox (' +
+      JSON.stringify(pp && { seen: pp.seen, stalled: pp.stalled, top: pp.top, wheel: pp.wheel }) +
+      ')',
+  );
+  await mode(p, { stall: 'wheel' });
+  await bridge(p, 'jump', { mid: 'mid.$mock40', reply: false });
+  await p.waitForFunction(() => window.__mcJumpRes && window.__mcJumpRes.state !== 'running', null, { timeout: 60000 });
+  const jr = await p.evaluate(() => window.__mcJumpRes);
+  ok(jr && jr.state === 'found', 'B140: a jump up a wheel-only chat finds #40 (' + JSON.stringify(jr) + ')');
+  await ctx.close();
+});
+sim('B140: a chat whose top loads by scrolling never turns wheel mode on', { s: 20 }, async b => {
+  const { ctx, p } = await fresh(b);
+  await mode(p, {});
+  const r = await bridge(p, 'scan', B140_SCAN);
+  ok(
+    r && !r.err && r.win === 79 && r.wheel && r.wheel.on === false,
+    'B140: a normal chat scans 79 new and the wheel mode stays off (' +
+      JSON.stringify(r && { err: r.err, win: r.win, wheel: r.wheel }) +
+      ')',
+  );
+  await ctx.close();
+});
 sim('E: spinner that stays: scan and first run', { s: 18 }, async b => {
   const { ctx, p } = await fresh(b);
   let r, t0;

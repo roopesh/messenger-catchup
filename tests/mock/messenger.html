@@ -91,7 +91,7 @@
    mock_trusted (the composer ignores Enter and shift+Enter that a script sends), mock_shiftsends (it reads a scripted
    shift+Enter as Enter, so it sends), mock_nested (the first message sits in its own small scrolling box),
    mock_msgbar (a progress bar inside message 0, a poll or voice clip, and a hidden one at the top of the list),
-   mock_stall=stuck (the list snaps back to the bottom, no spinner), mock_stall=lost (the first request for older
+   mock_stall=stuck (the list snaps back to the bottom, no spinner), mock_stall=wheel (older history loads only on a wheel turn up at the top, no spinner: B140, #272), mock_stall=lost (the first request for older
    messages after a load never answers, with no spinner, until the list is scrolled back down: B65), mock_toppause=ms
    (the third request for older messages after a load waits ms with no spinner, or until the list is scrolled 300 px
    away from the top and back, which asks again: B53; with mock_topnudges=n, only the nth time away and back asks;
@@ -717,7 +717,7 @@
         lo = Math.max(0, n - (+MODE("first") || 25)); /* mock_first=N: the newest N load first (default 25) */
         for (let i = lo; i < n; i++) if (!sk.has(i)) sc.append(el(spec(i)));
         for (const o of sentLog()) sc.append(el(Object.assign({}, o, { to: o.toI == null ? null : spec(o.toI) })));
-        if (MODE("stall") !== "stuck" && MODE("stall") !== "lost") spinner();
+        if (MODE("stall") !== "stuck" && MODE("stall") !== "lost" && MODE("stall") !== "wheel") spinner();
         if (MODE("nested")) {
           /* the first loaded message in its own small scrolling box (2 px of overflow) */
           const m = sc.querySelector("[data-message-id]");
@@ -826,6 +826,16 @@
           if (slow) pause = t;
           if (slow && MODE("spinpause")) spinOn();
         }
+      });
+      /* mock_stall=wheel (B140, #272): at the top, scrolling the list by script asks for nothing more; only a wheel turn up
+         within 40 px of the top does, as one live chat behaved */
+      sc.addEventListener("wheel", e => {
+        if (MODE("stall") !== "wheel" || e.deltaY >= 0 || sc.scrollTop > 40 || lo <= 0 || loading) return;
+        loading = true;
+        setTimeout(() => {
+          loadOlder(lo - 20);
+          loading = false;
+        }, 250);
       });
       /* mock_retarget=close: the first keystroke closes the bar, as Cancel does; any other value moves it to #105 */
       window.mockRetarget = () => {

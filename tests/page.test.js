@@ -5458,9 +5458,11 @@ const bdSeed = (o = {}) => {
   const docs = Object.assign(o.noDigests ? {} : hdigests(msgs, k => k < days - 1, o.make), o.docs || {});
   return { msgs, seed: hseed(msgs, { threads: true, meta: { caughtUpI: msgs.length - 21 }, docs, opts: o.opts }) };
 };
+/* the By day fixtures are dated Oct 1-5, 2026: the page shows a day's year when it isn't the current year, so these
+   pages run on a clock set to Oct 5, 2026 (it keeps running), not the real date (this broke on Jan 1, 2027) */
 const bdOpen = async (o = {}, ctx) => {
   const { msgs, seed } = bdSeed(o);
-  const p = await open(seed, PAGE, ctx);
+  const p = await open(seed, PAGE, Object.assign({ clockAt: Date.UTC(2026, 9, 5, 20, 0) }, ctx));
   HP.push(p);
   await until(p, n => S.msgs.length === n && S.threading, msgs.length, 120000);
   return { p, msgs };
@@ -15687,7 +15689,7 @@ async function packs() {
   );
   const st = await packSt(p);
   ok(
-    /Last packed day: \w{3}, \w{3} \d+\./.test(st) &&
+    /Last packed day: \w{3}, \w{3} \d+(, \d{4})?\./.test(st) &&
       /Every finished day is packed\./.test(st) &&
       /1 day waits for photos still to be stored\./.test(st) &&
       (await p.$eval('#phpack-on', e => e.checked && !e.disabled)),

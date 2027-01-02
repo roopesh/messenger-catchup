@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Messenger Catch-up Helper
 // @namespace    https://claude.ai/
-// @version      5.8
+// @version      5.9
 // @description  Jump-to-message links for your Messenger Catch-up page, plus the scan/verify/capture steps Claude runs during a refresh (and, for Facebook groups, reading their posts, comments and notifications). Read-only except opening the Reply box when you follow a Reply link, and posting a reply you queued only if you turned that on. It downloads GIFs from Facebook's image servers for your page (the permission Tampermonkey asks for).
 // @match        https://www.facebook.com/messages/*
 // @match        https://www.facebook.com/groups/*
@@ -42,13 +42,13 @@
     return false;
   };
   const prev = window.__mcHelper;
-  window.__mcHelper = '5.8';
+  window.__mcHelper = '5.9';
   const V = window.__mcHelper;
   if (had.some(h => !below(h, V))) {
     window.__mcHelper = prev;
     return;
   }
-  root.setAttribute('data-mc-helper', '5.8');
+  root.setAttribute('data-mc-helper', '5.9');
   /* still the copy that owns the page: it gives way only when data-mc-helper holds a newer version (a newer copy
      injected later takes over the same way); an attribute removed or rewritten by anything else doesn't silence it */
   const owns = () => !below(V, String(root.getAttribute('data-mc-helper') || ''));
@@ -266,6 +266,52 @@
         : !!p.offsetParent;
       return seen && b.height > 0 && b.width > 0 && b.top < r.top + 200;
     });
+  }
+  /* B140 (#272): some chats' history answers only wheel input: at the top of what has loaded, setting scrollTop asks
+     Messenger for nothing more (no spinner), while a wheel turn up loads older messages at once. A turn is a wheel event
+     (VIEW: the page's window in Tampermonkey's sandbox, B68) plus the same distance by scrollBy, as a person's wheel. */
+  const WHEEL = { dy: -800, ms: 700, screens: 3, quiet: 2 };
+  function wheelUp(s) {
+    try {
+      s.dispatchEvent(
+        new WheelEvent(
+          'wheel',
+          Object.assign({ deltaY: WHEEL.dy, deltaMode: 0, bubbles: true, cancelable: true }, VIEW),
+        ),
+      );
+    } catch (e) {}
+    s.scrollBy(0, WHEEL.dy);
+  }
+  /* One per command (a scan, a verify, a people scan). tick(s, grew) after each step's collect: a turn followed by new
+     messages within 2 steps turns wheel mode on for the rest of the command; before that, WHEEL.quiet steps in a row
+     with nothing new, no movement and no spinner send a turn (and again every WHEEL.quiet steps). near(s): wheel mode
+     is on and the list is within WHEEL.screens screens of the top, so the step is a turn and a WHEEL.ms wait. rest(): a
+     new pass (the verify's retry) starts its quiet count over; wheel mode stays. */
+  function wheeler() {
+    const W = { on: false, turns: 0, quiet: 0, wait: 0, last: null };
+    W.turn = s => {
+      wheelUp(s);
+      W.turns++;
+      W.wait = 2;
+    };
+    W.tick = (s, grew) => {
+      const top = s.scrollTop;
+      const still = !grew && W.last != null && Math.abs(top - W.last) <= 2;
+      W.last = top;
+      if (grew && W.wait > 0) W.on = true;
+      if (W.wait > 0) W.wait--;
+      if (!W.on && still && !loadingTop(s)) {
+        if (++W.quiet % WHEEL.quiet === 0) W.turn(s);
+      } else W.quiet = 0;
+    };
+    W.near = s => W.on && s.scrollTop < s.clientHeight * WHEEL.screens;
+    W.rest = () => {
+      W.last = null;
+      W.quiet = 0;
+      W.wait = 0;
+    };
+    W.out = () => ({ on: W.on, turns: W.turns });
+    return W;
   }
   const TOP_TRIES = 8;
   const TOP_MS = 12000;
@@ -646,6 +692,7 @@
         const k = l.slice(0, 200) + '\u0000' + full;
         pairs.set(k, (pairs.get(k) || 0) + 1);
       });
+    const W = wheeler();
     for (let b = 0; b < 4; b++) {
       const s0 = sc();
       if (s0) s0.scrollTop = s0.scrollHeight;
@@ -660,10 +707,16 @@
     while (seen.size < count && Date.now() - t0 < maxMs && tops <= TOP_TRIES) {
       const s = sc();
       if (!s) break;
-      s.scrollTop = Math.max(0, s.scrollTop - Math.round(s.clientHeight * 0.7));
-      await sleep(s.scrollTop < 5 ? 1500 : 600);
+      if (W.near(s)) {
+        W.turn(s);
+        await sleep(WHEEL.ms);
+      } else {
+        s.scrollTop = Math.max(0, s.scrollTop - Math.round(s.clientHeight * 0.7));
+        await sleep(s.scrollTop < 5 ? 1500 : 600);
+      }
       collect();
       const grew = loaded.size > len;
+      W.tick(s, grew);
       if (grew) {
         len = loaded.size;
         grownAt = Date.now();
@@ -688,6 +741,7 @@
       top: tops > TOP_TRIES,
       stalled,
       spinner: stalled && spinner,
+      wheel: W.out(),
       ms: Date.now() - t0,
       people: people(),
     };
@@ -697,7 +751,8 @@
      warnings), stallMs (default 30 s), topMs (a test option: the top-of-chat wait, default 12 s), old (4.8, #146: a backfill's window starts with
      this many messages the page already stores, which the import only checks: no reply clicks, who reacted or warnings for them; they count
      toward rxBack), repMax, repMs (4.8: at most 20 photo-reply clicks and 90 s; the rest keep no parent)}. Stops with err "stalled" when
-     nothing new loads for stallMs, so Claude retries instead of waiting on a hung scan. */
+     nothing new loads for stallMs, so Claude retries instead of waiting on a hung scan. B140 (#272): it also turns the mouse
+     wheel (wheeler, above) when the top goes quiet and with each nudge, and keeps turning it once a turn brought messages. */
   async function mcScan(STOPS, FIRST, OPT) {
     STOPS = STOPS || [];
     OPT = OPT || {};
@@ -709,6 +764,7 @@
       if (l && l.getBoundingClientRect().width >= 300) break;
       await sleep(500);
     }
+    const WH = wheeler();
     window.__rf = {
       phase: 'collect',
       order: [],
@@ -887,11 +943,16 @@
                so go straight to the top of what has loaded and wait just until the next older batch arrives */
             const n0 = log().querySelectorAll('[data-message-id]').length;
             s.scrollTop = 0;
+            if (WH.on) WH.turn(s);
             for (let w = 0; w < 10; w++) {
               await sleep(150);
               if (log().querySelectorAll('[data-message-id]').length > n0) break;
             }
             await sleep(300);
+          } else if (WH.near(s)) {
+            /* B140 (#272): this chat's history answers the wheel: keep turning it */
+            WH.turn(s);
+            await sleep(WHEEL.ms);
           } else {
             const st = Math.round(s.clientHeight * 0.6);
             s.scrollTop = s.scrollTop > st ? s.scrollTop - st : 0;
@@ -905,6 +966,7 @@
             grownAt = Date.now();
             nudged = 0;
           }
+          WH.tick(s, grew);
           if (s.scrollTop < 5 && !grew && !loadingTop(s)) {
             if (!tops++) topSince = Date.now();
             if (tops > TOP.tries && Date.now() - topSince >= TOP.ms) {
@@ -915,6 +977,7 @@
                 s.scrollTop = Math.min(s.scrollHeight, s.clientHeight * 2);
                 await sleep(700);
                 s.scrollTop = 0;
+                WH.turn(s);
                 grownAt = Date.now();
               } else if (!R.atTop) {
                 R.atTop = true;
@@ -937,6 +1000,7 @@
             s.scrollTop = Math.min(s.scrollHeight, s.scrollTop + s.clientHeight * 2);
             await sleep(700);
             s.scrollTop = 0;
+            WH.turn(s);
             grownAt = Date.now();
           }
           if (!hit() && !R.atTop && Date.now() - grownAt > STALL) {
@@ -1282,11 +1346,17 @@
               still = 0;
             while (lost().length && Date.now() - t0 < RXID_MS && Date.now() - grown < RX_STALL) {
               s = sc();
-              const st = Math.round(s.clientHeight * 0.6);
-              s.scrollTop = s.scrollTop > st ? s.scrollTop - st : 0;
-              await sleep(s.scrollTop < 5 ? 1500 : 500);
+              if (WH.near(s)) {
+                WH.turn(s);
+                await sleep(WHEEL.ms);
+              } else {
+                const st = Math.round(s.clientHeight * 0.6);
+                s.scrollTop = s.scrollTop > st ? s.scrollTop - st : 0;
+                await sleep(s.scrollTop < 5 ? 1500 : 500);
+              }
               collect();
               R.steps++;
+              WH.tick(s, R.order.length > n);
               if (R.order.length > n) {
                 n = R.order.length;
                 grown = Date.now();
@@ -1491,14 +1561,18 @@
       warn: R.warn || [],
       rxw: R.rxw || null,
       rx: R.rx || null,
+      wheel: WH.out(),
       ms: Date.now() - R.t0,
       labels: (R.win || []).slice(-40).map(id => (R.info[id].label || '').slice(0, 90)),
     };
   }
+  /* verify: scrolls back from the bottom to the scan's anchor and compares the window. B140 (#272): the same wheel turns as
+     the scan's (one state for both passes). */
   async function mcVerify(OPT) {
     const STALL = +((OPT && OPT.stallMs) || 30000);
     const TOPW = topWait(OPT);
     window.__v = { order: [], done: false, err: null, gap: 0 };
+    const W = wheeler();
     await (async () => {
       const V = window.__v;
       try {
@@ -1536,6 +1610,7 @@
           }
         }
         async function pass(frac, ms) {
+          W.rest();
           V.order = [];
           V.gap = 0;
           V.stalled = false;
@@ -1561,11 +1636,17 @@
               if (++extra > 2) break;
             }
             s = sc();
-            const st = Math.round(s.clientHeight * frac);
-            s.scrollTop = s.scrollTop > st ? s.scrollTop - st : 0;
-            await sleep(s.scrollTop < 5 ? 1500 : ms);
+            if (W.near(s)) {
+              W.turn(s);
+              await sleep(WHEEL.ms);
+            } else {
+              const st = Math.round(s.clientHeight * frac);
+              s.scrollTop = s.scrollTop > st ? s.scrollTop - st : 0;
+              await sleep(s.scrollTop < 5 ? 1500 : ms);
+            }
             collect();
             const grew = V.order.length > len;
+            W.tick(s, grew);
             if (grew) len = V.order.length;
             /* a stall is nothing new and no movement: scrolling through messages already loaded isn't one */
             if (grew || Math.abs(s.scrollTop - lastTop) > 2) grownAt = Date.now();
@@ -1634,6 +1715,7 @@
       win: X.win ? X.win.length : 0,
       mode: X.mode,
       seen: X.seen || [],
+      wheel: W.out(),
     };
   }
   /* capture: the window's messages and photos. OPT.skip (helper 2.1, references/photos.md › Backfill) = {"<i>": [k or
@@ -2153,15 +2235,41 @@
         }
         e = find();
       }
+      /* B140 (#272): a chat whose history answers only the wheel: at the top, turn it; once a turn brought messages, every
+         step within 3 screens of the top is a turn */
+      var wheelOn = false,
+        turned = 0,
+        prevCnt = 0;
+      var wheel = function (s) {
+        try {
+          s.dispatchEvent(new WheelEvent('wheel', { deltaY: -800, deltaMode: 0, bubbles: true, cancelable: true }));
+        } catch (x) {}
+        s.scrollBy(0, -800);
+        turned = log().querySelectorAll('[data-message-id]').length;
+      };
       while (!e && n < 600) {
         var s = sc();
         if (!s) break;
-        s.scrollTop = Math.max(0, s.scrollTop - Math.round(s.clientHeight * 0.9));
-        if (s.scrollTop < 5) {
-          top++;
-          if (top > 12) break;
-        } else top = 0;
-        await sleep(s.scrollTop < 5 ? 1200 : 350);
+        var cnt = log().querySelectorAll('[data-message-id]').length;
+        if (turned && cnt > turned) wheelOn = true;
+        if (wheelOn && s.scrollTop < s.clientHeight * 3) {
+          /* at the top with nothing new for a while is the top of the chat */
+          if (s.scrollTop < 5 && cnt <= prevCnt) {
+            top++;
+            if (top > 16) break;
+          } else top = 0;
+          wheel(s);
+          await sleep(700);
+        } else {
+          s.scrollTop = Math.max(0, s.scrollTop - Math.round(s.clientHeight * 0.9));
+          if (s.scrollTop < 5) {
+            top++;
+            if (top > 12) break;
+            if (top >= 2) wheel(s);
+          } else top = 0;
+          await sleep(s.scrollTop < 5 ? 1200 : 350);
+        }
+        prevCnt = cnt;
         n++;
         if (n % 10 === 0) say('Jump: scrolling back… (' + n + ')');
         e = find();
@@ -4137,7 +4245,7 @@
     groupCapture: a => mcGroupCapture(a),
     parts: a => mcParts(a),
     groupComment: (a, id) => mcGroupComment(a, id),
-    ping: () => ({ v: '5.8' }),
+    ping: () => ({ v: '5.9' }),
   };
   /* Bridge: Claude's browser tool dispatches 'mc-cmd' with a JSON string; the answer lands in sessionStorage 'mc_res_<id>'. Works whether the userscript runs in the page or in the extension's own world.
      Heard on window while capturing, so it runs before an older copy's listener on document (2.3 and before), which
