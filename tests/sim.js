@@ -19,7 +19,11 @@
    Start it from a known state (mode(p, {...}), or seedStorage), never from what another case left behind. A case that
    needs another's result waits for it, sim('name', { after: ['other'] }, async b => ...), and reads it from SHARED.
    Pass { s: seconds } when it takes more than about 10 s, so the longest cases start first. Keep the options before
-   the function: that keeps the case body at the file's indent, so cases stay easy to merge. */
+   the function: that keeps the case body at the file's indent, so cases stay easy to merge.
+   The clipboard is one per browser process, shared by every context in it (checked: a writeText in one context is
+   read by another context of the same browser, not by another browser). A case that copies and pastes (the page's
+   COPY CAPTURE button, Ctrl/Cmd+V, navigator.clipboard) takes { own: true }: the runner gives it a browser of its own,
+   so no other case's copy can land between its copy and its paste. Without it the case shares b with the rest. */
 const { chromium } = require('playwright');
 const fs = require('fs');
 const os = require('os');
@@ -41,8 +45,10 @@ const ok = (c, msg) => {
   if (!c) process.exitCode = 1;
 };
 const CASES = [];
-/* sim(name, fn) or sim(name, { s, after }, fn): s = rough seconds (longest start first), after = cases to wait for */
-const sim = (name, o, fn) => CASES.push(Object.assign({ name, s: 10, after: [] }, fn ? o : {}, { fn: fn || o }));
+/* sim(name, fn) or sim(name, { s, after, own }, fn): s = rough seconds (longest start first), after = cases to wait for,
+   own = the case gets a browser of its own (its own clipboard) */
+const sim = (name, o, fn) =>
+  CASES.push(Object.assign({ name, s: 10, after: [], own: false }, fn ? o : {}, { fn: fn || o }));
 /* Results one case hands to another, and the files written once every case is done (see main) */
 const SHARED = {};
 const bridge = async (p, cmd, args) =>
@@ -4068,7 +4074,7 @@ sim('B130: a capture over partMax is built in parts that carry everything once',
   );
   await ctx.close();
 });
-sim('B130: the capture page checks its copy by a paste (CHECKED, COPY FAILED)', { s: 30 }, async b => {
+sim('B130: the capture page checks its copy by a paste (CHECKED, COPY FAILED)', { s: 30, own: true }, async b => {
   const { ctx, p } = await fresh(b);
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(URL).origin });
   await mode(p, { photos: '4' }, 120);
@@ -4241,7 +4247,7 @@ sim('B130: parts command: split, skip, point back, state', { s: 25 }, async b =>
   ok(bad && bad.err === 'bad-args', 'H-P4: skip on part 1 is bad-args (' + JSON.stringify(bad) + ')');
   await ctx.close();
 });
-sim('B130: a group capture is checked too, and has no parts to split', { s: 25 }, async b => {
+sim('B130: a group capture is checked too, and has no parts to split', { s: 25, own: true }, async b => {
   const { ctx, p } = await fresh(b);
   await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new globalThis.URL(URL).origin });
   const run = 'run' + Date.now();
@@ -5371,6 +5377,14 @@ async function main() {
     process.exitCode = 1;
   });
   const cases = pick(process.env.SIM_ONLY);
+  /* a case that uses the clipboard and shares the browser is a bug in the test: fail it by name, not by a flake later */
+  for (const c of cases)
+    if (!c.own && /clipboard|(Control|Meta|ControlOrMeta)\+V|\.click\('#__copy'/.test(String(c.fn))) {
+      console.log(
+        'FAIL ' + c.name + ' uses the clipboard without { own: true }: it would share it with the other cases',
+      );
+      process.exitCode = 1;
+    }
   const b = await chromium.launch();
   let free = JOBS;
   const waiting = [];
@@ -5386,12 +5400,16 @@ async function main() {
       const start = Date.now();
       const secs = () => ((Date.now() - start) / 1000).toFixed(1) + ' s';
       const slow = setInterval(() => console.log('... ' + c.name + ' still running (' + secs() + ')'), 120000);
+      /* own: a browser process of its own, so its own clipboard; closed when the case ends, crashed or not */
+      let own = null;
       try {
-        await LINES.run(lines, () => c.fn(b));
+        if (c.own) own = await chromium.launch();
+        await LINES.run(lines, () => c.fn(own || b));
       } catch (e) {
         lines.push('FAIL ' + c.name + ' crashed: ' + ((e && e.stack) || e));
         process.exitCode = 1;
       }
+      if (own) await own.close().catch(() => {});
       clearInterval(slow);
       give();
       console.log('--- ' + c.name + ' (' + secs() + ')\n' + lines.join('\n'));

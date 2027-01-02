@@ -14,7 +14,7 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
 | B142 | P3 | bug | The replies skill (and reply-check) keeps using an older installed helper: only a refresh injects the shipped one over it (#276) |
 | B144 | P1 | bug | Scheduled runs skip the page-update and helper-injection steps: `meta/chat.pageVersion` stays behind and the run Chrome's helper stays old (#279); the text fix was built in v1.100.0 (`catchup.py scan-args` and `build` print the required lines); #279 stays open until the L1 live check ("Scheduled runs act on `catchup.py`'s REQUIRED lines") passes; no one-time republish |
-| B145 | P3 | bug | The sim's clipboard cases (B130: H-P3, H-P5) share one clipboard while running in parallel: one timed out once with every wait at 0 (#286) |
+| B146 | P2 | bug | The installed helper doesn't update itself: the run Chrome is still on 5.2 while 5.9 is shipped, and the run's fallback (loading the 195 KB file itself) was blocked (#288); owner's pick pending on board card B146 |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -50,10 +50,12 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Effect:** page releases since v1.96.0 (page 12.0, 12.1), B138 and B140's live check can't take effect on the owner's page, and the B129 one-time clean-up can't run (it needs page 12.0 or later and a run that used helper 5.7 or later).
 - **Not chosen:** a one-time republish of `page.html` 12.1; changing the scheduled task so each run starts clean (unproven that the tool can). The effect of the text fix is unproven, because the runs wrap `scan-args` output in their own scripts: check it on the next runs.
 
-### B145 · P3 · The sim's clipboard cases share one clipboard while running in parallel (#286)
-- **Tier:** Small (tests only). **Not decided yet.**
-- **Seen (Jan 1, 2027, B143 audit):** with every fixed wait at 0, `B130: a group capture is checked too, and has no parts to split` timed out once waiting for `CHECKED`; the old sim once failed `H-P3` ("the paste check got 749 of 136267 chars") with two suites running at once. Both passed on every rerun. Likely cause (not proven): the cases that press Ctrl/Cmd+V read the clipboard another parallel case may have overwritten.
-- **Expected:** the clipboard cases run one at a time (a lock or `after:`), shown first failing with `SIM_JOBS` high over several runs and then not failing over the same runs.
+### B146 · P2 · The installed helper doesn't update itself (#288)
+- **Tier:** not sized; **not decided yet** (owner's pick pending on board card B146).
+- **Seen (Jan 1 to 2, 2027):** the hourly runs' Chrome still has helper 5.2 while 5.9 is shipped; the helper is meant to update itself within a day (`references/helper.md` › Versions, 1.5 or later) and has not for weeks (the only upgrades seen were done by hand). The B138 fallback (a run loads the shipped copy itself) ran for the first time on Jan 1: the file is 195 KB, so passing it through a tool call on each of the scan, verify and capture steps made that run take 17 minutes against 8 to 9, and Claude Code's auto mode blocked loading it into the Messenger tab. The run finished on 5.2.
+- **Known:** `@updateURL` and `@downloadURL` in `helper.user.js` are the `releases/latest/download/helper.user.js` link; it answers 200 and serves `@version 5.9` (checked with curl). A read of the helper in a Chrome selected as the checking Chrome returned 5.2 (which Chrome it really was is in doubt). Not checked: the userscript manager's own settings in the run Chrome (update interval, whether updates are allowed for this script), which can't be read from outside that Chrome.
+- **Cause:** unknown; the update link works, so the next thing to look at is the manager's setting for this script on that machine, or a copy installed in a way that doesn't update (pasted or from a file).
+- **Expected:** decided on the board card: which Chrome runs the refreshes, updating the helper once by hand, and what to do about the injection fallback (injection is not a sustainable way to get the helper onto a Chrome). Related: B142, B144.
 
 ## Risks
 
