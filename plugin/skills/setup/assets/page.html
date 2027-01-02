@@ -3714,7 +3714,8 @@
           A page holds at most 5,000 files. Packed, a day's photos take 2 files instead of one each: the photos at full
           size, exactly as stored, and small previews that show in the messages (click one for full size). A day is
           packed once it's over and every photo of it is stored, so the newest packed day is the day before yesterday.
-          Packing runs only while this page is open on claude.ai, a day at a time, and waits while Claude refreshes.
+          Packing runs only while this page is open on claude.ai, a day at a time, and waits while Claude refreshes or a
+          reply box is open.
         </p>
         <p class="note" id="phpack-st" role="status"></p>
       </div>
@@ -3733,7 +3734,7 @@
   let THREAD = "",
     CHAT = "https://www.facebook.com/messages/";
   /* Generic Messenger Catch-up (v1.1): everything about the chat and its owner comes from meta/chat, written by Claude at setup. */
-  const PAGE_VERSION = "12.2";
+  const PAGE_VERSION = "12.3";
   const CFG = () => S.meta || {};
   /* an added chat is refreshed by name (F1); the page's own phrase refreshes its first chat. B71: All chats says the
      page's phrase (S.page, the first chat's meta), never the phrase of the chat loaded last (a group wrote "refresh pa") */
@@ -13768,6 +13769,17 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     });
     return { byK, byI, pvI, pv, gifs, aids, tries, h };
   }
+  /* B141: what the lists draw from the photos documents (slots, previews, GIFs), as one string */
+  const photoSig = M => (M ? JSON.stringify([M.byK, M.pv, [...M.gifs].sort((a, b) => a - b)]) : "");
+  /* B141: the lists drawn again for the photos documents: at once, or once per pack step (PK.redraw) */
+  function photoListsDraw() {
+    PK.redraw = false;
+    keepPlace(() => {
+      renderMessages();
+      renderSummary();
+    });
+    renderStats();
+  }
   /* R16: the slot each capture entry (a photo, a phfail or a phskip) stands for. By Messenger's attachment id when the
      entry and a slot of its message both have one; then, for a photo, by its content hash (h) when a slot of its message
      has the same (the same photo under a new id: byHash, so its id is updated and it isn't uploaded again); otherwise by
@@ -14530,6 +14542,9 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     can: null /* this view can store photos (assets) */,
     saving: false,
     note: "",
+    /* B141: a photos snapshot arrived during this tab's pack step: the lists are drawn once, before the step deletes
+       originals (packTidy) or when it ends (packTick) */
+    redraw: false,
   };
   const packWait = ms => new Promise(r => setTimeout(r, ms));
   const packErr = (code, msg) => Object.assign(new Error(msg), { code });
@@ -14698,10 +14713,14 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       .sort((a, b) => (a.day < b.day ? -1 : 1))
       .map(x => Object.assign(x, { slots: x.slots.sort((a, b) => a.i - b.i || a.k - b.k) }));
   }
+  /* B141 (#273): a reply box is open (from "Reply here" or "Comment here" until Cancel or Queue), focused or not */
+  const packTyping = () => (S.composing && S.composing.size ? "a reply box is open" : null);
   /* why packing must wait now, or null: an import in this tab, a refresh holding the run lock (lockMin minutes at most),
      or a paste's photos still uploading (a record whose heartbeat stopped staleUploadMs ago is a closed tab's) */
   async function packBlocked() {
     if (S.importing) return "an import is running in this tab";
+    const t = packTyping();
+    if (t) return t;
     const st = await S.db.doc("refresh/status").get();
     const s = (st.exists && st.data()) || {};
     if (s.state === "running" && Date.now() - Date.parse(s.startedAt || 0) < PACK_TUNE.lockMin * 60000)
@@ -15019,6 +15038,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     try {
       if (!held()) return;
       const D = await photoDocs();
+      if (PK.redraw) photoListsDraw();
       const refs = D ? photoRefs(D) : null;
       const clean = [];
       parts: for (const p of made) {
@@ -15060,6 +15080,8 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     const guard = () => {
       if (lost) throw packErr("lease", "another import took over");
       if (!packWanted()) throw packErr("off", "packing was switched off");
+      const t = packTyping();
+      if (t) throw packErr("typing", t);
     };
     const timer = setInterval(async () => {
       if (!lost && !(await packLease(IMPORT_TUNE.leaseMs)).ok) lost = true;
@@ -15456,6 +15478,12 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       }
     } catch (e) {
       if (!packWanted()) return;
+      /* B141: a reply box opened mid-step: a wait, not a failure (no error recorded, no backoff) */
+      if (e && e.code === "typing") {
+        PK.wait = e.message;
+        next = PACK_TUNE.waitMs;
+        return;
+      }
       PK.backoff = Math.min(PACK_TUNE.maxErrMs, PK.backoff ? PK.backoff * 2 : PACK_TUNE.errMs);
       next = PK.backoff;
       const msg = (e && e.message) || String(e);
@@ -15464,6 +15492,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       await packRecord(() => ({ err })).catch(() => {});
     } finally {
       PK.busy = false;
+      if (PK.redraw) photoListsDraw();
       renderChatNav();
       PK.day = null;
       /* the work stops (no next step soon): refresh/packing goes, once */
@@ -21684,6 +21713,7 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
       photoPv: null,
       photoM: null,
       photoK: null,
+      photoSig: null,
       photoIds: [],
       swept: [],
       packsDoc: null,
@@ -21716,6 +21746,13 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
     $("#lay-thread").setAttribute("aria-pressed", "false");
     missing.threading = missing.summary = 0;
     PEOPLE = { byShown: new Map() };
+  }
+  /* B141: true when a and b differ, and only in assetUsage */
+  function onlyUsage(a, b) {
+    const ks = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(
+      k => JSON.stringify(a[k]) !== JSON.stringify(b[k]),
+    );
+    return ks.length > 0 && ks.every(k => k === "assetUsage");
   }
   function setMeta(m) {
     keepPlace(() => {
@@ -21929,19 +21966,22 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
         .filter(id => /^swept-/.test(id))
         .map(id => D[id] || {}); /* what the leftover sweep kept (renderPack) */
       const M = q.docs.length ? mergePhotos(D) : null;
-      S.photos = M ? M.byI : null;
-      S.photoPv = M ? M.pvI : null;
       S.photoM = M; /* day packs (R13): what's left to pack */
       S.packsDoc = D.packs || null;
       renderPack();
+      /* B141 (#273): the lists draw only slots, previews and GIFs: a snapshot that changed none of them (photos/packs,
+         the reclaim record, photos/swept-*) draws nothing */
+      const sig = photoSig(M);
+      if (sig === S.photoSig) return;
+      S.photoSig = sig;
+      S.photos = M ? M.byI : null;
+      S.photoPv = M ? M.pvI : null;
       S.photoK = M ? M.byK : null; /* R13: which slot each stored photo is, for its caption */
       S.gifs = M ? M.gifs : new Set();
-      /* the summary shows photos too: in snippets and in context blocks */
-      keepPlace(() => {
-        renderMessages();
-        renderSummary();
-      });
-      renderStats();
+      /* the summary shows photos too: in snippets and in context blocks. During this tab's pack step they're drawn once
+         (PK.redraw), not after each of the step's writes */
+      if (PK.busy) PK.redraw = true;
+      else photoListsDraw();
     });
     /* R13: photo captions (captions/b<start>, written by Claude's refresh): searched with the text, shown on the photo */
     on(db.collection("captions"), q => {
@@ -23895,7 +23935,18 @@ Skin-tone variants (👍🏽) count as the base emoji. An emoji that isn't in th
        notes, the refresh hub (status, schedule, skipped, runs) and allchats/summary. The handlers are registered first;
        a hub delivers each document once its first snapshot arrives. */
     metaOn("chat", s => {
-      S.page = s.exists ? s.data() : null;
+      const was = S.page;
+      const now = s.exists ? s.data() : null;
+      /* B141 (#273): a write of only assetUsage (packing and imports record the storage count) changes nothing the lists
+         or the chat switcher draw: Storage and Photo storage only, no rebuild */
+      if (was && now && S.meta && onlyUsage(was, now)) {
+        S.page = now;
+        S.meta = CUR.home ? now : Object.assign({}, S.meta, { assetUsage: now.assetUsage });
+        renderStorage();
+        renderPack();
+        return;
+      }
+      S.page = now;
       chatsChanged();
       if (CUR.home) setMeta(S.page);
       else if (S.chatMeta !== undefined) setMeta(S.chatMeta ? Object.assign(pagePart(S.page), S.chatMeta) : null);
