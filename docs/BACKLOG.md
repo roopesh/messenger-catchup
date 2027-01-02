@@ -13,8 +13,8 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 |---|---|---|---|
 | B118 | P1 | bug | Scheduled runs can't start: ArtifactData in a fresh scheduled session has no `out_dir`, which `catchup.py` needs, so no chat refreshed for about 32 hours (#237) |
 | B142 | P3 | bug | The replies skill (and reply-check) keeps using an older installed helper: only a refresh injects the shipped one over it (#276) |
-| B143 | P3 | bug | Sim cases wait a fixed time after a load, then assert the helper is running (HP2, A and others): a timing dependency to make deterministic (#278) |
 | B144 | P1 | bug | Scheduled runs skip the page-update and helper-injection steps: `meta/chat.pageVersion` stays behind and the run Chrome's helper stays old (#279); the text fix was built in v1.100.0 (`catchup.py scan-args` and `build` print the required lines); #279 stays open until the L1 live check ("Scheduled runs act on `catchup.py`'s REQUIRED lines") passes; no one-time republish |
+| B145 | P3 | bug | The sim's clipboard cases (B130: H-P3, H-P5) share one clipboard while running in parallel: one timed out once with every wait at 0 (#286) |
 | L1 | P3 | check | Live checks still to do, gathered from finished items |
 | R3 | P3 | risk | The helper reads Messenger's English labels and markup; a change shows as a warning, except when every marker of a feature changes at once |
 | R5 | P2 | risk | E2EE chats untested live; `messenger.com` not supported |
@@ -44,16 +44,16 @@ Everything open: bugs, risks, gaps between docs and code, cleanup, tests and fea
 - **Seen:** from v1.98.0 (B138) a refresh run checks the installed helper with `catchup.py helper-check` and injects the shipped copy over an older one. The replies skill has no `catchup.py`, so a reply run (and reply-check, which hands to it) still uses an older installed helper as is, with the same exposure as #274 (approved replies refused on a stale helper).
 - **Expected:** a reply run injects the shipped helper over an older installed one too, or says which Chrome to update. Fix idea: the compare as text in the replies `SKILL.md` (number by number against its own copy of `helper.user.js`), or a small script.
 
-### B143 · P3 · Sim cases wait a fixed time, then assert (#278)
-- **Tier:** Small (tests only). **Not decided yet.**
-- **Seen (Dec 31, B138 fix round):** `tests/sim.js` case `HP2: an injected helper takes over from an older one` does `await p.waitForTimeout(600)` and then asserts `data-mc-helper === '2.1'`; case `A` waits 800 ms after a load and asserts `data-mc-helper`. A wait-then-assert on a fixed time is a timing dependency, a bug in the test (CLAUDE.md: A failing test is never ignored).
-- **Expected:** each waits for its condition (`p.waitForFunction(() => document.documentElement.dataset.mcHelper === …, null, { timeout: 10000 })`) and then asserts; every sim case built the same way is fixed with it. The short waits that prove something does not happen stay.
-
 ### B144 · P1 · Scheduled runs skip the page-update and helper-injection steps (#279)
 - **Tier:** Small. **Decided (owner, Jan 1):** the text fix was built in v1.100.0 (B144, Refs #279): `catchup.py scan-args` prints the required lines (page update needed, inject the helper) when `meta/chat.pageVersion` or the helper version argument is older than the shipped ones. No one-time republish of the page ("sustainable fixes, not manual workarounds"). #279 stays open until the L1 live check passes (L1, "Scheduled runs act on `catchup.py`'s REQUIRED lines": the next runs after the plugin update).
 - **Seen (Dec 31, read-only look at the runs' conversation, four runs in a row):** `meta/chat.pageVersion` stayed "11.9" while every run wrote `versions.page` "12.1"; the page's own banner says the new page is ready and waits for the next refresh, but no run read or published `page.html`. The run Chrome reported helper 5.2 after each run: no run called `helper-check` or reports an "injected helper" line, though v1.98.0 (B138) says a run injects the shipped helper over an older one. The runs work from a hand-built set of scripts in their own workspace folder, calling only a few `catchup.py` subcommands (`scan-args`, `days`, `build`, `allchats`), so even the `SKILL.md` step text is skipped (the conversation is long). Not verified: the contents of the runs' own scripts. Side notes: one run's first `catchup.py` call failed because the plugin folder was renamed on update; three runs report an unexplained extra catch-up page tab.
 - **Effect:** page releases since v1.96.0 (page 12.0, 12.1), B138 and B140's live check can't take effect on the owner's page, and the B129 one-time clean-up can't run (it needs page 12.0 or later and a run that used helper 5.7 or later).
 - **Not chosen:** a one-time republish of `page.html` 12.1; changing the scheduled task so each run starts clean (unproven that the tool can). The effect of the text fix is unproven, because the runs wrap `scan-args` output in their own scripts: check it on the next runs.
+
+### B145 · P3 · The sim's clipboard cases share one clipboard while running in parallel (#286)
+- **Tier:** Small (tests only). **Not decided yet.**
+- **Seen (Jan 1, 2027, B143 audit):** with every fixed wait at 0, `B130: a group capture is checked too, and has no parts to split` timed out once waiting for `CHECKED`; the old sim once failed `H-P3` ("the paste check got 749 of 136267 chars") with two suites running at once. Both passed on every rerun. Likely cause (not proven): the cases that press Ctrl/Cmd+V read the clipboard another parallel case may have overwritten.
+- **Expected:** the clipboard cases run one at a time (a lock or `after:`), shown first failing with `SIM_JOBS` high over several runs and then not failing over the same runs.
 
 ## Risks
 

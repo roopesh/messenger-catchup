@@ -60,6 +60,20 @@ const bridge = async (p, cmd, args) =>
     },
     [cmd, args],
   );
+/* Waits until the helper has started on the loaded page (it sets data-mc-helper as it runs; v, when given, must be the
+   version there), instead of a fixed wait after a load: a wait that was long enough on a quiet machine, and a bridge
+   command sent before the helper listened waits out its whole 60 s. Throws when it never starts. */
+const helperUp = (p, v) =>
+  p.waitForFunction(
+    v => {
+      const h = document.documentElement.dataset.mcHelper;
+      return v ? h === v : !!h;
+    },
+    v || null,
+    { timeout: 10000 },
+  );
+/* Waits until a condition holds on the page (10 s at most); the case's own assert follows and names what failed */
+const waitFor = (p, fn, arg) => p.waitForFunction(fn, arg, { timeout: 10000 }).catch(() => null);
 const pollResult = async p => {
   for (let k = 0; k < 240; k++) {
     await p.waitForTimeout(250);
@@ -101,6 +115,10 @@ const ymdOf = d =>
    (an event's view refuses it), with methods bound to the real window as the sandbox does */
 const SANDBOX =
   'const __w = new Proxy(window, { get: (t, k) => { const v = Reflect.get(t, k); return typeof v === "function" && !/^[A-Z]/.test(String(k)) ? v.bind(t) : v; }, set: (t, k, v) => Reflect.set(t, k, v) });';
+/* SIM_HELPER_DELAY=ms (a diagnostic, off by default) starts the installed helper that long after the page loads, so a
+   case that acts before waiting for the helper fails every time instead of on a busy machine */
+const HELPER_DELAY = +process.env.SIM_HELPER_DELAY || 0;
+const later = src => (HELPER_DELAY ? 'setTimeout(function(){' + src + '\n},' + HELPER_DELAY + ');' : src);
 const newCtx = async (b, helper) => {
   const c = await b.newContext({ viewport: { width: 900, height: 800 } });
   await c.clock.install({ time: NOW });
@@ -108,11 +126,11 @@ const newCtx = async (b, helper) => {
     await c.addInitScript(
       'document.addEventListener("DOMContentLoaded",function(){' +
         SANDBOX +
-        '(function(window){' +
-        HELPER +
-        '\n})(__w);});',
+        later('(function(window){' + HELPER + '\n})(__w);') +
+        '});',
     );
-  else if (helper) await c.addInitScript('document.addEventListener("DOMContentLoaded",function(){' + HELPER + '\n});');
+  else if (helper)
+    await c.addInitScript('document.addEventListener("DOMContentLoaded",function(){' + later(HELPER) + '\n});');
   return c;
 };
 /* A new context (helper installed unless helper is false) and page; capOf() reads the page's last capture */
@@ -146,7 +164,7 @@ sim('A1, A2: first run, incremental', { s: 42 }, async b => {
     localStorage.setItem('mock_total', '120');
   });
   await p.reload();
-  await p.waitForTimeout(800);
+  await helperUp(p, HV);
   ok(
     await p.evaluate(v => document.documentElement.dataset.mcHelper === v, HV),
     'A: helper running (data-mc-helper=' + HV + ')',
@@ -236,7 +254,7 @@ sim('A1, A2: first run, incremental', { s: 42 }, async b => {
   );
   // incremental: 5 new, plus 2 more arrive between scan and verify
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p);
   await p.evaluate(() => {
     sessionStorage.removeItem('mc_result');
     window.addMsgs(5);
@@ -280,7 +298,7 @@ sim('A: jump link, selfcheck', { s: 14 }, async b => {
   ok(jumped, 'A: jump link scrolled back and highlighted #mock80');
   // selfcheck: every hook the reader relies on is present on the mock; then break them one at a time
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p);
   let sck = await bridge(p, 'selfcheck', {});
   ok(
     sck && sck.ok && !sck.missing.length && !sck.warn.length && sck.counts.messages > 10 && sck.counts.named > 0,
@@ -288,7 +306,7 @@ sim('A: jump link, selfcheck', { s: 14 }, async b => {
   );
   const broken = async (label, mutate, want) => {
     await p.goto(URL);
-    await p.waitForTimeout(600);
+    await helperUp(p);
     await p.evaluate(mutate);
     const r = await bridge(p, 'selfcheck', {});
     ok(
@@ -321,7 +339,7 @@ sim('A: people scan', { s: 40 }, async b => {
   await seedStorage(p, MOCK127);
   // people: read-only scroll back reading avatars (the one-time name backfill)
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p);
   const pp = await bridge(p, 'people', { count: 1000 });
   const pairs = new Set(((pp && pp.people) || []).map(([s, f]) => s + '=' + f));
   ok(
@@ -429,7 +447,7 @@ sim('HP2: an injected helper takes over from an older one', { s: 12 }, async b =
   await ctx.addInitScript('document.addEventListener("DOMContentLoaded",function(){' + OLD_HELPER + '\n});');
   let p = await ctx.newPage();
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p, '2.1');
   ok((await p.evaluate(() => document.documentElement.dataset.mcHelper)) === '2.1', 'HP2: the old helper is running');
   await p.evaluate(HELPER);
   let r = await bridge(p, 'ping', {});
@@ -452,7 +470,7 @@ sim('HP2: an injected helper takes over from an older one', { s: 12 }, async b =
   // the current file installed and injected again: nothing registers twice, one answer per command
   ({ ctx, p } = await fresh(b));
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p);
   await countRegs(p);
   await p.evaluate(HELPER);
   r = await bridge(p, 'ping', {});
@@ -478,7 +496,7 @@ sim('HP2: an injected helper takes over from an older one', { s: 12 }, async b =
   // PR #61 review 4: data-mc-helper removed or rewritten (not to a newer version) doesn't silence this copy
   ({ ctx, p } = await fresh(b));
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p);
   const pings = [];
   for (const v of [null, 'x', '1.0']) {
     await p.evaluate(v => {
@@ -495,7 +513,7 @@ sim('HP2: an injected helper takes over from an older one', { s: 12 }, async b =
   // PR #61 review 3: a jump marked on <html> by another copy (another JS world) isn't started twice, and post waits
   ({ ctx, p } = await fresh(b));
   await p.goto(URL);
-  await p.waitForTimeout(800);
+  await helperUp(p);
   await p.evaluate(() => {
     window.__mcJumpRes = undefined;
     document.documentElement.setAttribute('data-mc-jumping', 'mid.$mock110 ' + Date.now());
@@ -526,7 +544,7 @@ sim('HP2: an injected helper takes over from an older one', { s: 12 }, async b =
   // a newer copy already there: injecting this one changes nothing
   ({ ctx, p } = await fresh(b, false));
   await p.goto(URL);
-  await p.waitForTimeout(400);
+  await waitFor(p, () => !!document.querySelector('[data-message-id]'));
   await p.evaluate(v => document.documentElement.setAttribute('data-mc-helper', v), HV1);
   await countRegs(p);
   await p.evaluate(HELPER);
@@ -543,7 +561,7 @@ sim('A3, A5: stale result, message deleted mid-run', { s: 20, after: ['A1, A2: f
   let r, res;
   // stale result guard: a new full() clears the old mc_result and tags the new one with its run id
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p);
   const stale = await p.evaluate(() => JSON.parse(sessionStorage.getItem('mc_result') || 'null'));
   r = await bridge(p, 'full', { stops: ['mid.$mock126', 'mid.$mock125', 'mid.$mock124'], base: 56, run: 'runZ' });
   ok(
@@ -586,7 +604,7 @@ sim('A4: short chat', { s: 70 }, async b => {
   });
   await p.goto('about:blank');
   await p.goto(URL);
-  await p.waitForTimeout(800);
+  await helperUp(p);
   r = await bridge(p, 'full', { first: { count: 50 }, base: -1, run: 'runS' });
   ok(
     r.stage === 'reloading' && r.scan.win === 30 && r.scan.top === true,
@@ -772,7 +790,7 @@ sim('D: far-up photo-reply parents', { s: 30 }, async b => {
     localStorage.removeItem('mock_skip');
   });
   await dp.goto(URL);
-  await dp.waitForTimeout(800);
+  await helperUp(dp);
   const t0 = Date.now();
   const ds = await bridge(dp, 'scan', { stops: ['mid.$mock127', 'mid.$mock126', 'mid.$mock125'] });
   const saved = await dp.evaluate(() => JSON.parse(sessionStorage.getItem('__mcsave') || 'null'));
@@ -796,7 +814,7 @@ sim('D: far-up photo-reply parents', { s: 30 }, async b => {
   // a parent slower than the 10 s wait: its late focus lands while the next reply is clicked; never a wrong link
   await dp.evaluate(() => localStorage.setItem('mock_parent_delay', '12000'));
   await dp.goto(URL);
-  await dp.waitForTimeout(800);
+  await helperUp(dp);
   const ds2 = await bridge(dp, 'scan', { stops: ['mid.$mock127', 'mid.$mock126', 'mid.$mock125'] });
   const saved2 = await dp.evaluate(() => JSON.parse(sessionStorage.getItem('__mcsave') || 'null'));
   const p2 = id => (saved2 && saved2.parents[id]) || {};
@@ -826,7 +844,7 @@ sim('#146: backfill scan skips stored messages, caps photo-reply clicks', { s: 4
   const STOPS = ['mid.$mock127', 'mid.$mock126', 'mid.$mock125'];
   const scan = async args => {
     await p.goto(URL);
-    await p.waitForTimeout(800);
+    await helperUp(p);
     const r = await bridge(p, 'scan', Object.assign({ stops: STOPS, base: 127 }, args));
     const saved = await p.evaluate(() => JSON.parse(sessionStorage.getItem('__mcsave') || 'null'));
     return [r, id => (saved && saved.parents['mid.$mock' + id]) || null];
@@ -917,7 +935,7 @@ sim('G: photo backfill scan', { s: 45 }, async b => {
     .map(m => m.m)
     .reverse();
   await p.goto(URL);
-  await p.waitForTimeout(600);
+  await helperUp(p);
   await p.evaluate(() => {
     sessionStorage.removeItem('mc_result');
     window.addMsgs(5);
@@ -1339,7 +1357,7 @@ async function mode(p, m, total) {
     [m, total],
   );
   await p.goto(URL);
-  await p.waitForTimeout(700);
+  await helperUp(p);
 }
 const has = (list, s) => (list || []).some(x => x.includes(s));
 const short = r => JSON.stringify(r && { err: r.err, win: r.win, top: r.top, scroller: r.scroller, warn: r.warn });
@@ -1868,7 +1886,7 @@ sim('E: verify under a spinner', { s: 48 }, async b => {
   r = await bridge(p, 'scan', { first: { count: 50 } });
   await p.evaluate(() => localStorage.setItem('mock_stall', '1'));
   await p.reload();
-  await p.waitForTimeout(700);
+  await helperUp(p);
   t0 = Date.now();
   const vr = await bridge(p, 'verify', { stallMs: 4000 });
   ok(
@@ -1890,7 +1908,7 @@ sim('E: verify retries a stall itself', { s: 40 }, async b => {
   const r = await bridge(p, 'scan', { first: { count: 60 } });
   await p.evaluate(() => localStorage.setItem('mock_stall', 'lost'));
   await p.reload();
-  await p.waitForTimeout(700);
+  await helperUp(p);
   const t0 = Date.now();
   const vr = await bridge(p, 'verify', { stallMs: 4000 });
   ok(
@@ -2165,7 +2183,7 @@ sim('F: post: shift+Enter taken as Enter', async b => {
   // review #1: Messenger reads a scripted shift+Enter as Enter: the first line goes out. Never "nothing sent".
   await mode(p, { shiftsends: '1' });
   r = await bridge(p, 'post', Object.assign({}, row, { text: 'First line\nSecond line', helperPost: true }));
-  await p.waitForTimeout(600);
+  await waitFor(p, () => window.mockSent.length > 0);
   s = await state();
   ok(
     r &&
@@ -2302,7 +2320,7 @@ sim('F: post while a Reply link jumps', async b => {
   await p.evaluate(() => {
     location.hash = '#mcjump=' + encodeURIComponent('mid.$mock40');
   });
-  await p.waitForTimeout(200);
+  await waitFor(p, () => !!document.documentElement.getAttribute('data-mc-jumping')); /* the jump has started */
   r = await bridge(p, 'post', Object.assign({}, row, { helperPost: true }));
   await p.waitForTimeout(500);
   s = await state();
@@ -2333,7 +2351,7 @@ sim('F: a second post while one runs', { s: 18 }, async b => {
     },
     Object.assign({}, row, { helperPost: true }),
   );
-  await p.waitForTimeout(400);
+  await waitFor(p, () => !!sessionStorage.getItem('mc_res_firstpost')); /* the first post is running */
   const second = await bridge(p, 'post', Object.assign({}, row, { helperPost: true }));
   const fp = await firstPost;
   s = await state();
@@ -2456,7 +2474,7 @@ const gOpen = async (p, path, q, modes = {}) => {
     for (const [k, v] of Object.entries(m)) localStorage.setItem('mock_' + k, v);
   }, modes);
   await p.goto(gUrl(path, q));
-  await p.waitForTimeout(500);
+  await helperUp(p);
 };
 /* B68 (#93): helper 3.7 added a @grant (GIFs), so Tampermonkey runs it in its sandbox, where `window` is a proxy that
    an event's view refuses; every synthetic click and hover threw ("Failed to convert value to 'Window'"), blocking
@@ -2675,13 +2693,13 @@ sim('B77: groupPost puts the open post in the run buffer', { s: 25 }, async b =>
   const f = await bridge(p, 'groupFeed', { run, cap: 3 });
   const m = await p.evaluate(() => window.mockPosts);
   await p.goto(gUrl('posts/' + m[7].pid + '/'));
-  await p.waitForTimeout(500);
+  await helperUp(p);
   const g7 = await bridge(p, 'groupPost', { run });
   await p.goto(gUrl('posts/' + m[1].pid + '/'));
-  await p.waitForTimeout(500);
+  await helperUp(p);
   const g1 = await bridge(p, 'groupPost', { run });
   await p.goto(gUrl(''));
-  await p.waitForTimeout(400);
+  await helperUp(p);
   await bridge(p, 'groupCapture', { run, group: GROUP });
   const cap = JSON.parse((await p.evaluate(() => window.__capText)) || 'null');
   const c7 = cap && cap.posts.find(x => x.pid === m[7].pid);
@@ -2893,10 +2911,10 @@ sim('B72: the group run buffer survives localStorage being cleared', { s: 20 }, 
   const f = await bridge(p, 'groupFeed', { run });
   await p.evaluate(() => localStorage.clear());
   await p.goto(gUrl('posts/2000000000000004/'));
-  await p.waitForTimeout(500);
+  await helperUp(p);
   const g = await bridge(p, 'groupPost', { run });
   await p.goto(gUrl(''));
-  await p.waitForTimeout(400);
+  await helperUp(p);
   await bridge(p, 'groupCapture', { run, group: GROUP });
   const cap = JSON.parse((await p.evaluate(() => window.__capText)) || 'null');
   const left = await p.evaluate(r => sessionStorage.getItem('__gm_mc_g_' + r), run);
@@ -2924,13 +2942,13 @@ sim('G1: a run buffer and groupCapture', { s: 25 }, async b => {
   await gOpen(p, '', '?sorting_setting=CHRONOLOGICAL', { g_posts: '8' });
   const f = await bridge(p, 'groupFeed', { run });
   await p.goto(gUrl('posts/2000000000000004/'));
-  await p.waitForTimeout(500);
+  await helperUp(p);
   const g = await bridge(p, 'groupPost', { run });
   await p.goto(URL.replace(/messenger\.html$/, 'notifications/'));
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const n = await bridge(p, 'notifs', { run });
   await p.goto(gUrl(''));
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const c = await bridge(p, 'groupCapture', { run, group: GROUP });
   const cap = JSON.parse((await p.evaluate(() => window.__capText)) || 'null');
   const shaOk = await p.evaluate(async cp => {
@@ -2971,7 +2989,7 @@ sim('G1: a run buffer and groupCapture', { s: 25 }, async b => {
 sim('G1: notifs', { s: 12 }, async b => {
   const { ctx, p } = await fresh(b);
   await p.goto(URL.replace(/messenger\.html$/, 'notifications/'));
-  await p.waitForTimeout(400);
+  await helperUp(p);
   let r = await bridge(p, 'notifs', {});
   ok(
     r &&
@@ -3004,7 +3022,7 @@ sim('B97: notifs keeps a set of seen keys', { s: 20 }, async b => {
   const { ctx, p } = await fresh(b);
   const NU = URL.replace(/messenger\.html$/, 'notifications/');
   await p.goto(NU);
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const id = n => String(7000000000000000 - n);
   /* a re-top: the item moves to the top of the list, keeping its notif_id (and, with text, saying something new) */
   const retop = (n, text) =>
@@ -3089,10 +3107,10 @@ sim('B97: notifs keeps a set of seen keys', { s: 20 }, async b => {
   );
   /* paging: keeps pressing "See previous notifications" while the last item loaded isn't in the set */
   await p.goto(NU);
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const full = await bridge(p, 'notifs', { more: 2 });
   await p.goto(NU);
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const r8 = await bridge(p, 'notifs', { seen: full.seen.slice(6), more: 3 });
   const shown = await p.evaluate(() => document.querySelectorAll('[role="listitem"]').length);
   ok(
@@ -3110,7 +3128,7 @@ sim('B97: notifs keeps a set of seen keys', { s: 20 }, async b => {
   /* the set keeps the newest 50: this read's keys first */
   const old = Array.from({ length: 60 }, (_, k) => '1' + k + ':x');
   await p.goto(NU);
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const r9 = await bridge(p, 'notifs', { seen: old.concat(full.seen), more: 0, run: 'b97' });
   ok(
     r9 && r9.read === 0 && r9.seen.length === 50 && r9.seen[0] === full.seen[0] && r9.seen[6] === old[0],
@@ -3119,7 +3137,7 @@ sim('B97: notifs keeps a set of seen keys', { s: 20 }, async b => {
   /* seeding from since (the first run after the update, with notifSeenTo stored): since cuts as before, every key
      read seeds the set; with run, want lists each post's comment and reply ids */
   await p.goto(NU);
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const r10 = await bridge(p, 'notifs', { since: id(3), more: 3, run: 'b97b' });
   ok(
     r10 &&
@@ -4335,7 +4353,7 @@ sim('B106: an odd element in the recheck range doesn’t change the digest', { s
     await mode(p, { rx: '112:👍', rxextra: '1' });
     await p.evaluate(n => localStorage.setItem('mock_rxextra_n', String(n)), k % 2); /* odd: the extra element */
     await p.reload();
-    await p.waitForTimeout(700);
+    await helperUp(p);
     const extra = await p.evaluate(() => !!document.querySelector('[data-message-id="mid.$extra"]'));
     const r = await bridge(p, 'scan', Object.assign({}, Q, sum ? { rxSum: sum } : {}));
     seen.push([extra, r && r.rx && r.rx.same, r && r.rx && r.rx.sum]);
@@ -4358,7 +4376,7 @@ sim('B108: a re-topped reaction notification is never new again', { s: 20 }, asy
   const { ctx, p } = await fresh(b);
   const NU = URL.replace(/messenger\.html$/, 'notifications/');
   await p.goto(NU);
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const id = n => String(7000000000000000 - n);
   const retop = (n, text) =>
     p.evaluate(
@@ -4397,7 +4415,7 @@ sim('B108: a re-topped reaction notification is never new again', { s: 20 }, asy
   );
   /* a 5.4 run's seen holds the reaction as id and a digest of its text: still seen, so the update opens nothing */
   await p.goto(NU);
-  await p.waitForTimeout(400);
+  await helperUp(p);
   const old = r1.seen.map(k => (k.startsWith(id(1) + ':') ? id(1) + ':0123456789ab' : k));
   const r4 = await bridge(p, 'notifs', { seen: old, more: 0 });
   ok(
@@ -4429,7 +4447,7 @@ sim('F: Enter or line breaks not accepted', { s: 25 }, async b => {
       ')',
   );
   await p.keyboard.press('Enter'); /* what Claude does next with the computer tool */
-  await p.waitForTimeout(700);
+  await waitFor(p, () => window.mockSent.length > 0);
   s = await state();
   ok(
     s.sent.length === 1 && s.sent[0].text === 'Sounds good' && s.sent[0].to === 'mid.$mock110',
@@ -4479,7 +4497,14 @@ sim('F: a URL hash never posts', { s: 13 }, async b => {
   // nothing but the bridge command can post: not a link or URL hash, which only ever opens Reply
   await mode(p, {});
   await p.goto(URL + '#mcjump=' + encodeURIComponent('mid.$mock110') + '&post=1&text=hi&helperPost=true');
-  await p.waitForTimeout(4000);
+  /* the link's jump opens Reply on #110 (wait for the bar), then nothing more happens: a post would have started by now */
+  await waitFor(
+    p,
+    () =>
+      !document.querySelector('#replybar').hidden &&
+      /Replying to Ana/.test(document.querySelector('#replybar').innerText),
+  );
+  await p.waitForTimeout(1500);
   const opened = await state();
   for (const h of ['#mcpost=', '#post=', '#mcjump=']) {
     await p.goto(URL + h + encodeURIComponent('mid.$mock110') + '&cmd=post&text=hi&helperPost=true&to=Ana');
@@ -4587,7 +4612,7 @@ function fakeChrome(p, log) {
     navigate: async url => {
       log.push('navigate');
       await p.goto(url);
-      await p.waitForTimeout(700);
+      await helperUp(p);
     },
     js: async code => (log.push('javascript_tool'), p.evaluate(code)),
     key: async k => (log.push('key ' + k), p.keyboard.press(k)),
